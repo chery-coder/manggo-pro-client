@@ -1,7 +1,7 @@
 """
 现代化划词/截图翻译悬浮结果卡片
 """
-from PySide6.QtCore import Qt, QPoint
+from PySide6.QtCore import Qt, QPoint, QTimer, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QFrame, QGraphicsDropShadowEffect, QSizeGrip
@@ -10,7 +10,7 @@ from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication
 import pyperclip
 
 from ui import theme
-from core.logging import debug as _log_debug
+from core.logging import debug as _log_debug, error as _log_error
 
 from core.tts import tts_player
 from core.database import db
@@ -46,6 +46,7 @@ FLOAT_TEXTEDIT_SCROLLBAR = f"""
 """
 
 class FloatResultWindow(QWidget):
+    _speak_done = Signal()
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowFlags(
@@ -64,6 +65,11 @@ class FloatResultWindow(QWidget):
         self.current_target_text = ""
         self.current_record_id = -1
         self.is_starred = False
+        # 按钮反馈状态：复制闪字计时器与当前朗读按钮（见 _on_copy /
+        # _on_speak）。按钮的常态文字不变，恢复时按 _orig_text 还原。
+        self._flash_timers = {}
+        self._speaking_btn = None
+        self._speak_done.connect(self._on_speak_done)
 
         self._init_ui()
 
@@ -119,17 +125,19 @@ class FloatResultWindow(QWidget):
         lbl_src_tag.setStyleSheet(f"color: {theme.INK};")
         h_src_bar.addWidget(lbl_src_tag)
         h_src_bar.addStretch()
-        btn_speak_src = QPushButton("朗读", self.card)
-        btn_speak_src.setFixedSize(60, 20)
-        btn_speak_src.setStyleSheet(theme.small_action_stylesheet())
-        btn_speak_src.clicked.connect(lambda: tts_player.speak(self.current_source_text))
-        h_src_bar.addWidget(btn_speak_src)
+        self.btn_speak_src = QPushButton("朗读", self.card)
+        self.btn_speak_src.setFixedSize(60, 20)
+        self.btn_speak_src.setStyleSheet(theme.small_action_stylesheet())
+        self.btn_speak_src.clicked.connect(
+            lambda: self._on_speak(self.btn_speak_src, self.current_source_text))
+        h_src_bar.addWidget(self.btn_speak_src)
 
-        btn_copy_src = QPushButton("复制", self.card)
-        btn_copy_src.setFixedSize(60, 20)
-        btn_copy_src.setStyleSheet(theme.small_action_stylesheet())
-        btn_copy_src.clicked.connect(lambda: pyperclip.copy(self.current_source_text))
-        h_src_bar.addWidget(btn_copy_src)
+        self.btn_copy_src = QPushButton("复制", self.card)
+        self.btn_copy_src.setFixedSize(60, 20)
+        self.btn_copy_src.setStyleSheet(theme.small_action_stylesheet())
+        self.btn_copy_src.clicked.connect(
+            lambda: self._on_copy(self.btn_copy_src, self.current_source_text))
+        h_src_bar.addWidget(self.btn_copy_src)
         card_layout.addLayout(h_src_bar)
 
         self.txt_source = QTextEdit(self.card)
@@ -148,17 +156,19 @@ class FloatResultWindow(QWidget):
         h_tgt_bar.addWidget(lbl_trans_tag)
         h_tgt_bar.addStretch()
 
-        btn_speak_tgt = QPushButton("朗读", self.card)
-        btn_speak_tgt.setFixedSize(60, 20)
-        btn_speak_tgt.setStyleSheet(theme.small_action_stylesheet())
-        btn_speak_tgt.clicked.connect(lambda: tts_player.speak(self.current_target_text))
-        h_tgt_bar.addWidget(btn_speak_tgt)
+        self.btn_speak_tgt = QPushButton("朗读", self.card)
+        self.btn_speak_tgt.setFixedSize(60, 20)
+        self.btn_speak_tgt.setStyleSheet(theme.small_action_stylesheet())
+        self.btn_speak_tgt.clicked.connect(
+            lambda: self._on_speak(self.btn_speak_tgt, self.current_target_text))
+        h_tgt_bar.addWidget(self.btn_speak_tgt)
 
-        btn_copy_tgt = QPushButton("复制", self.card)
-        btn_copy_tgt.setFixedSize(60, 20)
-        btn_copy_tgt.setStyleSheet(theme.small_action_stylesheet())
-        btn_copy_tgt.clicked.connect(lambda: pyperclip.copy(self.current_target_text))
-        h_tgt_bar.addWidget(btn_copy_tgt)
+        self.btn_copy_tgt = QPushButton("复制", self.card)
+        self.btn_copy_tgt.setFixedSize(60, 20)
+        self.btn_copy_tgt.setStyleSheet(theme.small_action_stylesheet())
+        self.btn_copy_tgt.clicked.connect(
+            lambda: self._on_copy(self.btn_copy_tgt, self.current_target_text))
+        h_tgt_bar.addWidget(self.btn_copy_tgt)
         card_layout.addLayout(h_tgt_bar)
 
         self.txt_target = QTextEdit(self.card)
@@ -173,6 +183,56 @@ class FloatResultWindow(QWidget):
         card_layout.addLayout(h_grip)
 
         root_layout.addWidget(self.card)
+
+    # ---- 按钮反馈：复制要有“已复制”，朗读要有进行态 ----
+    # 此前四个小按钮点了之后界面毫无变化（样式无 :hover/:pressed、
+    # 复制静默执行、朗读无任何状态），用户看不出触发没有（实测
+    # 反馈“按钮都没触发反馈”）。按压态在 theme 里补齐，这里补
+    # 动作完成型反馈。
+    def _flash_button(self, btn, text, ms=1200):
+        """按钮临时换字（如“已复制 ✓”），到点恢复常态文字。"""
+        timer = self._flash_timers.get(btn)
+        if timer is not None:
+            timer.stop()
+        else:
+            btn.setProperty("_orig_text", btn.text())
+        btn.setText(text)
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: self._unflash(btn))
+        self._flash_timers[btn] = timer
+        timer.start(ms)
+
+    def _unflash(self, btn):
+        self._flash_timers.pop(btn, None)
+        orig = btn.property("_orig_text")
+        if orig:
+            btn.setText(orig)
+
+    def _on_copy(self, btn, text):
+        try:
+            pyperclip.copy(text or "")
+            self._flash_button(btn, "已复制 ✓")
+        except Exception as e:
+            _log_error("FLOAT", f"copy failed: {e}")
+            self._flash_button(btn, "复制失败")
+
+    def _on_speak(self, btn, text):
+        # 已有朗读在进行时忽略新的朗读点击（SAPI/say 都是串行
+        # 播放，排队只会让状态更乱）；进行中的按钮自带状态字。
+        if self._speaking_btn is not None or not (text or "").strip():
+            return
+        self._speaking_btn = btn
+        btn.setProperty("_orig_text", btn.text())
+        btn.setText("朗读中…")
+        tts_player.speak(text, on_done=lambda: self._speak_done.emit())
+
+    def _on_speak_done(self):
+        btn, self._speaking_btn = self._speaking_btn, None
+        if btn is not None:
+            orig = btn.property("_orig_text")
+            if orig:
+                btn.setText(orig)
 
     # 无边框窗口的拖动：按住标题行或卡片空白处拖动；点在文本框
     # （要选文字）和按钮上不触发拖动，避免跟选词、复制抢鼠标。
