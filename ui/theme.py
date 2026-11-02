@@ -89,10 +89,18 @@ def badge_stylesheet(success: bool) -> str:
 
 
 def small_action_stylesheet() -> str:
-    """悬浮窗里 60x20 的朗读 / 复制小按钮：安静文字按钮，暖灰字 + 细线边。"""
+    """悬浮窗里 60x20 的朗读 / 复制小按钮：安静文字按钮，暖灰字 + 细线边。
+
+    必须带 :hover / :pressed：只有静态样式时，按下前后按钮外观
+    一模一样，用户看不出点没点中（实测反馈“按钮都没触发反馈”）。
+    悬停浅底、按下主题橙浅底 + 深字，是最小够用的按压反馈。
+    """
     return (
-        f"font-size: 11px; border: 1px solid {BORDER_STRONG}; border-radius: 4px; "
-        f"color: {SECONDARY}; background: transparent;"
+        f"QPushButton {{font-size: 11px; border: 1px solid {BORDER_STRONG}; "
+        f"border-radius: 4px; color: {SECONDARY}; background: transparent;}}"
+        f"QPushButton:hover {{background: {SURFACE_MUTED}; color: {TEXT_PRIMARY};}}"
+        f"QPushButton:pressed {{background: {ACCENT_PALE}; color: {ACCENT_DEEP}; "
+        f"border-color: {ACCENT_SOFT_BORDER};}}"
     )
 
 
