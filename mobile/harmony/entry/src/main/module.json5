@@ -17,8 +17,7 @@
         "reason": "$string:ime_net_reason",
         "usedScene": {
           "abilities": [
-            "EntryAbility",
-            "ManggoImeAbility"
+            "EntryAbility"
           ],
           "when": "inuse"
         }

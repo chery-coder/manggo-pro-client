@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Manggo Pro · 移动端设计规范 (Design Spec)</title>
+<style>
+  :root{
+    --primary:#2ECC71; --primary-press:#27AE60; --accent:#EA580C; --danger:#E5484D;
+    --bg:#F4F6F7; --surface:#fff; --line:rgba(17,24,28,.10); --ink:#15181B; --ink2:#5b626b; --ink3:#8a9099;
+    --radius:14px;
+    --font:"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font-family:var(--font);padding:48px 24px 80px;line-height:1.6}
+  .wrap{max-width:960px;margin:0 auto}
+  h1{font-size:30px;font-weight:700;display:flex;align-items:center;gap:12px}
+  h1 .dot{width:14px;height:14px;border-radius:50%;background:linear-gradient(135deg,var(--primary),var(--accent))}
+  .sub{color:var(--ink2);margin:10px 0 32px;font-size:15px}
+  section{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:24px 26px;margin-bottom:22px;box-shadow:0 1px 3px rgba(16,24,32,.05)}
+  h2{font-size:19px;font-weight:700;margin-bottom:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  h3{font-size:14px;font-weight:700;color:var(--ink2);text-transform:uppercase;letter-spacing:.5px;margin:18px 0 10px}
+  p.note{color:var(--ink2);font-size:13.5px;margin-top:8px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{color:var(--ink3);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+  td code{background:#eef1f0;padding:2px 6px;border-radius:6px;font-size:12.5px;color:#0e3a24}
+  .sw{width:26px;height:26px;border-radius:7px;display:inline-block;vertical-align:middle;box-shadow:inset 0 0 0 1px rgba(0,0,0,.08);margin-right:8px}
+  .row-flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .chip{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--ink2);flex:1;min-width:140px}
+  .chip b{color:var(--ink);display:block;font-size:13px;margin-bottom:2px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;background:#dcf1e6;color:#0e3a24;font-size:12px;font-weight:600;margin-right:6px}
+  .pill.amber{background:#ffe9cf;color:#8a4b08}
+  .pill.gray{background:#eef1f0;color:#3b424b}
+  ul{margin:6px 0 0 18px;font-size:13.5px;color:var(--ink2)}
+  li{margin:5px 0}
+  .kbd{font-family:ui-monospace,Menlo,monospace;background:#15181b;color:#fff;padding:1px 7px;border-radius:6px;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="dot"></span>Manggo Pro · 移动端设计规范</h1>
+  <p class="sub">三平台（iOS / Flutter · Android / Flutter · HarmonyOS NEXT / ArkTS）统一设计系统。配套高保真 PNG 见 <code>png/light/</code> 与 <code>png/dark/</code>。本规范供前端设计师与工程师按主题色一致、组件语言差异化原则还原。</p>
+
+  <section>
+    <h2>1 · 品牌主题色（三端完全一致）</h2>
+    <div class="row-flex" style="margin-bottom:6px">
+      <span class="chip"><span class="sw" style="background:#2ECC71"></span><b>Primary 芒果绿</b>#2ECC71</span>
+      <span class="chip"><span class="sw" style="background:#EA580C"></span><b>Accent 芒果橙</b>#EA580C</span>
+      <span class="chip"><span class="sw" style="background:#E5484D"></span><b>Danger 警示红</b>#E5484D</span>
+    </div>
+    <p class="note">主色在浅色与深色外观下均保持 <b>#2ECC71</b>（芒果绿），辅色为 <b>#EA580C</b>（芒果橙），与 Manggo Pro 桌面端（PySide6）品牌色一致。深色下仅背景与中性阶反转，主色不变。</p>
+  </section>
+
+  <section>
+    <h2>2 · 颜色令牌（Color Tokens）</h2>
+    <h3>浅色外观 (Light)</h3>
+    <table>
+      <tr><th>令牌</th><th>含义</th><th>值</th><th>示例</th></tr>
+      <tr><td><code>--primary</code></td><td>主色 / 激活态 / 图标</td><td>#2ECC71</td><td><span class="sw" style="background:#2ECC71"></span></td></tr>
+      <tr><td><code>--primary-press</code></td><td>主按钮填充 / 按下态</td><td>#27AE60</td><td><span class="sw" style="background:#27AE60"></span></td></tr>
+      <tr><td><code>--accent</code></td><td>辅色（芒果橙）</td><td>#EA580C</td><td><span class="sw" style="background:#EA580C"></span></td></tr>
+      <tr><td><code>--bg</code></td><td>页面画布</td><td>#FFFFFF（纯白）</td><td><span class="sw" style="background:#FFFFFF;box-shadow:inset 0 0 0 1px #eee"></span></td></tr>
+      <tr><td><code>--surface</code></td><td>卡片 / 列表 / 底栏</td><td>#FFFFFF</td><td><span class="sw" style="background:#FFFFFF;box-shadow:inset 0 0 0 1px #eee"></span></td></tr>
+      <tr><td><code>--surface-2</code></td><td>次级表面（搜索框底等）</td><td>#EEF1F0</td><td><span class="sw" style="background:#EEF1F0"></span></td></tr>
+      <tr><td><code>--surface-3</code></td><td>关闭态开关轨道等</td><td>#E4E8E6</td><td><span class="sw" style="background:#E4E8E6"></span></td></tr>
+      <tr><td><code>--sep</code></td><td>分隔线 / 描边</td><td>rgba(17,24,28,.08)</td><td>—</td></tr>
+      <tr><td><code>--label</code></td><td>主文字</td><td>#15181B</td><td><span class="sw" style="background:#15181B"></span></td></tr>
+      <tr><td><code>--label-2</code></td><td>次级文字</td><td>rgba(20,24,28,.56)</td><td>—</td></tr>
+      <tr><td><code>--label-3</code></td><td>辅助 / 占位文字</td><td>rgba(20,24,28,.40)</td><td>—</td></tr>
+    </table>
+    <h3>深色外观 (Dark)</h3>
+    <table>
+      <tr><th>令牌</th><th>值</th><th>示例</th></tr>
+      <tr><td><code>--bg</code></td><td>#0B0C0E（画布）</td><td><span class="sw" style="background:#0B0C0E"></span></td></tr>
+      <tr><td><code>--surface</code></td><td>#1C1E22</td><td><span class="sw" style="background:#1C1E22"></span></td></tr>
+      <tr><td><code>--surface-2</code></td><td>#262A2F</td><td><span class="sw" style="background:#262A2F"></span></td></tr>
+      <tr><td><code>--surface-3</code></td><td>#33383E</td><td><span class="sw" style="background:#33383E"></span></td></tr>
+      <tr><td><code>--label</code></td><td>#EDEFF1</td><td><span class="sw" style="background:#EDEFF1"></span></td></tr>
+      <tr><td><code>--sep</code></td><td>rgba(255,255,255,.10)</td><td>—</td></tr>
+      <tr><td><code>--primary-container</code> / <code>--primary-bg</code></td><td>#103A28（绿底容器/指示)</td><td><span class="sw" style="background:#103A28"></span></td></tr>
+    </table>
+    <p class="note">映射关系：浅色 <code>surface</code> ↔ 深色 <code>surface</code>；浅色 <code>label</code> ↔ 深色 <code>label</code>；分隔与描边在深色下改为白色低透明度。</p>
+  </section>
+
+  <section>
+    <h2>3 · 字体与字号层级（Typography）</h2>
+    <table>
+      <tr><th>层级</th><th>iOS (SF Pro/PingFang)</th><th>Android (Roboto/Noto)</th><th>HarmonyOS (HarmonyOS Sans)</th></tr>
+      <tr><td>顶部大标题（主页）</td><td>26px / 700</td><td>22px / 600</td><td>20px / 600</td></tr>
+      <tr><td>子页标题 / App Bar</td><td>18px / 600</td><td>22px / 600</td><td>20px / 600</td></tr>
+      <tr><td>正文 / 列表主文本</td><td>15px / 500</td><td>15px / 500</td><td>15px / 500</td></tr>
+      <tr><td>次级说明</td><td>12px / 400</td><td>12px / 400</td><td>12px / 400</td></tr>
+      <tr><td>Tab 标签</td><td>10.5px</td><td>11px</td><td>10.5px</td></tr>
+      <tr><td>按钮文字</td><td>16px / 700</td><td>16px / 600</td><td>16px / 600</td></tr>
+    </table>
+    <p class="note">“翻译”大标题已按评审从 32px 收敛至 26px（iOS）。中文优先 PingFang SC / Noto Sans SC / HarmonyOS Sans SC，英文回落系统西文字体。</p>
+  </section>
+
+  <section>
+    <h2>4 · 圆角与间距（Radius & Spacing）</h2>
+    <div class="grid2">
+      <div>
+        <h3>圆角</h3>
+        <table>
+          <tr><th></th><th>lg</th><th>md</th><th>sm</th></tr>
+          <tr><td>iOS</td><td>22</td><td>16</td><td>12</td></tr>
+          <tr><td>Android</td><td>28</td><td>16</td><td>12</td></tr>
+          <tr><td>HarmonyOS</td><td>24</td><td>18</td><td>14</td></tr>
+        </table>
+      </div>
+      <div>
+        <h3>关键间距</h3>
+        <ul>
+          <li>屏幕内容左右内边距：<b>16px</b></li>
+          <li>卡片上下间距：<b>12px</b></li>
+          <li>列表行内边距：<b>13–14px</b></li>
+          <li>设备框：300 × 644 pt（渲染 3x = 900 × 1932 px）</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>5 · 组件规格（Components）</h2>
+    <h3>底部导航（三端差异点）</h3>
+    <ul>
+      <li><span class="pill">iOS</span> 浅色毛玻璃 Tab Bar，激活态图标与文字着色主色，4 项：翻译 / 历史 / 生词 / 设置。</li>
+      <li><span class="pill">Android</span> Material 3 底部导航栏，激活项带浅绿胶囊指示器（<code>--primary-container</code>），图标+文字。</li>
+      <li><span class="pill">HarmonyOS</span> ArkUI 悬浮胶囊底栏（圆角 999px），激活项浅绿胶囊背景。</li>
+    </ul>
+    <h3>卡片 / 列表</h3>
+    <ul>
+      <li>卡片：白底 + 1px 发丝描边 + 柔和投影；译文卡含“复制 / 朗读”图标。</li>
+      <li>列表行：左图标(国旗) → 主/副文本 → 右操作(勾选/箭头/朗读)；分隔用 <code>--sep</code>。</li>
+    </ul>
+    <h3>开关 / 按钮</h3>
+    <ul>
+      <li>主按钮：主色填充，浅色下白字（iOS 深绿字），圆角 md，轻投影。</li>
+      <li>开关：开启主色轨道 + 白色圆钮；关闭为灰轨道。</li>
+      <li>OCR：四角绿色取景框 + 中央快门；识别结果复用译文卡样式。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>6 · 安全 / 隐私 / 失败行为（还原约束）</h2>
+    <ul>
+      <li><b>自配 Key 安全存储：</b>iOS → Keychain；Android → Keystore / EncryptedSharedPreferences；HarmonyOS → ArkData / Universal Keystore。UI 仅显示“已保存·已加密”，不回显明文。</li>
+      <li><b>本地优先：</b>历史 / 生词默认本地存储，<b>默认不跨端同步</b>；翻译失败不写入成功历史。</li>
+      <li><b>隐私告知：</b>首次发送文本前说明用途与保存规则（设置页底部提示）。</li>
+      <li><b>权限：</b>OCR 调用系统相机/相册，权限被拒需有提示与引导。</li>
+      <li><b>统一失败行为（待补专项稿）：</b>超时 / 断网 / 无授权 三态需与浅色一致处理，深色下保持同文案与同交互。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>7 · 交付物清单</h2>
+    <div class="row-flex">
+      <span class="chip"><b>浅色 PNG</b>png/light/ · 18 张（3 平台 × 6 屏）+ 3 张总览</span>
+      <span class="chip"><b>深色 PNG</b>png/dark/ · 18 张 + 3 张总览</span>
+      <span class="chip"><b>可编辑源</b>*-manggo-pro.html / *-dark.html</span>
+      <span class="chip"><b>本规范</b>design-spec.html</span>
+    </div>
+    <p class="note">六屏：① 翻译主页 ② 语言选择 ③ 历史 ④ 生词本 ⑤ 设置 ⑥ OCR 拍照/选图。文件名规则 <code>平台-屏名.png</code>，深色加 <code>-dark</code>。</p>
+  </section>
+</div>
+</body>
+</html>
