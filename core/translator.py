@@ -42,6 +42,70 @@ class BaseTranslator:
     def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
         raise NotImplementedError
 
+
+# 免费通道单次请求的文本上限：三家免费接口都有长度天花板
+# （MyMemory 的 q 上限 500 字符最严，Google gtx 约 2000，
+# 有道演示接口超长直接失败）——整段发过去必然全军覆没，长
+# 文本只能分段。450 留一点余量（q 还要 URL 编码膨胀）。
+FREE_CHUNK_LIMIT = 450
+
+
+def split_text_chunks(text: str, limit: int = FREE_CHUNK_LIMIT):
+    """把长文本切成每块 <= limit 字的 [(块文本, 其后分隔符)]。
+
+    优先在段落边界切，其次句末标点，最后才硬切；分隔符原样
+    保留，所以 "".join(t + sep) 能逐字还原原文版式。翻译时逐
+    块翻、用原文分隔符拼回，段落结构不丢。
+    """
+    if len(text) <= limit:
+        return [(text, "")]
+
+    def _paired(parts):
+        out = []
+        for i in range(0, len(parts), 2):
+            sep = parts[i + 1] if i + 1 < len(parts) else ""
+            out.append((parts[i], sep))
+        return out
+
+    units = []
+    for para, para_sep in _paired(re.split(r"(\n\s*\n)", text)):
+        if len(para) <= limit:
+            units.append((para, para_sep))
+            continue
+        for sent, sent_sep in _paired(
+            re.split(r"((?<=[.!?。！？…])\s+)", para)
+        ):
+            if len(sent) <= limit:
+                units.append((sent, sent_sep if sent is not para else para_sep))
+                continue
+            # 单句仍超长：硬切，只有最后一片继承原分隔符。
+            pieces = [sent[i:i + limit] for i in range(0, len(sent), limit)]
+            for j, piece in enumerate(pieces):
+                units.append(
+                    (piece, sent_sep if j == len(pieces) - 1 else "")
+                )
+        # 段落分隔符挂在该段最后一个单元上：上面的循环把句子
+        # 分隔符挂到了末单元，这里替换成段落分隔符（句子分隔
+        # 符是标点后空白，段落分隔才是版式关键）。
+        if units:
+            last_text, _ = units[-1]
+            units[-1] = (last_text, para_sep)
+    # 贪心打包相邻单元成 <= limit 的块（块内分隔符计入长度）。
+    chunks = []
+    cur_text, cur_sep, started = "", "", False
+    for unit_text, unit_sep in units:
+        if started and len(cur_text) + len(cur_sep) + len(unit_text) > limit:
+            chunks.append((cur_text, cur_sep))
+            cur_text, cur_sep = unit_text, unit_sep
+        elif started:
+            cur_text = cur_text + cur_sep + unit_text
+            cur_sep = unit_sep
+        else:
+            cur_text, cur_sep, started = unit_text, unit_sep, True
+    if started:
+        chunks.append((cur_text, cur_sep))
+    return chunks
+
 class FreeTranslator(BaseTranslator):
     """
     内置开箱即用的免费翻译引擎（基于公用翻译接口，无需 API Key）
@@ -58,6 +122,28 @@ class FreeTranslator(BaseTranslator):
         if target_lang == "auto":
             target_lang = "en" if is_predominantly_chinese(clean_text) else "zh-CN"
 
+        if len(clean_text) > FREE_CHUNK_LIMIT:
+            # 长文本分段翻译（实测：2104 字整段发送时三家免费
+            # 通道全部因长度失败，界面只剩一句“翻译失败”，用户
+            # 观感是“点了没反应”）。任一段失败整体报错并标明
+            # 段号，绝不拿半截译文冒充完整结果。
+            chunks = split_text_chunks(clean_text)
+            parts = []
+            for idx, (chunk, sep) in enumerate(chunks, start=1):
+                try:
+                    parts.append(
+                        self._translate_once(chunk, source_lang, target_lang) + sep
+                    )
+                except TranslationError as e:
+                    raise TranslationError(
+                        f"长文本分段翻译失败（第 {idx}/{len(chunks)} 段）：{e}"
+                    )
+            return "".join(parts).strip()
+
+        return self._translate_once(clean_text, source_lang, target_lang)
+
+    def _translate_once(self, clean_text: str, source_lang: str, target_lang: str) -> str:
+        """单次（<= FREE_CHUNK_LIMIT 字）翻译：依次试三家免费通道。"""
         # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)
         try:
             yd_url = "https://aidemo.youdao.com/trans"
@@ -92,8 +178,10 @@ class FreeTranslator(BaseTranslator):
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 trans = res.get("responseData", {}).get("translatedText", "")
-                # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文。
-                if trans and not trans.strip().upper().startswith("MYMEMORY"):
+                # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文；
+                # 超长报错（QUERY LENGTH LIMIT）不带前缀，也要拦住。
+                if trans and not trans.strip().upper().startswith("MYMEMORY") \
+                        and "QUERY LENGTH LIMIT" not in trans.upper():
                     return trans.strip()
         except Exception as e:
             _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
