@@ -43,9 +43,12 @@ class CallSiteSwapTest(unittest.TestCase):
         settings = _read("ui", "settings_window.py")
         self.assertIn('themed_dialog.success(self, "保存成功"', settings)
         self.assertIn('themed_dialog.error(self, "保存失败"', settings)
-        self.assertIn('yes_text="退出并更新"', settings)
-        self.assertIn('yes_text="退出并安装"', settings)
-        self.assertIn("themed_dialog.choose(", settings)
+        # 1.0.47 起更新流程改静默：点“立即更新”即安装，旧的
+        # “退出并安装/退出并更新”二次确认与便携包 choose 弹窗
+        # 已整体删除；仅 mac DMG 回退还用 themed_dialog.info。
+        self.assertNotIn("退出并更新", settings)
+        self.assertNotIn("退出并安装", settings)
+        self.assertIn('themed_dialog.info(', settings)
         history = _read("ui", "history_window.py")
         self.assertIn('themed_dialog.success(self, "导入完成"', history)
         self.assertIn('yes_text="确认清空"', history)

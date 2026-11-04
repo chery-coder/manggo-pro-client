@@ -10,7 +10,7 @@ import tempfile
 import time
 import webbrowser
 from typing import Callable
-from PySide6.QtCore import Qt, Signal, QSize, QEvent, QThread
+from PySide6.QtCore import Qt, Signal, QSize, QEvent, QThread, QTimer
 from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QComboBox, QSpinBox, QSlider, QPushButton, QCheckBox, QFrame,
@@ -39,20 +39,20 @@ from core.settings_search import section_matches
 
 
 class _UpdateWorker(QThread):
-    """在线更新的后台线程：网络请求不在 UI 线程做，避免界面卡死。
+    """在线更新的后台线程：网络活儿不在 UI 线程做，避免界面卡死。
 
-    mode="check" 时拉最新 Release；mode="download" 时下载指定安装包。
+    mode="check" 拉最新 Release；mode="prepare" 把指定的新版
+    安装包静默备好（下载 + SHA256 校验 + 平台预处理）。
     done 统一发 dict：{"ok": True, ...} 或 {"ok": False, "error": ...}。
     """
 
     progress = Signal(int)
     done = Signal(dict)
 
-    def __init__(self, mode, asset=None, tag=None, parent=None):
+    def __init__(self, mode, release=None, parent=None):
         super().__init__(parent)
         self.mode = mode
-        self.asset = asset
-        self.tag = tag
+        self.release = release
 
     def run(self):
         try:
@@ -60,37 +60,10 @@ class _UpdateWorker(QThread):
                 release = updater.fetch_latest()
                 self.done.emit({"ok": True, "release": release})
                 return
-            asset = self.asset or {}
-            name = asset.get("name", "ManggoProClient-update")
-            if self.mode == "download_mac":
-                # macOS 自替换：zip 同样落随机私有目录（防占位替换），
-                # 解压暂存与交换脚本也都放在这个目录里，退出后由脚本接管。
-                dest_dir = tempfile.mkdtemp(prefix="ManggoProClient-Update-")
-                dest = os.path.join(dest_dir, name)
-            elif get_channel() == "安装版" and name.endswith(".exe"):
-                # 安装器会被以管理员权限运行，绝不能用固定文件名落到
-                # 公共临时目录（可被同用户其他程序预先占位替换）；
-                # mkdtemp 生成随机私有目录，文件名仍用安装包原名，
-                # 这样 SHA256SUMS 能按文件名比对。
-                dest_dir = tempfile.mkdtemp(prefix="ManggoProClient-Update-")
-                dest = os.path.join(dest_dir, name)
-            else:
-                dest = os.path.join(updater.download_dir(), name)
-            updater.download_and_verify(
-                asset.get("url", ""), dest, self.tag or "",
-                progress_cb=self.progress.emit,
+            meta = updater.prepare_update(
+                self.release or {}, progress_cb=self.progress.emit
             )
-            if self.mode == "download_mac":
-                bundle = updater.mac_self_update_bundle()
-                staged = updater.stage_mac_update(dest, os.path.dirname(dest))
-                script = updater.write_mac_swap_script(
-                    os.getpid(), staged, bundle, os.path.dirname(dest)
-                )
-                self.done.emit(
-                    {"ok": True, "path": dest, "script": script, "bundle": bundle}
-                )
-                return
-            self.done.emit({"ok": True, "path": dest})
+            self.done.emit({"ok": True, "meta": meta})
         except Exception as e:
             self.done.emit({"ok": False, "error": str(e)})
 
@@ -546,6 +519,15 @@ class SettingsWindow(QWidget):
         self._init_ui()
         self._load_values()
         self._loading = False
+
+        # 在线更新状态（静默备包流程，见 _handle_release 起的方法组）。
+        self._update_worker = None
+        self._pending_version = ""
+        self._prepared_meta = None
+        # 开机静默检查一次：查到新版就后台备包，备好才弹窗。
+        # 源码运行不查——那是开发环境，更新弹窗只会添乱。
+        if get_channel() != "源码运行":
+            QTimer.singleShot(6000, self._auto_check_update)
 
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
@@ -1279,35 +1261,51 @@ class SettingsWindow(QWidget):
         return container
 
     # ---------------- 在线更新 ----------------
-    def _start_update_worker(self, mode, asset=None, tag=None):
-        self._update_worker = _UpdateWorker(mode, asset=asset, tag=tag, parent=self)
+    # ---------------- 在线更新（静默备包 + 一键静默安装） ----------------
+    # 1.0.47 按用户要求改流程：检查到新版先在后台把包备好
+    # （下载 + 校验 + 预处理），备好才弹“发现新版本”；点“立即
+    # 更新”直接静默安装并重启——不再有点完才开始下载、下载完
+    # 再二次确认的两段等待。点“稍后”的版本记进配置，本版本
+    # 不再自动弹窗（检查更新时状态行会提示已就绪）。
+
+    def _start_update_worker(self, mode, release=None):
+        self._update_worker = _UpdateWorker(mode, release=release, parent=self)
         self._update_worker.done.connect(self._on_update_done)
-        if mode in ("download", "download_mac"):
-            self._update_worker.progress.connect(self._on_download_progress)
+        self._update_worker.progress.connect(self._on_download_progress)
         self._update_worker.start()
 
+    def _update_busy(self):
+        return self._update_worker is not None and self._update_worker.isRunning()
+
     def _on_check_update(self):
+        if self._update_busy():
+            return
         self.btn_check_update.setEnabled(False)
         self.lbl_update_status.setText("正在检查更新…")
         self._start_update_worker("check")
 
+    def _auto_check_update(self):
+        if not self._update_busy():
+            self._start_update_worker("check")
+
     def _on_download_progress(self, percent):
-        self.lbl_update_status.setText(f"下载中…{percent}%")
+        self.lbl_update_status.setText(
+            f"发现新版本 {self._pending_version}，正在后台下载…{percent}%"
+        )
 
     def _on_update_done(self, payload):
         worker = self._update_worker
-        is_download = worker is not None and worker.mode in ("download", "download_mac")
+        mode = worker.mode if worker is not None else ""
         self.btn_check_update.setEnabled(True)
         if not payload.get("ok"):
-            self.lbl_update_status.setText(f"更新失败：{payload.get('error', '未知错误')}")
+            self.lbl_update_status.setText(
+                f"更新失败：{payload.get('error', '未知错误')}"
+            )
             return
-        if not is_download:
+        if mode == "check":
             self._handle_release(payload["release"])
-            return
-        if payload.get("script"):
-            self._handle_mac_self_update(payload)
-            return
-        self._handle_downloaded(payload["path"])
+        elif mode == "prepare":
+            self._on_prepared(payload["meta"])
 
     def _handle_release(self, release):
         local = get_version()
@@ -1315,94 +1313,108 @@ class SettingsWindow(QWidget):
         if not updater.is_newer(remote, local):
             self.lbl_update_status.setText(f"已是最新版本（{local}）。")
             self._set_update_dot(False)
+            stale = updater.read_prepared()
+            if stale and not updater.is_newer(stale.get("version", ""), local):
+                updater.discard_prepared(stale)
             return
-        asset = updater.select_asset(release, get_channel())
-        if asset is None:
-            self.lbl_update_status.setText(
-                f"发现新版本 {remote}，但没有当前平台的安装包。"
-            )
-            return
-        # macOS 且正运行在可自替换的 .app 里：改下 zip 并走自替换，
-        # 免去“应用运行中访达不让覆盖、还要手动拖放”的老流程。
-        mac_mode = False
-        if sys.platform == "darwin" and updater.mac_self_update_bundle() is not None:
-            zip_asset = updater.select_mac_zip_asset(release)
-            if zip_asset is not None:
-                asset = zip_asset
-                mac_mode = True
+        self._pending_version = remote
         self._set_update_dot(True)
-        notes = (release.get("body") or "").strip()
-        # 重设计弹窗（ui/update_dialog.py，方案 A）：日志区可滚动，不再半截截断；
-        # 行为不变：接受=立即更新，拒绝/关闭=跳过。
-        dlg = UpdateDialog(self, local, remote, notes)
+        prepared = updater.read_prepared()
+        if prepared and prepared.get("version") == remote:
+            self._maybe_prompt(prepared)
+            return
+        self.lbl_update_status.setText(f"发现新版本 {remote}，正在后台下载…")
+        self._start_update_worker("prepare", release=release)
+
+    def _on_prepared(self, meta):
+        self._prepared_meta = meta
+        self._maybe_prompt(meta)
+
+    def _maybe_prompt(self, meta):
+        version = meta.get("version", "")
+        if self.config.get("update_deferred_version", "") == version:
+            self.lbl_update_status.setText(
+                f"新版本 {version} 已下载就绪，点击检查更新即可安装。"
+            )
+            return
+        notes = (meta.get("body") or "").strip()
+        dlg = UpdateDialog(self, get_version(), version, notes, prepared=True)
         if dlg.exec() != QDialog.Accepted:
-            self.lbl_update_status.setText(f"已跳过新版本 {remote}。")
-            return
-        self.btn_check_update.setEnabled(False)
-        self.lbl_update_status.setText(f"正在下载 {asset['name']}…")
-        self._start_update_worker(
-            "download_mac" if mac_mode else "download",
-            asset=asset, tag=release.get("tag", ""),
-        )
-
-    def _handle_downloaded(self, path):
-        import sys
-
-        channel = get_channel()
-        if sys.platform == "win32" and channel == "安装版":
-            if themed_dialog.question(
-                self,
-                "下载完成",
-                "安装器已下载，是否现在退出程序并启动安装器进行覆盖安装？\n"
-                "（同一目录覆盖安装，历史记录和配置不受影响。）",
-                yes_text="退出并安装",
-            ):
-                subprocess.Popen([path])
-                app = QApplication.instance()
-                if app is not None:
-                    app.quit()
-            else:
-                self.lbl_update_status.setText(f"安装器已下载到：{path}")
-            return
-        if sys.platform == "win32":
-            picked = themed_dialog.choose(
-                self, "info", "下载完成",
-                f"新版便携包已下载到：\n{path}\n\n请退出程序后解压覆盖旧文件。",
-                [("打开下载文件夹", "primary"), ("知道了", "secondary")],
+            self.config["update_deferred_version"] = version
+            save_config(self.config)
+            self.lbl_update_status.setText(
+                f"新版本 {version} 已下载就绪，点击检查更新即可安装。"
             )
-            if picked == 0:
-                webbrowser.open(updater.download_dir())
-            self.lbl_update_status.setText(f"已下载到：{path}")
             return
-        if sys.platform == "darwin":
-            webbrowser.open(path)
+        if self.config.get("update_deferred_version"):
+            self.config["update_deferred_version"] = ""
+            save_config(self.config)
+        self._install_prepared(meta)
+
+    def _install_prepared(self, meta):
+        # 安装前复验哈希：备包后文件被动过（占位替换/损坏）就
+        # 删掉重来，绝不拿没校验过的包去执行。
+        if not updater.verify_prepared(meta):
+            updater.discard_prepared(meta)
+            self.lbl_update_status.setText(
+                "更新包校验未通过，已删除，请重新检查更新。"
+            )
+            return
+        kind = meta.get("kind", "")
+        work_dir = os.path.dirname(meta["path"])
+        if kind == "mac_swap":
+            # 交换脚本按当前 pid 现写：备包可能跨重启，旧 pid 已失效。
+            script = updater.write_mac_swap_script(
+                os.getpid(), meta["staged_app"], meta["bundle"], work_dir
+            )
+            subprocess.Popen(["/bin/bash", script], start_new_session=True)
+        elif kind == "win_setup":
+            script = updater.write_install_script(
+                updater.build_windows_setup_script(
+                    os.getpid(), meta["path"], sys.executable
+                ),
+                work_dir, "install.ps1",
+            )
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", script],
+                creationflags=0x00000008 | 0x08000000,
+            )
+        elif kind == "win_portable":
+            script = updater.write_install_script(
+                updater.build_windows_portable_script(
+                    os.getpid(), meta["staged"],
+                    os.path.dirname(sys.executable), sys.executable,
+                ),
+                work_dir, "install.ps1",
+            )
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", script],
+                creationflags=0x00000008 | 0x08000000,
+            )
+        elif kind == "linux_deb":
+            script = updater.write_install_script(
+                updater.build_linux_install_script(
+                    os.getpid(), meta["path"], sys.executable,
+                    os.path.join(work_dir, "install.log"),
+                ),
+                work_dir, "install.sh",
+            )
+            subprocess.Popen(["/bin/bash", script], start_new_session=True)
+        elif kind == "mac_dmg":
+            # 只有在磁盘映像里运行时才走这条：映像只读，没法自替换。
+            webbrowser.open(meta["path"])
             themed_dialog.info(
-                self, "下载完成", "安装磁盘映像已打开，请把它拖到 Applications 覆盖旧版。"
+                self, "下载完成",
+                "安装磁盘映像已打开，请把它拖到 Applications 覆盖旧版。",
             )
-            self.lbl_update_status.setText(f"已下载到：{path}")
+            self.lbl_update_status.setText(f"已下载到：{meta['path']}")
             return
-        webbrowser.open(path)
-        themed_dialog.info(
-            self,
-            "下载完成",
-            "安装包已用系统默认方式打开，请按提示完成安装；\n"
-            "也可以手动执行：sudo dpkg -i " + path,
-        )
-        self.lbl_update_status.setText(f"已下载到：{path}")
-
-    def _handle_mac_self_update(self, payload):
-        if not themed_dialog.question(
-            self,
-            "下载完成",
-            "新版已下载并校验通过。现在退出程序、完成覆盖更新并自动重启？\n"
-            "（历史记录和配置不受影响；旧版本会保留一份 .bak 备份，"
-            "更新失败会自动恢复旧版。）",
-            yes_text="退出并更新",
-        ):
-            self.lbl_update_status.setText(f"新版已下载到：{payload['path']}（未安装）")
+        else:
+            self.lbl_update_status.setText(f"已下载到：{meta['path']}")
             return
         self.lbl_update_status.setText("正在退出并完成更新…")
-        subprocess.Popen(["/bin/bash", payload["script"]], start_new_session=True)
         app = QApplication.instance()
         if app is not None:
             app.quit()

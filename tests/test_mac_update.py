@@ -85,10 +85,17 @@ class PackagingAndWiringTest(unittest.TestCase):
         self.assertIn('"LSUIElement": True', spec)
 
     def test_settings_wiring(self):
+        # 1.0.47 静默流程：mac 自替换走备包（updater.prepare_update
+        # 内部选 zip 并暂存）+ _install_prepared 的 mac_swap 分支
+        # （按当前 pid 现写交换脚本再退出），不再有 download_mac
+        # 模式与下载后二次确认。
         src = open(os.path.join(ROOT, "ui", "settings_window.py"), encoding="utf-8").read()
-        self.assertIn('"download_mac"', src)
-        self.assertIn("_handle_mac_self_update", src)
-        self.assertIn("select_mac_zip_asset", src)
+        self.assertIn("_install_prepared", src)
+        self.assertIn('"mac_swap"', src)
+        self.assertIn("write_mac_swap_script", src)
+        upd = open(os.path.join(ROOT, "core", "updater.py"), encoding="utf-8").read()
+        self.assertIn("select_mac_zip_asset(release)", upd)
+        self.assertIn("stage_mac_update", upd)
 
 
 if __name__ == "__main__":

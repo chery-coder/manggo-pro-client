@@ -1,0 +1,139 @@
+# -*- coding: utf-8 -*-
+"""静默更新的守卫测试（1.0.47）：后台备包 + 一键静默安装。
+
+备包往返用打桩的 download_and_verify（不联网）；脚本生成器是
+纯函数直接断言关键片段；设置窗口/弹窗只做源码级守卫。
+"""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from core import updater
+
+
+class PrepareRoundTripTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.tmp = tempfile.mkdtemp(prefix="upd-test-")
+        self._orig_cache = updater.update_cache_dir
+        self._orig_dl = updater.download_and_verify
+        updater.update_cache_dir = lambda: self.tmp
+
+        def fake_dl(url, dest, tag, progress_cb=None):
+            with open(dest, "wb") as f:
+                f.write(b"fake-package-bytes")
+            return dest
+
+        updater.download_and_verify = fake_dl
+
+    def tearDown(self):
+        updater.update_cache_dir = self._orig_cache
+        updater.download_and_verify = self._orig_dl
+
+    def _release(self, version="9.9.9"):
+        return {
+            "version": version,
+            "tag": f"v{version}",
+            "body": "notes",
+            "assets": [
+                {
+                    "name": f"manggo-pro-client_{version}_amd64.deb",
+                    "url": "https://example.invalid/pkg.deb",
+                }
+            ],
+        }
+
+    def test_prepare_read_verify_discard(self):
+        meta = updater.prepare_update(self._release())
+        self.assertEqual(meta["kind"], "linux_deb")
+        self.assertTrue(os.path.isfile(meta["path"]))
+        meta_file = os.path.join(self.tmp, "9.9.9", "meta.json")
+        self.assertTrue(os.path.isfile(meta_file))
+        # 幂等：再备一次同版本直接返回（download 不应被重复调用；
+        # 这里靠 path 不变 + 无异常间接验证）
+        self.assertEqual(updater.prepare_update(self._release())["path"], meta["path"])
+        self.assertEqual(updater.read_prepared()["version"], "9.9.9")
+        self.assertTrue(updater.verify_prepared(meta))
+        # 篡改包文件 → 复验必须失败
+        with open(meta["path"], "ab") as f:
+            f.write(b"x")
+        self.assertFalse(updater.verify_prepared(meta))
+        updater.discard_prepared(meta)
+        self.assertIsNone(updater.read_prepared())
+
+    def test_read_prepared_skips_corrupt(self):
+        bad = os.path.join(self.tmp, "1.2.3")
+        os.makedirs(bad)
+        with open(os.path.join(bad, "meta.json"), "w") as f:
+            f.write("{not json")
+        self.assertIsNone(updater.read_prepared())
+
+
+class ScriptBuilderTest(unittest.TestCase):
+    def test_windows_setup_script(self):
+        ps = updater.build_windows_setup_script(42, "C:\\a\\Setup.exe", "C:\\a\\App.exe")
+        self.assertIn("Wait-Process -Id 42", ps)
+        self.assertIn("/VERYSILENT", ps)
+        self.assertIn("Start-Process -FilePath 'C:\\a\\App.exe'", ps)
+
+    def test_windows_portable_script(self):
+        ps = updater.build_windows_portable_script(
+            42, "C:\\cache\\staged", "D:\\port", "D:\\port\\ManggoProClient.exe"
+        )
+        self.assertIn("robocopy", ps)
+        self.assertIn("/E", ps)
+
+    def test_linux_script(self):
+        sh = updater.build_linux_install_script(42, "/tmp/x.deb", "/opt/app", "/tmp/l.log")
+        self.assertIn("pkexec dpkg -i", sh)
+        self.assertIn("PID=42", sh)
+
+    def test_portable_staged_root(self):
+        import tempfile
+
+        root = tempfile.mkdtemp()
+        inner = os.path.join(root, "ManggoProClient")
+        os.makedirs(inner)
+        with open(os.path.join(inner, "ManggoProClient.exe"), "wb") as f:
+            f.write(b"")
+        self.assertEqual(updater._portable_staged_root(root), inner)
+        self.assertEqual(updater._portable_staged_root(inner), inner)
+
+
+class FlowSourceTest(unittest.TestCase):
+    SETTINGS = open(
+        os.path.join(os.path.dirname(__file__), "..", "ui", "settings_window.py"),
+        encoding="utf-8",
+    ).read()
+    DIALOG = open(
+        os.path.join(os.path.dirname(__file__), "..", "ui", "update_dialog.py"),
+        encoding="utf-8",
+    ).read()
+
+    def test_silent_flow_wired(self):
+        for needle in (
+            "def _auto_check_update",
+            'self._start_update_worker("prepare"',
+            "def _install_prepared",
+            "update_deferred_version",
+            "updater.verify_prepared(meta)",
+        ):
+            self.assertIn(needle, self.SETTINGS)
+
+    def test_old_two_step_flow_gone(self):
+        self.assertNotIn("_handle_downloaded", self.SETTINGS)
+        self.assertNotIn("_handle_mac_self_update", self.SETTINGS)
+        self.assertNotIn("退出并安装", self.SETTINGS)
+        self.assertNotIn("退出并更新", self.SETTINGS)
+
+    def test_dialog_prepared_line(self):
+        self.assertIn("prepared=False", self.DIALOG)
+        self.assertIn("更新包已下载完成", self.DIALOG)
+
+
+if __name__ == "__main__":
+    unittest.main()
