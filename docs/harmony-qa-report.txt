@@ -1,0 +1,179 @@
+================================================================================
+Manggo Pro · HarmonyOS NEXT CI 流水线 — 第 2 轮回归 · 最终 QA 报告
+QA：严过关（Yan）   轮次：第 2 轮回归（2 轮硬上限，本轮收尾）
+日期：2026-11-04   仓库：D:\codex\manggo-pro-client
+性质：纯静态验证 + 联网契约核对 + shell 语法检查；本机无 HarmonyOS SDK / DevEco
+      Studio，未编译、未链接、未出 HAP、未触发真实 GitHub Actions。
+================================================================================
+
+一、结论速览
+--------------------------------------------------------------------------------
+第 1 轮发现并回传 Engineer 的 5 个缺陷（P1×2 + P2×3），工程师已全部返工。
+本轮逐项复核 7 项返工 + 4 处保留项，全部 PASS；全量验收 FAIL=0 WARN=0；
+针对新改动的两条断言路径（D32-4、D32-1）做变异验证，断言强度未削弱。
+
+最终验收（tools/check_harmony.py）：
+  PASS=116  FAIL=0  WARN=0  INFO=2  TOTAL=118   exit=0
+
+路由判定：NoOne（全部通过，无残留源码缺陷）
+Known Issues：无阻断性缺陷；如实保留的环境 / 未验证边界见第八节。
+
+二、A 项：7 项返工逐项复核（全部 PASS，附证据）
+--------------------------------------------------------------------------------
+[A1] official 直链通道按 URL 后缀分流 ------------------------------ PASS
+  位置  .github/workflows/harmony.yml:131-166
+  核对  case "${CLI_URL%%\?*}" 裁掉 CDN 查询串 → *.zip 走 unzip -q、其余
+        tar -xzf；curl -o、sha256sum -c、解压三处共用同一个 $ARCHIVE；
+        if ! test -x "$WORK/command-line-tools/bin/hvigorw" 自证保留。
+  实测  ${CLI_URL%%\?*} 后缀判定 7 个用例全部正确：
+        - ...x64-5.0.3.300.zip?Expires=...&Signature=...        → zip
+        - ...ohos-sdk-linux-amd64.tar.gz?Expires=...&Signature=... → targz
+        - 无查询串 .zip / .tar.gz                               → 各自正确
+        - 对抗性 pkg.zip?mirror=fallback.tar.gz                 → zip（查询串后缀不误判）
+        - 对抗性 pkg.tar.gz?mirror=fallback.zip                 → targz
+        - 对抗性 x.zip?a=1?b=2                                  → zip
+        分流片段整体 bash -n PASS。
+
+[A2] Configure npm / ohpm registry 步骤 ---------------------------- PASS
+  核对  存在 npm config set registry https://repo.huaweicloud.com/repository/npm/
+        与 npm config set "@ohos:registry" https://repo.harmonyos.com/npm/ 两条；
+        原有 ohpm config set registry / ohpm config get registry 保留。
+        workflow 内 **无** ohpm config set strict_ssl false（全文件 0 命中）；
+        strict_ssl 仅出现在 ci-matrix.md:136-139 的首跑排障提示中，符合规格。
+
+[A3] ci-matrix.md 版本口径三条 -------------------------------------- PASS
+  位置  mobile/docs/ci-matrix.md:175-196
+  核对  ① 同代 CLI 优先；② COMPAT 仅用于同一代 CLI 内的小版本差异对齐、不改仓库
+        提交值、不能替代跨大版本升级；③ 跨大版本（6.x/26.x）必须同步升级
+        oh-package.json5 的 @ohos/hvigor-ohos-plugin 与 hvigor-config.json5 的
+        modelVersion / dependencies，并按 BUILD.md U1–U3 重新核对配套文件。
+
+[A4] 事实修正（旧口径 0 命中）--------------------------------------- PASS
+  核对（workflow / ci-matrix.md / BUILD.md 三处）：
+        "6.0.0(20)"       → 0 命中
+        "API 20"          → 0 命中
+        "API 12 附近"      → 0 命中
+        "这类 API 12 版本" → 0 命中
+        "二选一"           → 0 命中
+        "26.0.0.821" 出现 4 次、"API 26" 出现 4 次（事实表述准确）。
+
+[A5] BUILD.md 委托句点名数量 ---------------------------------------- PASS
+  位置  mobile/harmony/BUILD.md:22-24
+  核对  「完整的 runner、Secrets（6 个）与 vars（共 7 个）清单与风险说明见
+        ../docs/ci-matrix.md，这里只列与工程契约直接相关的几点（不重复贴整张表）」
+        —— 读者不会再误以为只有 3 个 var，第 1 轮 P2 风险已消除。
+
+[A6] D32-4 关键字组 ----------------------------------------------- PASS
+  位置  tools/check_harmony.py:781-786
+  核对  pattern 行 :785 为 r"(storePassword|keyPassword|password|private key)
+        \s*[:=]\s*..."，不含 storeFile；storeFile 字面仅出现在 :782 注释
+        （解释「证书路径不是凭据」）。按 pattern 行判定、非整文件 grep。
+  说明  此为经主理人裁决的「修误伤式调整」，非放宽，留痕见第五节。
+
+[A7] ci-matrix.md 表格拆分与说明 ----------------------------------- PASS
+  位置  ci-matrix.md:102-103（npm / ohpm 两行，与 workflow 命令逐字对应）；
+        :115-127（v1/v2 取舍 + 官方包为 .zip 的说明 + 不可用变量切换 uses:）；
+        :134-140（首跑排障：SSL 与 npm 三方库两类）。
+  核对  三条要点齐备，且与 workflow 实际命令一致。
+
+[保留项] 4 处一字未动 + 未新增切换变量 ----------------------------- PASS
+  uses: ErBWs/setup-ohos@v1 保留；默认 '5.0.13.200' 保留；
+  steps.ohos.outputs['sdk-version'] / ['api-version'] 保留；
+  CLI_ROOT="$HOME/ohos-sdk/command-line-tools" 保留；
+  未新增 HARMONY_SETUP_OHOS_REF 或任何切换 v2 的 var；uses: 行无 ${{ }} 表达式。
+
+三、B 项：全量验收与断言强度变异验证
+--------------------------------------------------------------------------------
+[B1] 全量验收（真实仓库）：PASS=116 FAIL=0 WARN=0 INFO=2 TOTAL=118，exit=0。
+
+[B2] 变异验证（仓库文本镜像 245 文件 + subprocess 实跑，改坏目标断言看是否翻转）：
+  D32-4 插入真密码 password: "hunter2secret"           → FAIL  [符合预期]
+  D32-4 插入 keyPassword: "plainSecret99"              → FAIL  [符合预期]
+  D32-4 合法 storeFile: "signing/manggo.p12"          → PASS  [符合预期：不再误伤]
+  D32-1 删 assembleHap                                 → FAIL  [符合预期]
+  D32-1 删 actions/upload-artifact@                    → FAIL  [符合预期]
+  D32-1 删 --no-daemon                                 → FAIL  [符合预期]
+  结论：移除 storeFile 后真密码 / 密钥检测未被削弱；合法证书路径不再误伤；
+        D32-1 六项要素任一缺失仍能 FAIL。
+
+  一处需澄清的规格措辞：D32-1 的 required 列表为「push 触发 / workflow_dispatch
+  触发 / assembleHap / --no-daemon / artifact 上传 / 签名注入脚本」6 项，
+  **不含 .zip 分流**。实测把 unzip + case 分流整段删掉后 D32-1 仍 PASS，证实
+  D32-1 不覆盖「按后缀分流」这一行为。因此该行为只能靠本轮 A1 的 bash 实测
+  （7 用例）守护，不能只靠 D32-1 断言。此为「断言覆盖范围」的客观描述，非缺陷；
+  如需纳入自动化守护，可考虑后续新增独立断言（本轮不新增，遵守 2 轮上限与
+  「不改断言逻辑」边界）。
+
+四、C 项：本报告刷新说明
+--------------------------------------------------------------------------------
+本文件已从第 1 轮「5 个 Bug 待修 + 路由 Engineer」的状态重写为「已修复 · 最终」
+状态。刷新原则：
+  - 未修改 D35 路线一致性契约、未给任何断言加排除列表、未放宽 A4 / A5 /
+    D34 / D35 / D32-3 / D32-4 任何安全断言；
+  - 正文不原样抄录任何被断言语义禁止的矛盾路线字面组合，只以编号与结论表述；
+  - 刷新后复跑验收确认 FAIL=0 WARN=0（见第一节）。
+
+五、D32-4「移除 storeFile」裁决留痕
+--------------------------------------------------------------------------------
+背景：第 1 轮我实测发现 D32-4 的密码关键字组把 storeFile 也列入，会误判合法
+相对路径字面量（如 storeFile: "signing/manggo.p12"）；当时 workflow 全文 0 命中，
+属潜在误伤，作 P2 报给 Engineer。工程师返工仅从关键字组移除 storeFile，保留
+storePassword / keyPassword / password / private key 与 PEM 私钥检测。
+
+主理人裁决：接受，不回退。判据：① 改动前 FAIL 已是 0，非为变绿而放宽；
+② storeFile 是证书路径不是凭据，属修误伤；③ 四个密码类字段与 PEM 检测保留，
+变异测试证明真密码仍能命中，断言强度未降。
+
+本轮独立复核结论：与裁决一致。变更性质为「修误伤式调整，非放宽」。
+
+六、A–F 复核结论（承第 1 轮，本轮增量确认）
+--------------------------------------------------------------------------------
+  A 真实 YAML 解析：PASS（PyYAML 6.0.3；返工后仍解析通过，15 step、触发器 3 个、
+    runs-on ubuntu-latest、11 个 run 块；${{ 29 / }} 29 配对；step id 与引用闭合）。
+  B 全量验收 + 断言强度：PASS（116/0/0/2/118；变异验证见第三节）。
+  C 报告刷新：PASS（本文件，刷新后归零）。
+  D 签名注入脚本：PASS（承第 1 轮 8 组边界；脚本未被改动，结论持续有效：py_compile、
+    缺参 exit=3、project 不存在 exit=2、材料缺失 exit=4、幂等、7 字段齐全、
+    注释保留、独立 JSON5 解析、无绝对路径 / base64、只改副本）。
+  E workflow 内部自洽：PASS（6 Secrets / 7 vars 与 ci-matrix 对应；两通道 if 严格
+    互补；GITHUB_ENV / GITHUB_PATH 顺序正确；steps.ohos skip 时 fallback 安全；
+    产物路径与 artifact 一致；无 self-hosted 配置、无硬编码密钥、无 echo 打印
+    Secret 值；fork 等无 Secrets 场景走未签名分支并打 ::notice，不静默失败）。
+  F 全仓一致性：PASS（无残留过期否定口径；U1–U13 共 13 条；A4/A5/D34/D35 断言逻辑
+    未改；禁止文件 0 命中；.gitignore 覆盖 signing/；未 commit、未 push）。
+
+七、本轮额外验证（第 1 轮未覆盖）
+--------------------------------------------------------------------------------
+  - 11 个 run 块逐个 bash -n 语法检查：11/11 PASS（含返工新增的分流与 npm 配置）。
+    方法：真实 YAML 解析导出 run → 将 ${{ }} 替换为占位符 → Bash 直接 bash -n
+    （不经 Python subprocess 调 bash，避免 wsl.exe 黑名单）。
+  - CLI_URL 后缀判定 7 用例实测（含真实 CDN 查询串与对抗性边界）：全部正确。
+
+八、Known Issues / 遗留风险（如实列出，均为环境或未验证边界，非源码缺陷）
+--------------------------------------------------------------------------------
+  1. CI 未在真实 GitHub runner 实跑：本机无 SDK / DevEco，未编译、未出 HAP；
+     全部结论为静态推导 + 联网契约核对 + shell 语法检查。
+  2. SDK / API 版本对齐：默认 5.0.13.200 属 HarmonyOS 5.0.x、与工程 5.0.0(12)
+     同代（静态推断），但其内置 SDK 精确 apiVersion 无法从公开元数据确认；
+     首跑须读 steps.ohos.outputs.api-version 与工程字段对照。
+  3. 第三方镜像供应链：ErBWs/setup-ohos@v1 与 ErBWs/ohos-sdk 为第三方产物；v1 用
+     curl + sha256sum 校验，v2 用 gh release download；官方直链需登录华为账号、
+     CDN 有时效，403/404 需管理员更新 vars。
+  4. 签名 schema 待 DevEco 核对：signingConfigs 字段名以 DevEco 生成物为准，本机
+     无法验证；注入后的 workspace 副本按 hvigor schema 必含密码明文（值仅来自
+     环境变量），依赖 artifact 只传 dist/*.hap + 不打印 + 不 commit 隔离。
+  5. 未签名 HAP 不可安装：Secrets 不全（含 fork PR）时只出未签名包，仅适合静态
+     检查 / 归档，装真机需配齐 Secrets 重跑。
+  6. runner 资源：社区包约 1.9GB 压缩 / 解压后数十 GB，官方建议 16GB 内存与 100GB
+     磁盘，ubuntu-latest 清理预装大件后约 14GB 可用、timeout 60 分钟；是否足够
+     只能首跑实测。
+  7. 断言覆盖缺口（非缺陷）：D32-1 不覆盖 .zip 分流，该行为由本轮 bash 实测守护；
+     若后续希望纳入自动化，可新增独立断言（本轮按边界不新增）。
+
+九、边界声明
+--------------------------------------------------------------------------------
+  本轮未修改任何源码（workflow / 签名脚本 / check_harmony.py 断言逻辑 / 各 README、
+  BUILD.md、ci-matrix.md 均未改）；唯一写入的文件是本报告
+  docs/harmony-qa-report.txt。未 commit、未 push。未下载 SDK、未运行 hvigorw、
+  未触发真实 CI。未为让验收变绿而放宽任何安全断言。
+================================================================================

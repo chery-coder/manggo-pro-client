@@ -45,3 +45,4 @@ flutter build apk --debug
 
 Write-Host '完成。iOS 需在 macOS + Xcode 执行：flutter build ios --debug' -ForegroundColor Green
 Write-Host '鸿蒙需在 DevEco Studio 打开 mobile/harmony 并配置签名后 Build HAP' -ForegroundColor Green
+Write-Host 'CI 自动出 HAP 见 .github/workflows/harmony.yml（push 到 main/master 触发，产物在 Actions artifact）' -ForegroundColor Green
