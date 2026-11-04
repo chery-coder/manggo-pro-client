@@ -1,0 +1,19 @@
+/**
+ * hvigor 构建配置（标准文本配置，可人工解析）。
+ *
+ * 重要：本仓库不伪造 hvigorw / hvigorw.bat / hvigor-wrapper.js 等官方 wrapper 脚本。
+ * 首次用 DevEco Studio 打开本工程时，IDE 会生成 wrapper 与 hvigor/ 目录下的配套文件，
+ * 并可能重写本文件。下面的版本号「以本机 DevEco 生成物为准」，
+ * 若与 IDE 模板不一致，请直接用 IDE 生成结果覆盖（见 BUILD.md 的 U1）。
+ */
+{
+  "modelVersion": "5.0.0",
+  "dependencies": {
+    // 版本值「以 DevEco 生成物为准」，须与 oh-package.json5 的 devDependencies 一致
+    "@ohos/hvigor-ohos-plugin": "5.0.0"
+  },
+  "execution": {},
+  "logging": {},
+  "debugging": {},
+  "nodeOptions": {}
+}

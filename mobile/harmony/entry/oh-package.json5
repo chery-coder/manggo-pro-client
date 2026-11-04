@@ -5,5 +5,7 @@
   "main": "",
   "author": "manggo",
   "license": "Apache-2.0",
+  // entry 模块不引入任何三方依赖，dependencies 保持空集合。
+  // hapTasks 由根 oh-package.json5 声明的 @ohos/hvigor-ohos-plugin 提供，见 entry/hvigorfile.ts。
   "dependencies": {}
 }

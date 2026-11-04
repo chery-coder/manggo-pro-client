@@ -1,6 +1,7 @@
-import { InputClient } from '@kit.IMEKit';
 import { ImeBridge } from '../inputmethod/ImeBridge';
 import { KeyboardTranslator, KeyboardTranslation } from '../inputmethod/KeyboardTranslator';
+import { TripleSpaceDetector } from '../services/TripleSpaceDetector';
+import { Theme } from '../common/Theme';
 
 /**
  * 软键盘面板（HarmonyOS NEXT）。
@@ -15,12 +16,9 @@ struct KeyboardPanel {
   @State shiftOn: boolean = false;
   @State translating: boolean = false;
 
-  private spaceTaps: number = 0;
-  private token: number = 0;
-  private resetTimer: number = -1;
+  private detector: TripleSpaceDetector = new TripleSpaceDetector();
 
   private readonly idleStatus: string = '空格 ×3 翻译这一段';
-  private readonly spaceWindow: number = 1500;
   /** OHOS KeyCode.KEYCODE_ENTER */
   private readonly keyCodeEnter: number = 2054;
 
@@ -36,10 +34,7 @@ struct KeyboardPanel {
 
   aboutToDisappear(): void {
     ImeBridge.getInstance().clearListener();
-    if (this.resetTimer >= 0) {
-      clearTimeout(this.resetTimer);
-      this.resetTimer = -1;
-    }
+    this.detector.reset();
   }
 
   build() {
@@ -68,11 +63,11 @@ struct KeyboardPanel {
       Row({ space: 6 }) {
         Text(this.status)
           .fontSize(13)
-          .fontColor('#1F2328')
+          .fontColor(Theme.label)
           .textAlign(TextAlign.Center)
           .height(46)
           .borderRadius(8)
-          .backgroundColor('#FFFFFF')
+          .backgroundColor(Theme.surface)
           .layoutWeight(1)
           .onClick(() => {
             this.onSpace();
@@ -86,7 +81,7 @@ struct KeyboardPanel {
     }
     .width('100%')
     .padding({ left: 4, right: 4, top: 6, bottom: 6 })
-    .backgroundColor('#EEF0F3')
+    .backgroundColor(Theme.surface2)
   }
 
   // ---------------- UI 片段 ----------------
@@ -95,11 +90,11 @@ struct KeyboardPanel {
   keyView(label: string, accent: boolean, fontSize: number, onTap: () => void) {
     Text(label)
       .fontSize(fontSize)
-      .fontColor(accent ? '#0F7B4F' : '#1F2328')
+      .fontColor(accent ? Theme.primaryDeep : Theme.label)
       .textAlign(TextAlign.Center)
       .height(46)
       .borderRadius(8)
-      .backgroundColor(accent ? '#E3F6EC' : '#FFFFFF')
+      .backgroundColor(accent ? Theme.primarySoft : Theme.surface)
       .layoutWeight(1)
       .onClick(onTap)
   }
@@ -129,12 +124,9 @@ struct KeyboardPanel {
     return this.shiftOn ? letter.toUpperCase() : letter;
   }
 
-  private inputClient(): InputClient | undefined {
-    return ImeBridge.getInstance().getClient();
-  }
-
+  // 输入客户端类型由 ImeBridge.getClient() 推断，页面不直接依赖 Kit 类型。
   private async insertText(text: string): Promise<void> {
-    const client: InputClient | undefined = this.inputClient();
+    const client = ImeBridge.getInstance().getClient();
     if (client === undefined) {
       return;
     }
@@ -147,7 +139,7 @@ struct KeyboardPanel {
 
   private async onLetter(letter: string): Promise<void> {
     await this.insertText(this.shiftOn ? letter.toUpperCase() : letter);
-    this.spaceTaps = 0;
+    this.detector.reset();
     this.resetStatusIfIdle();
     if (this.shiftOn) {
       this.shiftOn = false;
@@ -155,26 +147,26 @@ struct KeyboardPanel {
   }
 
   private async onDelete(): Promise<void> {
-    const client: InputClient | undefined = this.inputClient();
+    const client = ImeBridge.getInstance().getClient();
     if (client !== undefined) {
       try {
         await client.deleteForward(1);
       } catch (err) {
       }
     }
-    this.spaceTaps = 0;
+    this.detector.reset();
     this.resetStatusIfIdle();
   }
 
   private async onEnter(): Promise<void> {
-    const client: InputClient | undefined = this.inputClient();
+    const client = ImeBridge.getInstance().getClient();
     if (client !== undefined) {
       try {
         await client.sendKeyFunction({ keyCode: this.keyCodeEnter });
       } catch (err) {
       }
     }
-    this.spaceTaps = 0;
+    this.detector.reset();
   }
 
   /** 译完后继续打字时把「已翻译 ✓」换回提示；请求进行中不改，免得冲掉「翻译中…」 */
@@ -194,33 +186,18 @@ struct KeyboardPanel {
     if (this.translating) {
       return;
     }
-    this.spaceTaps += 1;
-
-    if (this.spaceTaps >= 3) {
-      this.spaceTaps = 0;
-      if (this.resetTimer >= 0) {
-        clearTimeout(this.resetTimer);
-        this.resetTimer = -1;
-      }
+    if (this.detector.onSpace()) {
       this.translateCurrentLine();
-      return;
+    } else {
+      this.insertText(' ');
     }
-
-    this.insertText(' ');
-    if (this.resetTimer >= 0) {
-      clearTimeout(this.resetTimer);
-    }
-    this.resetTimer = setTimeout(() => {
-      this.spaceTaps = 0;
-      this.resetTimer = -1;
-    }, this.spaceWindow);
   }
 
   private async translateCurrentLine(): Promise<void> {
     if (this.translating) {
       return;
     }
-    const client: InputClient | undefined = this.inputClient();
+    const client = ImeBridge.getInstance().getClient();
     if (client === undefined) {
       this.setStatus('输入框未就绪');
       return;
@@ -238,9 +215,7 @@ struct KeyboardPanel {
       return;
     }
 
-    const line: string = before.lastIndexOf('\n') >= 0
-      ? before.substring(before.lastIndexOf('\n') + 1)
-      : before;
+    const line: string = TripleSpaceDetector.currentLine(before);
     const content: string = line.trim();
     if (content.length === 0) {
       this.setStatus('先输入内容');
@@ -248,12 +223,11 @@ struct KeyboardPanel {
     }
 
     this.translating = true;
-    this.token += 1;
-    const currentToken: number = this.token;
+    const currentToken: number = this.detector.currentToken();
     this.setStatus('翻译中…');
 
     const result: KeyboardTranslation | null = await KeyboardTranslator.translate(content);
-    if (currentToken !== this.token) {
+    if (this.detector.isStale(currentToken)) {
       this.translating = false;
       return;
     }
