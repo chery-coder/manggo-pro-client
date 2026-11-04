@@ -1,7 +1,7 @@
 """
 Manggo Pro 独立桌面主翻译窗口 (对标原版核心工作台)
 """
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QComboBox, QFrame, QSplitter
@@ -12,6 +12,7 @@ import pyperclip
 from core.platform import IS_MAC
 
 from ui import theme
+from ui.icons import create_swap_icon
 
 from core.tts import tts_player
 from core.database import db
@@ -31,7 +32,7 @@ class MainWindow(QWidget):
         self._translate_workers = []
         self.setWindowTitle("Manggo Pro - 桌面翻译工作台")
         self.resize(780, 520)
-        self.setStyleSheet(theme.WINDOW_STYLESHEET)
+        self.setStyleSheet(theme.WINDOW_STYLESHEET + theme.combo_arrow_stylesheet())
 
         # 热键先在 __init__ 里归一化好存在 self._hotkeys，_init_ui 只读它：
         # _init_ui 没有 hotkeys 参数，直接引用会 NameError。
@@ -79,9 +80,14 @@ class MainWindow(QWidget):
         self.cmb_src.addItems(["自动检测", "中文 (简体)", "英语 (English)"])
         lang_bar.addWidget(self.cmb_src)
 
-        btn_swap = QPushButton("⇄", self)
+        # 图标现画（icons.create_swap_icon）：原先用 "⇄" 字符，
+        # 雅黑无此字形，实机回退成两个点，看着像没图标。
+        btn_swap = QPushButton(self)
         btn_swap.setProperty("class", "SecondaryBtn")
-        btn_swap.setFixedSize(32, 26)
+        btn_swap.setToolTip("交换语言")
+        btn_swap.setIcon(create_swap_icon(theme.SECONDARY))
+        btn_swap.setIconSize(QSize(16, 16))
+        btn_swap.setFixedSize(36, 32)
         btn_swap.clicked.connect(self._swap_lang)
         lang_bar.addWidget(btn_swap)
 
@@ -104,7 +110,7 @@ class MainWindow(QWidget):
         # 左侧原文面板
         left_panel = QFrame(self)
         l_layout = QVBoxLayout(left_panel)
-        l_layout.setContentsMargins(0, 0, 0, 0)
+        l_layout.setContentsMargins(0, 0, 4, 0)
 
         h_left_tools = QHBoxLayout()
         lbl_src_tag = QLabel("输入原文:")
@@ -128,7 +134,9 @@ class MainWindow(QWidget):
         # 右侧译文面板
         right_panel = QFrame(self)
         r_layout = QVBoxLayout(right_panel)
-        r_layout.setContentsMargins(0, 0, 0, 0)
+        # 左侧留 4px 间隔：“译文结果”标签原先紧贴分隔缝，与左
+        # 面板的边框挤在一起（实机截图里左缘像被裁掉一块）。
+        r_layout.setContentsMargins(4, 0, 0, 0)
 
         h_right_tools = QHBoxLayout()
         lbl_target_tag = QLabel("译文结果:")

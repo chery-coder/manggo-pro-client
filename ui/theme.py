@@ -88,6 +88,32 @@ def badge_stylesheet(success: bool) -> str:
     )
 
 
+def combo_arrow_stylesheet() -> str:
+    """QComboBox 下拉箭头图片规则（追加到窗口样式表之后）。
+
+    QComboBox 一旦被样式表接管（::drop-down 写了规则），Qt 就
+    不再画默认箭头，必须显式给 ::down-arrow 配图，否则字段右侧
+    只有一块空白（设置页 1.0.14 修过同款问题，当时只补在设置页
+    自己的样式里，主窗口一直缺）。路径：打包版 _MEIPASS/assets，
+    源码版仓库根 assets（spec 已打包整个 assets 目录）。
+    """
+    import os
+    import sys
+
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        base = sys._MEIPASS
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(base, "assets", "chevron_down.png").replace("\\", "/")
+    return f"""
+QComboBox::down-arrow {{
+    image: url("{path}");
+    width: 14px;
+    height: 14px;
+}}
+"""
+
+
 def small_action_stylesheet() -> str:
     """悬浮窗里 60x20 的朗读 / 复制小按钮：安静文字按钮，暖灰字 + 细线边。
 
@@ -195,11 +221,20 @@ QLabel.FieldLabel {{
     font-weight: 600;
     color: {TEXT_SECONDARY};
 }}
-QLineEdit, QComboBox, QSpinBox, QTextEdit {{
+QLineEdit, QSpinBox, QTextEdit {{
     background-color: {SURFACE};
     border: 1px solid {BORDER_STRONG};
     border-radius: 6px;
     padding: 7px 10px;
+    font-size: 12px;
+    color: {TEXT};
+    selection-background-color: #EA580C;
+}}
+QComboBox {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 6px;
+    padding: 9px 10px 5px;
     font-size: 12px;
     color: {TEXT};
     selection-background-color: #EA580C;
