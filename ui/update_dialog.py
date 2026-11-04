@@ -30,7 +30,7 @@ from ui import theme
 class UpdateDialog(QDialog):
     """发现新版本弹窗。exec() 返回 Accepted=立即更新，Rejected=稍后/关闭。"""
 
-    def __init__(self, parent, local_version, remote_version, notes):
+    def __init__(self, parent, local_version, remote_version, notes, prepared=False):
         super().__init__(parent)
         self.setWindowTitle("发现新版本")
         self.setFixedWidth(440)
@@ -90,6 +90,18 @@ QFrame#DialogDivider {{
         ver_row.addWidget(badge)
         ver_row.addStretch()
         root.addLayout(ver_row)
+
+        # 静默备包模式：包已经下载校验完毕，弹窗出现即代表可装。
+        # 把“一键静默安装”的后果一次说清，代替旧流程下载完之后
+        # 的二次确认弹窗（用户要求点立即更新就直接装）。
+        if prepared:
+            lbl_ready = QLabel(
+                "更新包已下载完成。点击「立即更新」将退出程序、静默完成安装"
+                "并自动重新打开；历史记录和配置不受影响。"
+            )
+            lbl_ready.setProperty("class", "SectionDesc")
+            lbl_ready.setWordWrap(True)
+            root.addWidget(lbl_ready)
 
         # 细分隔线（对象名挂样式，不用裸样式块）
         divider = QFrame()

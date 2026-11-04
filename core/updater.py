@@ -17,12 +17,21 @@ Qt 就能单测；界面侧的线程与弹窗在 ui/settings_window.py 里。
 CNB 镜像目前不存在（cnb.cool 上查不到同名仓库），建好镜像后
 再接 CNB 源；ghfast.top 只代理下载、不代理 API，所以只进下载候选。
 
-不做增量更新。下载完成后按平台处理：Windows 安装版启动安装器；
-Linux 打开安装包由用户完成最后一步；macOS 若正运行在可写的 .app
-包内（非磁盘映像里），走自替换：下载 zip 包（带 SHA256 校验）→
-ditto 解压暂存 → 用户在弹窗点确认后，应用退出，由一个独立的
-交换脚本把新 .app 换上并重新打开（旧版保留为 .bak，失败自动
-恢复）。不满足条件时 macOS 仍回退到打开 DMG 手动拖放。
+不做增量更新。更新流程（1.0.47 起按用户要求改静默式）：
+检查到新版即在后台把安装包备好（下载 + SHA256 校验 + 平台预
+处理，落到数据目录的 updates/<版本>/，见 prepare_update），
+弹窗只在备好之后出现；用户点“立即更新”即静默安装——应用退
+出，一个独立脚本完成安装并把应用重新打开：
+- Windows 安装版：PowerShell 脚本静默跑 Inno 安装器
+  （/VERYSILENT；安装器需管理员权限时由其自身清单弹一次 UAC，
+  这是 Windows 机制，绕不开）；
+- Windows 便携版：解压暂存后由脚本 robocopy 覆盖程序目录
+  （数据文件不在包内，不会被动）；
+- macOS：运行在可写 .app 内时走自替换（ditto 暂存 → 交换
+  脚本换包，旧版留 .bak、失败自动恢复）；磁盘映像里运行则
+  回退到打开 DMG 手动拖放；
+- Linux：bash 脚本走 pkexec dpkg -i（一次系统密码确认），
+  无 pkexec 时回退打开安装包。
 
 完整性（2026-10-28 review 问题3）：
 - 每个 Release 附带 SHA256SUMS（CI 在 publish 时生成，第 9 个附件），
@@ -38,6 +47,8 @@ ditto 解压暂存 → 用户在弹窗点确认后，应用退出，由一个独
 
 import hashlib
 import html
+import shutil
+import zipfile
 import json
 import os
 import platform
@@ -590,3 +601,263 @@ def write_mac_swap_script(pid, src_app, dst_app, work_dir):
         f.write(build_mac_swap_script(pid, src_app, dst_app, log_path))
     os.chmod(script_path, 0o755)
     return script_path
+
+
+# ---------------- 静默更新：后台备包 + 一键安装 ----------------
+
+
+def update_cache_dir():
+    """备包缓存目录：数据目录下的 updates/（与 config.json 同处）。
+
+    不用 Downloads 或共享临时目录：安装包会被（提权）执行，包
+    必须落在只有当前用户可写的位置；且安装前按 meta 里的
+    SHA256 复验（verify_prepared），占位替换过不了这一关。
+    """
+    from core.paths import data_file
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    base = os.path.dirname(data_file(os.path.join(root, "config.json")))
+    path = os.path.join(base, "updates")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _extract_zip_safely(zip_path, dest_dir):
+    """解压 zip 到 dest_dir，拒绝穿越路径的条目（zip-slip）。"""
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_root = os.path.abspath(dest_dir)
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            target = os.path.abspath(os.path.join(dest_root, info.filename))
+            if target != dest_root and not target.startswith(dest_root + os.sep):
+                raise UpdateError(f"更新包含非法路径条目：{info.filename}")
+            zf.extract(info, dest_root)
+
+
+def _portable_staged_root(extract_dir):
+    """便携 zip 解压后定位真正的程序根。
+
+    发布工作流是 Compress-Archive -Path dist/ManggoProClient，
+    包里多套一层 ManggoProClient/ 文件夹；若解压根下只有一个
+    目录且里面有主程序 exe，程序根就是那一层，否则就是解压根。
+    """
+    try:
+        entries = os.listdir(extract_dir)
+    except OSError:
+        return extract_dir
+    if len(entries) == 1:
+        only = os.path.join(extract_dir, entries[0])
+        if os.path.isdir(only) and os.path.isfile(
+            os.path.join(only, "ManggoProClient.exe")
+        ):
+            return only
+    return extract_dir
+
+
+def prepare_update(release, progress_cb=None):
+    """把某个 Release 的安装包备好并返回 meta（同时落 meta.json）。
+
+    下载 + SHA256 校验 + 平台预处理（mac 自替换先 ditto 暂存，
+    Windows 便携版先解压暂存）。已备好的同版本直接返回现成
+    meta（幂等：重复检查不重复下载）。其他版本的旧备包会被清
+    掉，缓存里只留一个目标版本。
+    """
+    from core.version import get_channel
+
+    version = (release.get("version") or "").strip()
+    if not version:
+        raise UpdateError("Release 缺少版本号，无法备包")
+    existing = read_prepared()
+    if (
+        existing
+        and existing.get("version") == version
+        and os.path.isfile(existing.get("path", ""))
+    ):
+        return existing
+
+    channel = get_channel()
+    bundle = mac_self_update_bundle()
+    asset = None
+    kind = None
+    if sys.platform == "darwin" and bundle is not None:
+        asset = select_mac_zip_asset(release)
+        if asset is not None:
+            kind = "mac_swap"
+    if asset is None:
+        asset = select_asset(release, channel)
+        if sys.platform == "win32":
+            kind = "win_setup" if channel == "安装版" else "win_portable"
+        elif sys.platform == "darwin":
+            kind = "mac_dmg"
+        elif sys.platform.startswith("linux"):
+            kind = "linux_deb"
+    if asset is None:
+        raise UpdateError(f"发现新版本 {version}，但没有当前平台的安装包")
+
+    cache = update_cache_dir()
+    for entry in os.listdir(cache):
+        full = os.path.join(cache, entry)
+        if os.path.isdir(full) and entry != version:
+            shutil.rmtree(full, ignore_errors=True)
+    version_dir = os.path.join(cache, version)
+    os.makedirs(version_dir, exist_ok=True)
+    dest = os.path.join(version_dir, asset["name"])
+    download_and_verify(asset["url"], dest, release.get("tag", ""), progress_cb)
+
+    meta = {
+        "version": version,
+        "tag": release.get("tag", ""),
+        "body": release.get("body", ""),
+        "asset_name": asset["name"],
+        "path": dest,
+        "sha256": _sha256_of_file(dest),
+        "kind": kind,
+    }
+    if kind == "mac_swap":
+        meta["staged_app"] = stage_mac_update(dest, version_dir)
+        meta["bundle"] = bundle
+    elif kind == "win_portable":
+        raw_dir = os.path.join(version_dir, "staged_raw")
+        _extract_zip_safely(dest, raw_dir)
+        meta["staged"] = _portable_staged_root(raw_dir)
+    with open(os.path.join(version_dir, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    return meta
+
+
+def read_prepared():
+    """读缓存里已备好的更新（取版本最高且包文件还在的一个）。
+
+    meta 损坏、包被删都跳过；没有返回 None。不做哈希复验（那
+    是安装前 verify_prepared 的事），这里只判存在性，供检查
+    流程决定是直接弹窗还是重新备包。
+    """
+    try:
+        cache = update_cache_dir()
+        entries = os.listdir(cache)
+    except OSError:
+        return None
+    best = None
+    for entry in entries:
+        try:
+            with open(
+                os.path.join(cache, entry, "meta.json"), encoding="utf-8"
+            ) as f:
+                meta = json.load(f)
+        except Exception:
+            continue
+        if not meta.get("path") or not os.path.isfile(meta["path"]):
+            continue
+        parsed = parse_version(meta.get("version", ""))
+        if parsed is None:
+            continue
+        if best is None or parsed > best[0]:
+            best = (parsed, meta)
+    return best[1] if best else None
+
+
+def verify_prepared(meta):
+    """安装前复验：包文件还在且 SHA256 与备包时记录一致。"""
+    try:
+        return bool(
+            meta
+            and meta.get("sha256")
+            and os.path.isfile(meta.get("path", ""))
+            and _sha256_of_file(meta["path"]) == meta["sha256"]
+        )
+    except OSError:
+        return False
+
+
+def discard_prepared(meta):
+    """删掉某个备包的整个版本目录（校验不过或已过期时）。"""
+    if not meta:
+        return
+    cache = update_cache_dir()
+    target = os.path.join(cache, meta.get("version", ""))
+    if os.path.isdir(target):
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def _ps_quote(text):
+    """PowerShell 单引号字符串字面量（单引号翻倍转义）。"""
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def build_windows_setup_script(pid, setup_path, app_exe):
+    """Windows 安装版静默安装脚本（PowerShell，纯函数便于单测）。
+
+    等应用退出（最多 120 秒；安装器自带 CloseApplications 兜底）
+    → /VERYSILENT 静默覆盖安装 → 重新打开应用。安装器的 [Run]
+    带 skipifsilent，静默模式下不会自己拉起应用，所以重启必须
+    由这里做。
+    """
+    q = _ps_quote
+    return (
+        f"Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue\n"
+        f"$p = Start-Process -FilePath {q(setup_path)} "
+        "-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' "
+        "-Wait -PassThru\n"
+        f"Start-Process -FilePath {q(app_exe)}\n"
+    )
+
+
+def build_windows_portable_script(pid, staged_dir, install_dir, app_exe):
+    """Windows 便携版覆盖脚本（PowerShell，纯函数便于单测）。
+
+    等应用退出后 robocopy 把暂存的新版文件覆盖进程目录：在原地
+    覆盖而不是整目录换名，因为便携版的数据文件（config.json、
+    历史库）就住在程序目录里、且不在更新包内——robocopy 只动
+    包里有的文件，数据原样保留。
+    """
+    q = _ps_quote
+    exe_name = os.path.basename(app_exe)
+    return (
+        f"Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue\n"
+        f"robocopy {q(staged_dir)} {q(install_dir)} /E /NFL /NDL /NJH /NJS | Out-Null\n"
+        f"if (Test-Path {q(os.path.join(install_dir, exe_name))}) "
+        f"{{ Start-Process -FilePath {q(app_exe)} }}\n"
+    )
+
+
+def build_linux_install_script(pid, deb_path, app_exe, log_path):
+    """Linux 静默安装脚本（bash，纯函数便于单测）。
+
+    等应用退出 → pkexec dpkg -i（一次系统密码确认，deb 安装
+    绕不开 root）→ 重新打开应用；没有 pkexec 时回退为打开安
+    装包走系统安装器，至少不静默失败。
+    """
+    q = shlex.quote
+    return (
+        "#!/bin/bash\n"
+        f"exec >>{q(log_path)} 2>&1\n"
+        'echo "linux silent install: $(date)"\n'
+        f"PID={int(pid)}\n"
+        "for i in $(seq 1 100); do kill -0 \"$PID\" 2>/dev/null || break; sleep 0.3; done\n"
+        f"DEB={q(deb_path)}\n"
+        f"APP={q(app_exe)}\n"
+        'if command -v pkexec >/dev/null 2>&1; then\n'
+        '  pkexec dpkg -i "$DEB" || { echo "dpkg failed, opening package"; xdg-open "$DEB"; exit 1; }\n'
+        "else\n"
+        '  echo "no pkexec, opening package"; xdg-open "$DEB"; exit 0\n'
+        "fi\n"
+        'nohup "$APP" >/dev/null 2>&1 &\n'
+    )
+
+
+def write_install_script(content, work_dir, filename):
+    """把安装脚本写到 work_dir 并返回路径。
+
+    .ps1 必须带 BOM（utf-8-sig）：Windows PowerShell 5.1 无 BOM
+    时按 ANSI 解析，脚本里的中文路径（用户名等）会乱码。
+    """
+    path = os.path.join(work_dir, filename)
+    encoding = "utf-8-sig" if filename.endswith(".ps1") else "utf-8"
+    with open(path, "w", encoding=encoding) as f:
+        f.write(content)
+    if not filename.endswith(".ps1"):
+        try:
+            os.chmod(path, 0o755)
+        except OSError:
+            pass
+    return path
