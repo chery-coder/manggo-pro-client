@@ -474,6 +474,16 @@ class AppCoordinator(QObject):
     def _do_selection_translate(self, text: str):
         if not text:
             return
+        # 长文本（超过免费通道分段阈值 450 字）要分段逐块翻，
+        # 耗时数秒：先给一个常驻“翻译中”提示，免得用户以为点
+        # 了没反应（实测 2104 字时全程无任何界面反馈）。终态在
+        # _on_selection_translated 里收掉（成功 dismiss、失败用
+        # 失败提示替换），标志防短文本误关别的提示。
+        self._selection_long_pending = len(text) > 450
+        if self._selection_long_pending:
+            self.notify_signal.emit(
+                "translating", f"长文本翻译中（{len(text)} 字，分段处理）…"
+            )
         # 翻译放后台线程，界面不再冻住（离线回退最长约 17.5 秒）。
         from ui.translate_worker import start_translate
 
@@ -484,6 +494,11 @@ class AppCoordinator(QObject):
 
     @Slot(dict)
     def _on_selection_translated(self, payload):
+        if getattr(self, "_selection_long_pending", False):
+            self._selection_long_pending = False
+            if payload.get("ok") and payload.get("result"):
+                # 成功终态：关掉常驻的“翻译中”提示，结果窗就是反馈。
+                self.toast.dismiss()
         if payload.get("ok") and payload.get("result"):
             self.float_win.display(
                 "划词翻译", payload["text"], payload["result"], source_type="selection"
