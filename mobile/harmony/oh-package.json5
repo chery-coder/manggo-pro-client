@@ -5,5 +5,10 @@
   "main": "",
   "author": "manggo",
   "license": "Apache-2.0",
-  "dependencies": {}
+  "dependencies": {},
+  // hvigorfile.ts 的 appTasks、entry/hvigorfile.ts 的 hapTasks 均由本依赖提供。
+  // 版本值「以本机 DevEco 生成物为准」，首编译若与 IDE 模板不一致，以 IDE 生成值为准。
+  "devDependencies": {
+    "@ohos/hvigor-ohos-plugin": "5.0.0"
+  }
 }
