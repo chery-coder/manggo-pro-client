@@ -10,3 +10,17 @@
 local.properties
 .idea/
 .DS_Store
+
+# 签名材料与本地 SDK 二进制一律不入库，由 DevEco 自动签名在本地生成；
+# CI 把 6 个签名 Secrets 解码到 mobile/harmony/signing/，正落在 **/signing*/ 规则下，
+# 只在 job workspace 内临时存在，绝不提交。
+*.p12
+*.cer
+*.p7b
+**/signing*/
+
+# hvigorw / hvigorw.bat / hvigor-wrapper.js 由 DevEco 首次打开工程时生成，
+# 不提交任何无法确认来源的 wrapper 伪模板；
+# CI 侧从 HarmonyOS Command Line Tools 的 command-line-tools/bin/ 取 hvigorw，
+# 不依赖仓库 wrapper（见 .github/workflows/harmony.yml）。
+hvigorw*

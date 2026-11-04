@@ -1,0 +1,373 @@
+name: HarmonyOS Build
+
+# HarmonyOS NEXT（原生 ArkTS / ArkUI）CI 出包。
+# 最终执行者始终是 hvigorw + HarmonyOS SDK：这里只是把 DevEco Studio 里的
+# assembleHap 搬到 GitHub 托管 runner 上，用 Linux 版 Command Line Tools 跑。
+#
+# 契约（tools/check_harmony.py 的 A4 / A5 / D32 会静态验收）：
+#   - 仓库里提交的 build-profile.json5 永远保持 "signingConfigs": []，且
+#     products 不引用任何 signingConfig；签名只在当前 job 的 workspace 内注入。
+#   - 仓库里没有 hvigorw / hvigorw.bat / hvigor-wrapper.js，CI 从
+#     Command Line Tools 的 command-line-tools/bin/ 取 hvigorw（见 BUILD.md）。
+#   - 仓库里没有 .p12 / .cer / .p7b，签名材料由 Secrets 临时解码到
+#     mobile/harmony/signing/（已被 .gitignore 忽略）。
+#   - 只用 GitHub 托管 ubuntu-latest runner，不用 self-hosted。
+#
+# 如实说明：编写本 workflow 的机器没有 HarmonyOS SDK / DevEco Studio，
+# 本流水线尚未在真实 runner 上实跑。首次运行请按 mobile/docs/ci-matrix.md
+# 核对 CLI 内置 SDK 的 API 版本与 compatibleSdkVersion 是否对齐。
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'mobile/harmony/**'
+      - '.github/workflows/harmony.yml'
+      - 'tools/ci/**'
+      - 'mobile/docs/ci-matrix.md'
+  pull_request:
+    paths:
+      - 'mobile/harmony/**'
+      - '.github/workflows/harmony.yml'
+      - 'tools/ci/**'
+      - 'mobile/docs/ci-matrix.md'
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'HAP 构建模式'
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+      sdk_source:
+        description: 'Command Line Tools 来源'
+        type: choice
+        default: community
+        options:
+          - community
+          - official
+      harmony_sdk_version:
+        description: 'CLI 版本号；留空则用 vars.HARMONY_SDK_VERSION / 默认 5.0.13.200（HarmonyOS 5.0.x 一代）'
+        type: string
+        default: ''
+      compatible_sdk_version:
+        description: 'CI workspace 内覆写 build-profile 的 SDK 版本；留空不覆写（不改仓库提交值）'
+        type: string
+        default: ''
+
+# 只出 artifact，不建滚动 Release / version.json，所以只需 contents: read。
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HARMONY_DIR: mobile/harmony
+  BUILD_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_mode) || 'release' }}
+  JDK_VERSION: ${{ vars.HARMONY_JDK_VERSION || '17' }}
+  SDK_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.harmony_sdk_version) || vars.HARMONY_SDK_VERSION || '5.0.13.200' }}
+  COMPAT_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.compatible_sdk_version) || vars.HARMONY_COMPATIBLE_SDK_VERSION || '' }}
+  OHPM_REGISTRY: ${{ vars.HARMONY_OHPM_REGISTRY || 'https://ohpm.openharmony.cn/ohpm/' }}
+
+jobs:
+  build:
+    name: Build HarmonyOS HAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # ubuntu-latest 预装 Android SDK / .NET / CodeQL 等，可用磁盘约 14GB；
+      # HarmonyOS Command Line Tools 解压后需要数十 GB，先清出空间并 df -h 自证。
+      - name: Free disk space and verify
+        run: |
+          set -euo pipefail
+          echo "== 清理前磁盘 =="
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+                      /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk \
+                      /usr/local/lib/android/sdk/system-images || true
+          sudo apt-get clean
+          echo "== 清理后磁盘 =="
+          df -h
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # CLI 5.0.x 用 JDK 17；CLI 26+ 需 JDK 21，用 vars.HARMONY_JDK_VERSION 覆盖
+          java-version: ${{ env.JDK_VERSION }}
+
+      # 默认走社区镜像 ErBWs/setup-ohos@v1：它从 ErBWs/ohos-sdk 的 Release
+      # 下载 Linux CLI 资产，并用同名 .sha256 文件做校验（见其 setup.sh）。
+      # v1 是 Linux X64 专用旧 tag（setup.sh 首行即拒绝非 Linux/X64）；README 里
+      # 「v2 + CLI ≥ 6.1.1.280」的限制只针对 macOS / Windows，本项目跑 ubuntu-latest
+      # 正好匹配 v1。若 v1 tag 将来失效，需手工把 uses: 改成 @v2 并重新核对安装路径、
+      # version 取值与 outputs —— uses: 键不接受表达式，不能靠变量切换。
+      # 供应链风险与版本选择见 mobile/docs/ci-matrix.md。
+      - name: Setup HarmonyOS Command Line Tools (community mirror)
+        id: ohos
+        if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.sdk_source == 'official') || vars.HARMONYOS_CLI_URL != '') }}
+        uses: ErBWs/setup-ohos@v1
+        with:
+          # 工程 compatibleSdkVersion 是 5.0.0(12)，默认固定在同代 HarmonyOS 5.0.x CLI；
+          # 切勿留空用 latest（ohos-sdk README 的 latest 是 26.0.0.821 / API 26，会版本不匹配）。
+          version: ${{ env.SDK_VERSION }}
+          cache: true
+
+      # 覆盖通道：vars.HARMONYOS_CLI_URL 指向华为官方 Linux Command Line Tools
+      # 的直链（需登录华为账号获取，CDN 直链有时效，403/404 时更新该 vars）。
+      # vars.HARMONYOS_CLI_SHA256 强烈建议同时配置，否则跳过校验会留供应链风险。
+      - name: Setup HarmonyOS Command Line Tools (official direct URL)
+        id: ohos_official
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.sdk_source == 'official') || vars.HARMONYOS_CLI_URL != '' }}
+        env:
+          CLI_URL: ${{ vars.HARMONYOS_CLI_URL }}
+          CLI_SHA256: ${{ vars.HARMONYOS_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLI_URL:-}" ]; then
+            echo "::error::sdk_source=official 但 vars.HARMONYOS_CLI_URL 为空；请配置官方 Linux CLI 直链，或改用 community 镜像"
+            exit 1
+          fi
+          WORK="$HOME/ohos-sdk"
+          TMP="$(mktemp -d)"
+          mkdir -p "$WORK"
+          # 社区镜像是作者重打包的 .tar.gz；华为官方《Setting Up a Pipeline》里的
+          # Linux 包是 .zip（原文用 unzip）。按 URL 后缀分流，sha256 校验与解压
+          # 共用同一个 $ARCHIVE，避免两条通道格式错位导致 gzip 报错。
+          # CDN 直链可能带 ?Expires=... 查询串，裁掉后再判后缀。
+          case "${CLI_URL%%\?*}" in
+            *.zip) ARCHIVE="$TMP/cli.zip" ;;
+            *)     ARCHIVE="$TMP/cli.tar.gz" ;;
+          esac
+          curl -fsSL "$CLI_URL" -o "$ARCHIVE"
+          if [ -n "${CLI_SHA256:-}" ]; then
+            echo "${CLI_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          else
+            echo "::warning title=未校验直链::未配置 vars.HARMONYOS_CLI_SHA256，本次跳过 sha256 校验；官方 CDN 直链有时效，失效时请更新 vars.HARMONYOS_CLI_URL"
+          fi
+          case "$ARCHIVE" in
+            *.zip) unzip -q "$ARCHIVE" -d "$WORK" ;;
+            *)     tar -xzf "$ARCHIVE" -C "$WORK" ;;
+          esac
+          # 无论 .zip 还是 .tar.gz，解压后都必须通过可执行性自证；
+          # 顶层目录名不对时明确报错，不静默继续。
+          if ! test -x "$WORK/command-line-tools/bin/hvigorw"; then
+            echo "::error::解压后未找到 $WORK/command-line-tools/bin/hvigorw，顶层目录如下："
+            ls -la "$WORK"
+            exit 1
+          fi
+          rm -rf "$TMP"
+          echo "官方直链 CLI 已就绪：$WORK/command-line-tools（$ARCHIVE）"
+
+      # 社区 action 已把 CLI 的 bin/ 与 tool/node/bin 写入 GITHUB_PATH，
+      # 并设置 HOS_SDK_HOME / OHOS_NDK_HOME。这里显式补齐 NODE_HOME / HDC_HOME，
+      # 让官方直链分支与社区分支后续步骤行为一致，并做工具链自证。
+      - name: Wire CLI paths and self-check
+        run: |
+          set -euo pipefail
+          CLI_ROOT="$HOME/ohos-sdk/command-line-tools"
+          test -x "$CLI_ROOT/bin/hvigorw"
+          test -x "$CLI_ROOT/bin/ohpm"
+          for d in "$CLI_ROOT/bin" "$CLI_ROOT/tool/node/bin"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"
+          done
+          export NODE_HOME="$CLI_ROOT/tool/node"
+          export HOS_SDK_HOME="$CLI_ROOT/sdk"
+          export OHOS_NDK_HOME="$CLI_ROOT/sdk/default/openharmony"
+          if [ -d "$CLI_ROOT/sdk/default/openharmony/toolchains" ]; then
+            export HDC_HOME="$CLI_ROOT/sdk/default/openharmony/toolchains"
+          else
+            export HDC_HOME="$CLI_ROOT/bin"
+          fi
+          echo "NODE_HOME=$NODE_HOME" >> "$GITHUB_ENV"
+          echo "HOS_SDK_HOME=$HOS_SDK_HOME" >> "$GITHUB_ENV"
+          echo "OHOS_NDK_HOME=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
+          echo "HDC_HOME=$HDC_HOME" >> "$GITHUB_ENV"
+          export PATH="$CLI_ROOT/bin:$CLI_ROOT/tool/node/bin:$PATH"
+          echo "== toolchain =="
+          java -version
+          node -v
+          hvigorw -v
+          ohpm -v
+          echo "HDC_HOME=$HDC_HOME  HOS_SDK_HOME=$HOS_SDK_HOME"
+          echo "== 磁盘 =="
+          df -h
+
+      # 华为命令行构建文档明确要求 Linux 装 libGL1（纹理压缩工具链依赖）。
+      - name: Install native build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev
+
+      # 华为官方《Setting Up a Pipeline》：hvigor/hvigor-config.json5 的 dependencies
+      # 含 npm 三方库（本工程是 @ohos/hvigor-ohos-plugin）时必须设置 npm 镜像源。
+      # 托管 runner 在境外，不启用华为 FAQ 给国内网络的「关闭 SSL 校验」可选项
+      # （默认关校验会无谓扩大攻击面）；若首跑遇证书问题，见 ci-matrix.md 排障提示。
+      - name: Configure npm / ohpm registry
+        run: |
+          set -euo pipefail
+          npm config set registry https://repo.huaweicloud.com/repository/npm/
+          npm config set "@ohos:registry" https://repo.harmonyos.com/npm/
+          ohpm config set registry "$OHPM_REGISTRY"
+          ohpm config get registry
+
+      # --all 会处理工程根与 modules 下所有 oh-package.json5；
+      # 再显式遍历各 module 兜底，避免某些 CLI 版本只装根依赖。
+      - name: Install ohpm dependencies
+        working-directory: ${{ env.HARMONY_DIR }}
+        run: |
+          set -euo pipefail
+          ohpm install --all
+          for pkg in $(find . -name oh-package.json5 \
+                        -not -path './oh_modules/*' -not -path '*/oh_modules/*' \
+                        -not -path './.hvigor/*' -not -path '*/build/*' \
+                        -printf '%h\n' | sort -u); do
+            if [ "$pkg" = "." ]; then continue; fi
+            echo "==> ohpm install --all in $pkg"
+            (cd "$pkg" && ohpm install --all)
+          done
+
+      # 版本对齐是 CI 最大的隐性失败点：工程 compatibleSdkVersion 是 5.0.0(12)，
+      # 社区镜像 latest 已到 26.0.0.821 / API 26。这里打印 CLI 元数据自证；
+      # vars.HARMONY_COMPATIBLE_SDK_VERSION 只用于同一代 CLI 内的小版本差异对齐
+      # （仅在 workspace 内覆写 build-profile 版本字段，绝不改仓库提交值），
+      # 跨大版本还需同步升级工程侧 hvigor 插件版本，见 ci-matrix.md。
+      - name: Check SDK / build-profile version alignment
+        env:
+          CLI_SDK_VERSION: ${{ steps.ohos.outputs['sdk-version'] || 'n/a (非社区镜像分支)' }}
+          CLI_API_VERSION: ${{ steps.ohos.outputs['api-version'] || 'n/a (非社区镜像分支)' }}
+        working-directory: ${{ env.HARMONY_DIR }}
+        run: |
+          set -euo pipefail
+          echo "CLI SDK version : ${CLI_SDK_VERSION}"
+          echo "CLI API version : ${CLI_API_VERSION}"
+          echo "== 仓库提交的 SDK 版本字段（只读）=="
+          grep -nE '"(compile|compatible)SdkVersion"' build-profile.json5 || true
+          echo "::notice title=SDK 版本对齐::CLI 内置 API=${CLI_API_VERSION}，工程 compatibleSdkVersion 见上一行。不一致时优先用 vars.HARMONY_SDK_VERSION 换同代 CLI；vars.HARMONY_COMPATIBLE_SDK_VERSION 只用于同代小版本差异对齐（仓库提交值不变）；跨大版本还需同步升级工程侧 hvigor 插件版本（见 ci-matrix.md）"
+          if [ -n "${COMPAT_VERSION:-}" ]; then
+            sed -i -E "s#(\"(compile|compatible)SdkVersion\"[[:space:]]*:[[:space:]]*\")[^\"]+(\")#\1${COMPAT_VERSION}\3#g" build-profile.json5
+            echo "== 已在 CI workspace 内覆写为 ${COMPAT_VERSION}（仓库提交值不变）=="
+            grep -nE '"(compile|compatible)SdkVersion"' build-profile.json5
+          fi
+
+      # 手动签名：DevEco 的自动签名要登录华为账号，CI 只能用 Secrets。
+      # 仓库提交的 build-profile.json5 保持 signingConfigs: []；
+      # tools/ci/harmony_signing.py 只改本 job workspace 里的副本并保留原注释。
+      # 6 个 Secrets 任一缺失时照常构建，产出未签名 HAP 并打 notice（不静默失败）。
+      - name: Inject signing config (workspace only)
+        env:
+          HARMONY_P12_BASE64: ${{ secrets.HARMONY_P12_BASE64 }}
+          HARMONY_CER_BASE64: ${{ secrets.HARMONY_CER_BASE64 }}
+          HARMONY_P7B_BASE64: ${{ secrets.HARMONY_P7B_BASE64 }}
+          HARMONY_P12_PASSWORD: ${{ secrets.HARMONY_P12_PASSWORD }}
+          HARMONY_KEY_PASSWORD: ${{ secrets.HARMONY_KEY_PASSWORD }}
+          HARMONY_KEY_ALIAS: ${{ secrets.HARMONY_KEY_ALIAS }}
+          HARMONY_SIGN_ALG: ${{ vars.HARMONY_SIGN_ALG }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="mobile/harmony/signing"
+          if [ -n "${HARMONY_P12_BASE64:-}" ] && [ -n "${HARMONY_CER_BASE64:-}" ] \
+             && [ -n "${HARMONY_P7B_BASE64:-}" ] && [ -n "${HARMONY_P12_PASSWORD:-}" ] \
+             && [ -n "${HARMONY_KEY_PASSWORD:-}" ] && [ -n "${HARMONY_KEY_ALIAS:-}" ]; then
+            mkdir -p "$SIGN_DIR"
+            printf '%s' "$HARMONY_P12_BASE64" | base64 -d > "$SIGN_DIR/manggo.p12"
+            printf '%s' "$HARMONY_CER_BASE64" | base64 -d > "$SIGN_DIR/manggo.cer"
+            printf '%s' "$HARMONY_P7B_BASE64" | base64 -d > "$SIGN_DIR/manggo.p7b"
+            python3 tools/ci/harmony_signing.py --project mobile/harmony
+            echo "SIGNED=true" >> "$GITHUB_ENV"
+            echo "已注入 signingConfigs（仅 CI workspace；仓库提交值保持 signingConfigs: []）"
+          else
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            echo "::notice title=未签名 HAP::未配置齐全的签名 Secrets，本次照常产出未签名 HAP；未签名 HAP 不可安装到真机。如需可安装包，请配置 HARMONY_P12_BASE64 / HARMONY_P12_PASSWORD / HARMONY_KEY_PASSWORD / HARMONY_KEY_ALIAS / HARMONY_CER_BASE64 / HARMONY_P7B_BASE64"
+          fi
+
+      - name: Assemble HAP
+        working-directory: ${{ env.HARMONY_DIR }}
+        run: |
+          set -euo pipefail
+          hvigorw assembleHap \
+            --mode module \
+            -p product=default \
+            -p buildMode="${BUILD_MODE}" \
+            --no-daemon
+
+      - name: Collect HAP
+        run: |
+          set -euo pipefail
+          OUT="mobile/harmony/entry/build/default/outputs/default"
+          DIST="mobile/harmony/dist"
+          mkdir -p "$DIST"
+          shopt -s nullglob
+          files=( "$OUT"/*.hap )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::未在 $OUT 找到任何 .hap；assembleHap 可能未产出产物"
+            ls -la "$OUT" 2>/dev/null || true
+            exit 1
+          fi
+          picked=""
+          if [ "${SIGNED:-false}" = "true" ]; then
+            # 签名产物名通常带 -signed；优先取它，便于和未签名 HAP 区分
+            for f in "${files[@]}"; do
+              if [[ "$(basename "$f")" == *signed*.hap ]]; then picked="$f"; break; fi
+            done
+            if [ -z "$picked" ]; then
+              echo "::warning title=未找到 signed 产物::已注入签名配置但输出里没有带 signed 的 .hap，取第一个产物；请核对签名是否真正生效"
+            fi
+          else
+            for f in "${files[@]}"; do
+              if [[ "$(basename "$f")" == *unsigned*.hap ]]; then picked="$f"; break; fi
+            done
+          fi
+          if [ -z "$picked" ]; then picked="${files[0]}"; fi
+          suffix="unsigned"
+          if [ "${SIGNED:-false}" = "true" ]; then suffix="signed"; fi
+          short="$(sha256sum "$picked" | cut -c1-12)"
+          dest="$DIST/ManggoPro-${BUILD_MODE}-${suffix}-${GITHUB_RUN_NUMBER}-${short}.hap"
+          cp "$picked" "$dest"
+          echo "HAP_NAME=$(basename "$dest")" >> "$GITHUB_ENV"
+          echo "HAP_SHA256=$(sha256sum "$dest" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "HAP_SIZE=$(stat -c%s "$dest")" >> "$GITHUB_ENV"
+          echo "== 产物 =="
+          ls -lh "$DIST"
+          sha256sum "$dest"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harmony-hap
+          path: ${{ env.HARMONY_DIR }}/dist/*.hap
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Build summary
+        if: always()
+        env:
+          SDK_LABEL: ${{ steps.ohos.outputs['sdk-version'] || vars.HARMONY_SDK_VERSION || '5.0.13.200 (community default)' }}
+          API_LABEL: ${{ steps.ohos.outputs['api-version'] || '未在 CLI 元数据中读取' }}
+          CLI_SOURCE: ${{ ((github.event_name == 'workflow_dispatch' && inputs.sdk_source == 'official') || vars.HARMONYOS_CLI_URL != '') && 'official-direct-url' || 'community-mirror' }}
+        run: |
+          {
+            echo "## HarmonyOS HAP 构建摘要"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 触发事件 | ${GITHUB_EVENT_NAME} |"
+            echo "| 构建模式 | ${BUILD_MODE} |"
+            echo "| CLI / SDK 来源 | ${CLI_SOURCE} |"
+            echo "| CLI SDK 版本 | ${SDK_LABEL} |"
+            echo "| CLI API 版本 | ${API_LABEL} |"
+            echo "| JDK | ${JDK_VERSION} |"
+            echo "| 签名 | ${SIGNED:-unknown}（false 表示未签名 HAP，不可安装） |"
+            echo "| 产物名 | ${HAP_NAME:-未产出} |"
+            echo "| SHA256 | ${HAP_SHA256:-未产出} |"
+            echo "| 大小（字节） | ${HAP_SIZE:-未产出} |"
+            echo ""
+            echo "> 签名材料只在本 job 的 workspace 内解码，仓库提交的 build-profile.json5 保持 signingConfigs: []。"
+            echo "> 本流水线尚未在真实 runner 上实跑验证；首次运行请核对 SDK / API 版本对齐（见 mobile/docs/ci-matrix.md）。"
+          } >> "$GITHUB_STEP_SUMMARY"

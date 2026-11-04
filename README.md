@@ -120,9 +120,9 @@ pythonw main.py       # Windows：后台静默运行，无黑框
 | :--- | :--- |
 | Android | 六屏界面已完成；**三连空格翻译输入法**（`InputMethodService`）已实现；CI 滚动发布 APK（[`android-latest`](https://github.com/programmerguohuajing/manggo-pro-client/releases/tag/android-latest)）。 |
 | iOS | 六屏界面已完成；CI 产出未签名 IPA（`ios-latest`，需自行重签或用 Sideloadly 安装）；键盘扩展待实现。 |
-| HarmonyOS NEXT | ArkTS / ArkUI 工程骨架已建，需 DevEco Studio 构建；输入法扩展待实现。 |
+| HarmonyOS NEXT | ArkTS / ArkUI 原生客户端，六屏与输入法扩展已落地；push 自动由 GitHub Actions（[`harmony.yml`](.github/workflows/harmony.yml)）出 HAP artifact，配齐签名 Secrets 为已签名包，否则为未签名 HAP；本地可用 DevEco Studio Build HAP 做首编译核对。 |
 
-更多说明见 [`mobile/docs/`](mobile/docs/)：[三端输入法方案](mobile/docs/ime-tri-platform.md)、[iOS 出包](mobile/docs/ios-ci.md)、[CI 可行性矩阵](mobile/docs/ci-matrix.md)、[在线更新与国内加速](mobile/docs/online-update.md)。
+更多说明见 [`mobile/docs/`](mobile/docs/)：[三端输入法方案](mobile/docs/ime-tri-platform.md)、[iOS 出包](mobile/docs/ios-ci.md)、[CI 与构建矩阵](mobile/docs/ci-matrix.md)、[在线更新与国内加速](mobile/docs/online-update.md)。
 
 ---
 
@@ -148,7 +148,7 @@ core/              翻译、热键钩子（Windows / macOS / Linux）、替换�
 ui/                PySide6 界面：工作台、悬浮窗、截图、设置、托盘、诊断控制台
 tests/             单元测试
 packaging/         PyInstaller、Inno Setup、deb 打包脚本
-mobile/            Flutter（Android / iOS）与 HarmonyOS 客户端
+mobile/            Flutter（Android / iOS）与 ArkTS/ArkUI（HarmonyOS NEXT）客户端
 docs/              GitHub Pages 介绍站点（中 / 英）
 ```
 

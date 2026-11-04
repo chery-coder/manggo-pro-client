@@ -19,13 +19,18 @@ mobile/
 ├─ android/                     # Flutter Android 原生工程（已生成）
 ├─ ios/                         # Flutter iOS 原生工程（已生成，需 macOS 构建）
 ├─ harmony/                     # HarmonyOS NEXT ArkTS/ArkUI 工程（DevEco 打开）
-│  ├─ AppScope/app.json5
-│  ├─ build-profile.json5 / hvigorfile.ts / oh-package.json5
+│  ├─ AppScope/app.json5 + resources/base/media/icon.png
+│  ├─ build-profile.json5 / hvigorfile.ts / oh-package.json5 / BUILD.md
+│  ├─ hvigor/hvigor-config.json5
 │  └─ entry/src/main/
 │     ├─ module.json5
-│     ├─ ets/entryability/EntryAbility.ets
-│     ├─ ets/common/Theme.ets, Language.ets
-│     └─ ets/pages/Index.ets + 六屏（Translate/LanguageSelect/History/Vocab/Settings/Ocr）
+│     ├─ ets/entryability/     # EntryAbility（启动播种 AppStorage）
+│     ├─ ets/common/           # Constants / Result / Models / Theme / Language（零 Kit import）
+│     ├─ ets/services/         # TranslationService / OfflineDictionary / TripleSpaceDetector
+│     │                        # HistoryStore / VocabStore / AppSettings / StoreBootstrap
+│     ├─ ets/platform/         # PreferencesService / PlatformService / OcrService（唯一 Kit 适配层）
+│     ├─ ets/inputmethod/      # KeyboardTranslator / ImeBridge / ManggoImeAbility
+│     └─ ets/pages/            # Index + 六屏 + KeyboardPanel（IME 面板）
 └─ tool/setup_windows.ps1       # 一键准备（镜像 + precache + pub get + doctor + apk）
 ```
 
@@ -40,7 +45,7 @@ mobile/
 | Dart 依赖 | 已 `dart pub get` 完成（38 个包） |
 | 代码类型检查 | 已用 `frontend_server` 对 Flutter 3.47.9 全量编译通过，**0 error** |
 | Android / iOS 工程 | 已由 `flutter create` 生成 |
-| 鸿蒙工程 | ArkTS/ArkUI 骨架已建（需 DevEco Studio + HarmonyOS SDK 才能构建 HAP） |
+| 鸿蒙工程 | ArkTS/ArkUI 六屏 + 输入法扩展 + 服务/平台适配层已落地；push 自动由 `.github/workflows/harmony.yml` 出 HAP artifact，配齐签名 Secrets 出已签名包，否则出未签名 HAP；本地 DevEco Studio Build HAP 用于首编译核对（见 [`docs/ci-matrix.md`](docs/ci-matrix.md)；本机无 DevEco / HarmonyOS SDK，仅静态自检，未编译出 HAP，CI 也未在真实 runner 实跑） |
 
 > 注意：AI 的自动化执行环境（沙箱/Job Object）禁止 Dart 创建子进程（`CreateFile failed 231` / `process_win.cc:744`），因此 `flutter pub get / build / doctor` 在**该环境内**无法执行，与 PATH 和 shell 选择无关；`dart pub get` 与 `frontend_server` 内核编译已验证可用。在你自己终端里不受此限制。
 
@@ -103,8 +108,18 @@ flutter build ios --debug       # 或 flutter run
 - 翻译主页：语言条 + 交换 + 双卡片 + 居中绿色 FAB（文A）+ 快捷操作。
 - 语言选择：搜索 + 常用/其他分组 + 勾选；鸿蒙端用国家代码徽标（避免 emoji 旗帜兼容问题），Flutter 端用内置 SVG 旗帜。
 
-## 待接入（示例数据占位）
-- 真实翻译 API / 可取消的请求状态机、错误映射。
-- TTS、OCR 相机插件与权限流程（各端分别适配）。
-- 历史/生词本本地持久化（SQLite / Preferences）。
-- 安全存储（iOS Keychain、Android Keystore、鸿蒙 SDK 安全存储）。
+### 鸿蒙端（ArkTS / ArkUI）追加
+- 共享契约层 `common/`：`Constants`（AppStorage 键 / 交互阈值 / 全量用户可见文案）、`Result`（失败时 `text` 恒为空串，禁止用原文冒充译文）、`Models`（HistoryItem / VocabItem）、`Theme`（浅/深双套令牌）、`Language`（8 语言 + 接口码映射）。
+- 服务层 `services/`：`TranslationService`（>1800 字分块与拼接、超时判定、离线词表兜底）、`HistoryStore` / `VocabStore` / `AppSettings` / `StoreBootstrap`、`TripleSpaceDetector`。App 与输入法共用同一翻译实现。
+- 平台适配层 `platform/`：preferences 持久化、剪贴板、TTS、系统分享、Toast、相册选图与 CoreVisionKit 文字识别；全部做能力探测 + try/catch 降级，异常不抛到 UI，能力不支持时返回可读文案而非假结果。
+- 输入法扩展：`InputMethodExtensionAbility` + 自绘键盘面板，连按三次空格翻译光标所在行，译前二次校验文本未变化。
+- 深色外观、语音播报、源/目标语言、默认目标语言均写入 `AppStorage` 并持久化；历史与生词本随写入自增版本号驱动页面刷新。
+
+## 构建方式（鸿蒙端唯一路径）
+DevEco Studio 打开 `mobile/harmony` → Sync → `Project Structure → Signing Configs` 自动签名 → `Build → Build Hap(s)`。详见 [`harmony/BUILD.md`](harmony/BUILD.md) 与 [`docs/ci-matrix.md`](docs/ci-matrix.md)。
+
+仓库**不提供** HarmonyOS 的 CI workflow，不放签名材料（`.p12` / `.cer` / `.p7b`）；`hvigorw` / `ohpm` wrapper 由 DevEco 首次打开工程时生成，不由仓库手工伪造。本机开发环境无 DevEco / HarmonyOS SDK，工程只做过静态自检，未编译出 HAP。
+
+## 待接入
+- 安全存储（iOS Keychain、Android Keystore、鸿蒙 SDK 安全存储）尚未接入，自配 Key 目前不落加密存储。
+- 相机实时拍照预览：鸿蒙端 P0 为「相册选图 + 文字识别」，实时取景拍照留待后续。

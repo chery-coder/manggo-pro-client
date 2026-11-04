@@ -120,9 +120,9 @@ The mobile clients live in [`mobile/`](mobile/README.md): **Flutter for Android 
 | :--- | :--- |
 | Android | All six screens done; the **triple-space translation keyboard** (`InputMethodService`) is implemented; CI publishes a rolling APK ([`android-latest`](https://github.com/programmerguohuajing/manggo-pro-client/releases/tag/android-latest)). |
 | iOS | All six screens done; CI produces an unsigned IPA (`ios-latest`, re-sign it yourself or install with Sideloadly); the keyboard extension is not implemented yet. |
-| HarmonyOS NEXT | ArkTS / ArkUI project skeleton in place, built with DevEco Studio; the input-method extension is not implemented yet. |
+| HarmonyOS NEXT | Native ArkTS/ArkUI client with six screens and the input-method extension implemented; every push builds the HAP artifact via GitHub Actions ([harmony.yml](.github/workflows/harmony.yml)) — signed when all signing Secrets are set, otherwise unsigned; DevEco Studio remains for local first-compile checks. |
 
-More in [`mobile/docs/`](mobile/docs/): [tri-platform keyboard design](mobile/docs/ime-tri-platform.md), [iOS builds in CI](mobile/docs/ios-ci.md), [CI feasibility matrix](mobile/docs/ci-matrix.md), [online updates & mirrors](mobile/docs/online-update.md). These documents are written in Chinese.
+More in [`mobile/docs/`](mobile/docs/): [tri-platform keyboard design](mobile/docs/ime-tri-platform.md), [iOS builds in CI](mobile/docs/ios-ci.md), [CI & build matrix](mobile/docs/ci-matrix.md), [online updates & mirrors](mobile/docs/online-update.md). These documents are written in Chinese.
 
 ---
 
@@ -148,7 +148,7 @@ core/              translation, key hooks (Windows / macOS / Linux), replacers, 
 ui/                PySide6 UI: workbench, popup, screenshot, settings, tray, diagnostics console
 tests/             unit tests
 packaging/         PyInstaller, Inno Setup and deb packaging scripts
-mobile/            Flutter (Android / iOS) and HarmonyOS clients
+mobile/            Flutter (Android / iOS) and ArkTS/ArkUI (HarmonyOS NEXT) clients
 docs/              GitHub Pages intro site (Chinese / English)
 ```
 
