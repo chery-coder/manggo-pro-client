@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Manggo Pro · 桌面端新版设计规范 (Desktop 2.0 Design Spec)</title>
+<style>
+  :root {
+    --primary: #2ECC71;
+    --primary-press: #27AE60;
+    --primary-deep: #1E8449;
+    --primary-soft: #EAFBF0;
+    --primary-border: #A7E8C4;
+    --accent: #EA580C;
+    --accent-dark: #C2410C;
+    --accent-soft: #FFF7ED;
+    --accent-border: #FDBA74;
+    --danger: #E5484D;
+    --bg: #F5F7FA;
+    --surface: #FFFFFF;
+    --surface-muted: #F8F9FA;
+    --line: #E6E9EE;
+    --ink: #18191B;
+    --ink-secondary: #5C626C;
+    --ink-muted: #8E959F;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 6px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Code", "Fira Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--font); padding: 48px 24px 80px; line-height: 1.6; }
+  .wrap { max-width: 1020px; margin: 0 auto; }
+  h1 { font-size: 28px; font-weight: 800; display: flex; align-items: center; gap: 12px; }
+  h1 .dot { width: 14px; height: 14px; border-radius: 50%; background: linear-gradient(135deg, var(--primary), var(--accent)); }
+  .sub { color: var(--ink-secondary); margin: 10px 0 32px; font-size: 15px; }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 26px 30px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(16,24,32,.04); }
+  h2 { font-size: 18px; font-weight: 700; margin-bottom: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 14px; font-weight: 700; color: var(--ink-secondary); text-transform: uppercase; letter-spacing: .5px; margin: 20px 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 10px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--ink-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+  td code { background: #EEF2F6; padding: 2px 6px; border-radius: 6px; font-size: 12px; font-family: var(--font-mono); color: #1E8449; }
+  .sw { width: 24px; height: 24px; border-radius: 6px; display: inline-block; vertical-align: middle; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); margin-right: 8px; }
+  .row-flex { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .chip { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; color: var(--ink-secondary); flex: 1; min-width: 150px; }
+  .chip b { color: var(--ink); display: block; font-size: 13px; margin-bottom: 2px; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.green { background: #EAFBF0; color: #1E8449; }
+  .pill.orange { background: #FFF7ED; color: #C2410C; }
+  .pill.gray { background: #EEF2F6; color: #5C626C; }
+  kbd { background: #18191B; color: #fff; padding: 2px 6px; border-radius: 4px; font-family: var(--font-mono); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="dot"></span>Manggo Pro · 桌面端新版设计系统规范 (Desktop 2.0 Spec)</h1>
+  <p class="sub">本规范为 Manggo Pro 桌面端 (Windows 11 / macOS / Linux) 的全新 UI/UX 设计标准。包含高保真画板、双轨品牌色板、阴影层级、组件设计契约与键盘人机交互规范。</p>
+
+  <section>
+    <h2>1 · 品牌双轨核心色阶 (Brand Dual-Track Colors)</h2>
+    <div class="row-flex">
+      <span class="chip"><span class="sw" style="background:#2ECC71"></span><b>Primary 芒果绿</b>#2ECC71 (核心主色 / 译文主视觉 / 成功状态)</span>
+      <span class="chip"><span class="sw" style="background:#EA580C"></span><b>Accent 芒果橙</b>#EA580C (高亮强调 / 热键标记 / 生词收藏)</span>
+      <span class="chip"><span class="sw" style="background:#E5484D"></span><b>Danger 警示红</b>#E5484D (报错 / 快捷键冲突 / 删除危险项)</span>
+    </div>
+    <p style="margin-top:12px; font-size:13px; color:var(--ink-secondary)">
+      <strong>色彩职能划分原则：</strong> 避免旧版本将橙色与绿色混乱混用的问题。在 Desktop 2.0 中：
+      <strong>绿色 (#2ECC71)</strong> 专属用于承载“翻译完成”、“目标译文卡片”、“健康连接延迟”、“就绪”等核心生产力信息；
+      <strong>橙色 (#EA580C)</strong> 专属用于承载“全局热键提示”、“生词本星标”、“动作触发”、“重要警示点缀”，形成鲜明、高级、克制的秩序感。
+    </p>
+  </section>
+
+  <section>
+    <h2>2 · 颜色令牌对照表 (Color Tokens)</h2>
+    <h3>浅色外观 (Light Theme)</h3>
+    <table>
+      <tr><th>令牌名称</th><th>说明</th><th>标准 HEX / RGBA</th><th>效果</th></tr>
+      <tr><td><code>--surface-bg</code></td><td>应用外层与窗口底色</td><td><code>#F5F7FA</code></td><td><span class="sw" style="background:#F5F7FA"></span></td></tr>
+      <tr><td><code>--surface-card</code></td><td>核心工作卡片与弹窗底色</td><td><code>#FFFFFF</code></td><td><span class="sw" style="background:#FFFFFF"></span></td></tr>
+      <tr><td><code>--surface-muted</code></td><td>次级卡片（如原文输入框底色）</td><td><code>#F8F9FA</code></td><td><span class="sw" style="background:#F8F9FA"></span></td></tr>
+      <tr><td><code>--border-color</code></td><td>卡片与分隔发丝线</td><td><code>#E6E9EE</code></td><td><span class="sw" style="background:#E6E9EE"></span></td></tr>
+      <tr><td><code>--primary-soft</code></td><td>译文标题与选中态软底</td><td><code>#EAFBF0</code></td><td><span class="sw" style="background:#EAFBF0"></span></td></tr>
+      <tr><td><code>--primary-border</code></td><td>译文聚焦高亮边框</td><td><code>#A7E8C4</code></td><td><span class="sw" style="background:#A7E8C4"></span></td></tr>
+      <tr><td><code>--accent-soft</code></td><td>生词收藏与热键徽章软底</td><td><code>#FFF7ED</code></td><td><span class="sw" style="background:#FFF7ED"></span></td></tr>
+    </table>
+
+    <h3>深色极客外观 (Dark Theme)</h3>
+    <table>
+      <tr><th>令牌名称</th><th>说明</th><th>标准 HEX / RGBA</th><th>效果</th></tr>
+      <tr><td><code>--surface-bg</code></td><td>深空主背景</td><td><code>#0C0E11</code></td><td><span class="sw" style="background:#0C0E11"></span></td></tr>
+      <tr><td><code>--surface-card</code></td><td>浮动卡片背景</td><td><code>#16191E</code></td><td><span class="sw" style="background:#16191E"></span></td></tr>
+      <tr><td><code>--surface-muted</code></td><td>次级暗色填充</td><td><code>#1E2228</code></td><td><span class="sw" style="background:#1E2228"></span></td></tr>
+      <tr><td><code>--border-color</code></td><td>深色半透微发丝线</td><td><code>rgba(255,255,255,0.08)</code></td><td><span class="sw" style="background:#22262E"></span></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>3 · 桌面端窗口与微质感规范 (Elevation & Chrome)</h2>
+    <ul>
+      <li><strong>macOS 外壳规范</strong>：左侧标准 Traffic Lights 交通灯三色圆点，高度 44px，支持全窗口无边框拖拽移动。</li>
+      <li><strong>Windows 11 Fluent 规范</strong>：右侧标准最小化、最大化、关闭控件，采用 Mica 云母半透明背景与 1px 微透轮廓。</li>
+      <li><strong>阴影阶梯</strong>：
+        <br>- 悬浮卡片 (Floating Tool Card)：<code>box-shadow: 0 24px 60px -8px rgba(16,24,36,0.2)</code>
+        <br>- 独立窗口 (Main Window)：<code>box-shadow: 0 24px 64px -12px rgba(15,23,42,0.18)</code>
+        <br>- 灵动语音听写胶囊：<code>box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 30px rgba(46,204,113,0.25)</code>
+      </li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4 · 快捷键全局交互规范 (Keyboard Navigation)</h2>
+    <table>
+      <tr><th>功能操作</th><th>触发快捷键</th><th>交互反馈与视觉规范</th></tr>
+      <tr><td><strong>输入框就地转译</strong></td><td><kbd>连续 3 次空格</kbd></td><td>消除 3 空格，原地替换为目标译文；屏幕边缘弹出墨色微胶囊 Toast</td></tr>
+      <tr><td><strong>划选文本翻译</strong></td><td><kbd>Alt + Q</kbd></td><td>鼠标右上方平滑弹出悬浮快译卡片，自动对焦复制与朗读热区</td></tr>
+      <tr><td><strong>截图 OCR 识别</strong></td><td><kbd>Alt + W</kbd></td><td>全屏调暗遮罩，显示 16x 放大镜准星与像素取色器，选区右下就地浮现译文条</td></tr>
+      <tr><td><strong>唤出桌面主工作台</strong></td><td><kbd>Alt + M</kbd></td><td>居中激活独立双栏沉浸式工作台，支持 <kbd>Ctrl + Enter</kbd> 快速提交</td></tr>
+      <tr><td><strong>语音听写输入</strong></td><td><kbd>Alt + Space</kbd></td><td>屏幕底部升起流光 EQ 灵动岛胶囊，收音实时动态波形，说完即上屏</td></tr>
+    </table>
+  </section>
+  <section>
+    <h2>5 · 桌面端微质感纯矢量图标系统规范 (Pure Vector Icon System)</h2>
+    <p style="margin-bottom:12px; font-size:13px; color:var(--ink-secondary)">
+      <strong>全局图标设计严苛准则：</strong> 彻底消除全应用中任何系统 Emoji（如 <code>⚡、🌐、🇨🇳、💻、🔍、⭐、●、▼、—、▢、✕</code>）以及劣质符号。统一由 <strong>Lucide / SF Symbols 规范的 24x24 viewBox、2.1 描边、圆角端点</strong> 的几何纯矢量 SVG 接管，并配合以下设计准则：
+    </p>
+    <ul>
+      <li><strong>状态网络延迟 (Latency Pulse)</strong>：严禁出现 <code>🟢 186ms</code> 字符，全部使用 <code>live-dot online</code> 呼吸灯组件（7px 圆点搭配 <code>rgba(46,204,113,0.85)</code> 微发光阴影）。</li>
+      <li><strong>AI 服务商品牌标识 (Model Badges)</strong>：DeepSeek、OpenAI、通义千问、Ollama 均包裹在专属 <code>28x28px</code> 微圆角矢量卡片中，配备品牌专属微色调。</li>
+      <li><strong>多语言控制栏</strong>：使用精密矢量 Globe、Languages 双语流转图标及 SVG Chevron 下拉箭头，杜绝粗糙三角形与国旗 Emoji。</li>
+      <li><strong>窗口控制按钮</strong>：Windows 11 采用 1.2px 极简最小化、正方框最大化与几何 X 关闭按键；macOS 采用精密交通灯微凹凸圆环。</li>
+      <li><strong>搜索与收藏</strong>：搜索框嵌入式 SVG Magnifier；生词本采用无损几何 Star 芯片，彻底消除锯齿。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>6 · 按钮人机触感与动效反馈规范 (Button Hover, Active & Feedback States)</h2>
+    <p style="margin-bottom:12px; font-size:13px; color:var(--ink-secondary)">
+      桌面端所有可点击控件（包括次级小按钮 <code>.btn-soft</code>、主按钮 <code>.btn-primary</code>、无边框图标工具钮 <code>.icon-tool-btn</code>）必须遵循严谨的 <strong>4 态人机触感微动效体系</strong>，严禁出现“死板、无响应、无点击感”的平铺按钮：
+    </p>
+    <table>
+      <tr><th>交互状态</th><th>视觉表现</th><th>CSS 动效属性规范</th><th>用户心理反馈</th></tr>
+      <tr>
+        <td><strong>1. 默认态 (Default)</strong></td>
+        <td>1px 发丝边、纯净底色、次级中性文字</td>
+        <td><code>box-shadow: 0 1px 2px rgba(0,0,0,0.03); transform: none;</code></td>
+        <td>界面清爽、安静、不喧宾夺主</td>
+      </tr>
+      <tr>
+        <td><strong>2. 悬浮态 (Hover)</strong></td>
+        <td>按钮整体产生微妙的 1.5px 向上浮起，边框转为主色/辅色微光，柔和投影扩散</td>
+        <td><code>transform: translateY(-1.5px); box-shadow: 0 4px 12px rgba(46,204,113,0.16);</code></td>
+        <td>明确感知“此项可被点击交互”</td>
+      </tr>
+      <tr>
+        <td><strong>3. 按压态 (Active / Pressed)</strong></td>
+        <td>鼠标按下瞬间，产生真实的机械弹性下沉与微缩放，伴随轻微内阴影</td>
+        <td><code>transform: scale(0.94) translateY(0.5px); box-shadow: inset 0 1px 2px rgba(0,0,0,0.08);</code></td>
+        <td>类似实体机械键帽的段落触感反馈</td>
+      </tr>
+      <tr>
+        <td><strong>4. 响应完成态 (Done / Feedback)</strong></td>
+        <td>触发动作后立即呈现完成动效：复制显示绿色对勾 <code>已复制！</code>，生词本切换为实心亮橙星标，朗读触发音波均衡器跳动，并伴随全局微型 Toast</td>
+        <td><code>is-active-success / is-active-starred / is-speaking</code></td>
+        <td>闭环确认“操作已成功执行完毕”</td>
+      </tr>
+    </table>
+  </section>
+</div>
+</body>
+</html>
