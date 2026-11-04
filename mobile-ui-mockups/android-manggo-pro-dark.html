@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Manggo Pro · Android 高保真设计稿 (Flutter / Material 3)</title>
+<style>
+  :root{
+    --primary:#2ECC71;
+    --primary-press:#27AE60;
+    --primary-deep:#1E8449;
+    --on-primary:#FFFFFF;
+    --primary-bg:#0E2A1D;
+    --primary-soft:#0E2419;
+    --accent:#EA580C;
+    --accent-bg:#2A1A0E;
+    --danger:#FF6B6B;
+    --bg:#0F1113;
+    --bg-2:#EDEFF1;
+    --surface:#1C1E22;
+    --surface-2:#262A2F;
+    --surface-3:#30353B;
+    --sep:rgba(255,255,255,.10);
+    --sep-2:rgba(255,255,255,.06);
+    --label:#EDEFF1;
+    --label-2:rgba(237,240,241,.80);
+    --label-3:rgba(237,240,241,.62);
+    --radius-lg:28px;
+    --radius-md:20px;
+    --radius-sm:14px;
+    --radius-xs:11px;
+    --font:"Roboto","Noto Sans SC","Segoe UI",system-ui,"PingFang SC",sans-serif;
+    --shadow-card:0 1px 2px rgba(0,0,0,.5),0 3px 8px -3px rgba(0,0,0,.55);
+    --shadow-float:0 16px 36px -8px rgba(0,0,0,.65);
+    --viewfinder-bg:linear-gradient(160deg,#0E140D,#0A0D09);
+    --toggle-off:#30353B;
+    --shutter-ring:#3A3F45;
+    --dock-bg:rgba(28,30,34,.92);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0B0C0E;
+    color:var(--label);font-family:var(--font);padding:54px 24px 90px;min-height:100vh}
+  .page-head{max-width:1180px;margin:0 auto 46px}
+  .page-head h1{font-size:28px;font-weight:700;letter-spacing:.3px;color:var(--label);display:flex;align-items:center;gap:12px}
+  .page-head h1 .dot{width:14px;height:14px;border-radius:50%;background:linear-gradient(135deg,var(--primary),var(--accent))}
+  .page-head p{margin-top:10px;color:var(--label-2);font-size:14.5px;line-height:1.7;max-width:900px}
+  .grid{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:44px 30px;justify-items:center}
+  .screen-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
+  .screen-label{font-size:13px;color:var(--label);font-weight:600;letter-spacing:.3px}
+  .screen-sub{font-size:11.5px;color:var(--label-3);margin-top:-10px}
+
+  /* ===== 设备外壳 ===== */
+  .device{width:300px;height:644px;background:#1b1c1f;border-radius:44px;padding:10px;position:relative;
+    box-shadow:0 26px 55px -18px rgba(0,0,0,.6),0 0 0 2px #E6E9EC,0 0 0 7px #F6F7F9,0 0 0 8px #DFE3E7}
+  .screen{width:100%;height:100%;background:var(--bg);border-radius:36px;overflow:hidden;display:flex;flex-direction:column;position:relative;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+  .island{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:14px;height:14px;border-radius:50%;background:#0B0B0C;z-index:30}
+  .statusbar{height:48px;flex:0 0 48px;display:flex;align-items:flex-end;justify-content:space-between;padding:0 26px 7px;font-size:14px;font-weight:600;color:var(--label);z-index:20}
+  .statusbar .icons{display:flex;gap:6px;align-items:center}
+  .content{flex:1;overflow:hidden;display:flex;flex-direction:column;padding:2px 0 0}
+
+  /* ===== 顶部栏 ===== */
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:6px 18px 12px}
+  .topbar .tb-title{font-size:24px;font-weight:600;letter-spacing:.1px}
+  .topbar .tb-actions{display:flex;gap:4px}
+  .tbi{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--label-2)}
+  .tbi svg{width:22px;height:22px}
+  .nav{display:flex;align-items:center;justify-content:space-between;padding:6px 18px 10px}
+  .nav .title{font-size:20px;font-weight:600;letter-spacing:.1px}
+  .nav .ic{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--label-2)}
+  .nav .back{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--label)}
+  .nav svg.ic{width:22px;height:22px}
+  .nav .spacer{width:40px}
+
+  /* ===== 语言条 ===== */
+  .lang-row{display:flex;align-items:center;gap:12px;padding:2px 16px 16px}
+  .lang-chip{flex:1;background:var(--surface);border:1px solid var(--sep);border-radius:var(--radius-md);padding:13px 16px;display:flex;align-items:center;justify-content:space-between;white-space:nowrap;
+    box-shadow:var(--shadow-card);font-size:16px;font-weight:600;color:var(--label)}
+  .lang-chip svg{width:18px;height:18px;color:var(--label-3)}
+  .swap-btn{width:46px;height:46px;border-radius:50%;background:var(--primary-soft);display:grid;place-items:center;color:var(--primary);flex:0 0 46px;border:1px solid var(--sep)}
+  .swap-btn svg{width:22px;height:22px}
+
+  /* ===== 双卡片翻译区 ===== */
+  .pair{position:relative;padding:0 16px;display:flex;flex-direction:column;gap:16px}
+  .tcard{background:var(--surface);border:1px solid var(--sep);border-radius:var(--radius-md);padding:15px 16px;box-shadow:var(--shadow-card)}
+  .tcard-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+  .tcard-head .tt{font-size:12px;font-weight:600;color:var(--label-3);letter-spacing:.4px}
+  .tcard-acts{display:flex;gap:18px;color:var(--label-2)}
+  .tcard-acts svg{width:19px;height:19px}
+  .tcard-body{font-size:16px;line-height:1.6;color:var(--label);min-height:48px}
+  .tcard.result{background:var(--primary-bg);border-color:transparent}
+  .translate-fab{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:54px;height:54px;border-radius:50%;
+    background:linear-gradient(180deg,var(--primary-press),var(--primary-deep));color:#fff;display:grid;place-items:center;
+    box-shadow:0 12px 24px -6px rgba(43,169,116,.6),0 0 0 6px var(--bg);z-index:5}
+  .translate-fab svg{width:26px;height:26px}
+
+  /* ===== 快捷操作 ===== */
+  .quick{display:flex;gap:12px;padding:18px 16px 4px}
+  .qbtn{flex:1;background:var(--surface);border:1px solid var(--sep);border-radius:var(--radius-sm);padding:13px 6px;text-align:center;color:var(--label-2);font-size:11.5px;box-shadow:var(--shadow-card)}
+  .qbtn .em{display:block;margin:0 auto 6px;color:var(--primary)}
+  .qbtn .em svg{width:24px;height:24px}
+
+  /* ===== 列表 ===== */
+  .search{margin:12px 16px 14px;background:var(--surface-2);border:1px solid var(--sep);border-radius:16px;padding:12px 16px;color:var(--label-3);font-size:14px;display:flex;gap:10px;align-items:center;box-shadow:var(--shadow-card)}
+  .search svg{width:18px;height:18px;color:var(--label-3)}
+  .list{margin:0 16px;background:var(--surface);border:1px solid var(--sep);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-card)}
+  .list .row{display:flex;align-items:center;gap:14px;padding:15px 16px;border-bottom:1px solid var(--sep-2)}
+  .list .row:last-child{border-bottom:none}
+  .list .row .main{flex:1;min-width:0}
+  .list .row .main .t{font-size:16px;color:var(--label);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .list .row .main .s{font-size:12.5px;color:var(--label-3);margin-top:3px}
+  .list .row .chk{color:var(--primary);width:22px;height:22px;flex:0 0 22px}
+  .list .row .chev{color:var(--label-3);width:20px;height:20px;flex:0 0 20px}
+  .list .row .act{color:var(--primary);width:24px;height:24px;flex:0 0 24px}
+  .flag{flex:0 0 28px}
+  .flag svg{width:27px;height:18px;display:block;margin:0 auto;clip-path:inset(0 round 3.2px)}
+  .section-h{font-size:13px;color:var(--label-2);text-transform:uppercase;letter-spacing:.5px;padding:20px 18px 9px;font-weight:600}
+  .toggle{width:52px;height:32px;border-radius:999px;background:var(--primary);position:relative;flex:0 0 52px;transition:background .2s}
+  .toggle::after{content:"";position:absolute;top:3px;right:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.25)}
+  .toggle.off{background:var(--toggle-off)}
+  .toggle.off::after{right:auto;left:3px}
+  .note{margin:18px 16px 0;padding:14px 16px;background:var(--primary-soft);border-radius:var(--radius-sm);color:var(--label-2);font-size:12.5px;line-height:1.6;text-align:center}
+
+  /* ===== OCR ===== */
+  .viewfinder{flex:1;margin:12px 16px;background:var(--viewfinder-bg);border-radius:var(--radius-md);position:relative;overflow:hidden;display:grid;place-items:center;border:1px solid var(--sep)}
+  .viewfinder .corner{position:absolute;width:26px;height:26px;border:3px solid var(--primary);border-radius:5px}
+  .viewfinder .corner.tl{top:20px;left:20px;border-right:none;border-bottom:none}
+  .viewfinder .corner.tr{top:20px;right:20px;border-left:none;border-bottom:none}
+  .viewfinder .corner.bl{bottom:20px;left:20px;border-right:none;border-top:none}
+  .viewfinder .corner.br{bottom:20px;right:20px;border-left:none;border-top:none}
+  .viewfinder .hint{position:absolute;bottom:20px;left:0;right:0;text-align:center;color:var(--label-2);font-size:12.5px}
+  .shutter{width:70px;height:70px;border-radius:50%;background:#fff;border:5px solid var(--shutter-ring);margin:16px auto 8px;box-shadow:0 0 0 8px rgba(43,169,116,.16),0 6px 16px -4px rgba(0,0,0,.2)}
+
+  /* ===== 底部悬浮胶囊导航 ===== */
+  .dock{height:74px;flex:0 0 74px;margin:10px 16px 16px;border-radius:999px;background:var(--dock-bg);border:1px solid var(--sep);display:flex;align-items:center;box-shadow:var(--shadow-float)}
+  .tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--label-3);font-size:11px;font-weight:500}
+  .tab svg{width:24px;height:24px}
+  .tab.active{color:var(--primary)}
+
+  .foot{max-width:1180px;margin:64px auto 0;text-align:center;color:var(--label-3);font-size:12.5px;line-height:1.8}
+
+  .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .icf{fill:currentColor;stroke:none}
+</style>
+</head>
+<body>
+
+<!-- 图标库 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.6 2.6 15.4 0 18M12 3c-2.6 2.6-2.6 15.4 0 18"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/><path d="M4.5 9.5A9 9 0 0 1 12 3"/></symbol>
+  <symbol id="i-vocab" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M4.8 4.8l2.1 2.1M17.1 17.1l2.1 2.1M19.2 4.8l-2.1 2.1M6.9 17.1l-2.1 2.1"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="13" rx="3.2"/><path d="M8.5 7l1.6-2.6h3.8L15.5 7"/><circle cx="12" cy="13.5" r="3.6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M4.5 18l5-5 4 3.6 3-3 4 4.4"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a4.5 4.5 0 0 1 0 7"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 8h11l-3-3M17 16H6l3 3"/></symbol>
+  <symbol id="i-arrow-d" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-translate" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.4"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M11.2 12H21M16.5 12v3.2M20 12v2.4"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect x="6" y="9" width="13" height="11" rx="2.4"/><path d="M9 9V6.5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2V9"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17l-5.2 2.6 1-5.8L3.5 9.7l5.9-.9z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="f-cn" viewBox="0 0 24 16"><rect width="24" height="16" fill="#DE2910"/><path fill="#FFDE00" d="M5 2.8l.9 2.6h2.7l-2.2 1.6.8 2.6L5 8l-2.2 1.6.8-2.6-2.2-1.6h2.7z"/><g fill="#FFDE00"><circle cx="9.8" cy="2.4" r=".8"/><circle cx="11.2" cy="4.4" r=".8"/><circle cx="11.2" cy="7" r=".8"/><circle cx="9.8" cy="9" r=".8"/></g><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-gb" viewBox="0 0 24 16"><rect width="24" height="16" fill="#012169"/><path d="M0 0l24 16M24 0L0 16" stroke="#fff" stroke-width="3.4"/><path d="M0 0l24 16M24 0L0 16" stroke="#C8102E" stroke-width="1.3"/><rect x="9.7" width="4.6" height="16" fill="#fff"/><rect y="5.7" width="24" height="4.6" fill="#fff"/><rect x="10.8" width="2.4" height="16" fill="#C8102E"/><rect y="6.8" width="24" height="2.4" fill="#C8102E"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-jp" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><circle cx="12" cy="8" r="3.6" fill="#BC002D"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-kr" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><path d="M8.2 8a3.8 3.8 0 0 1 7.6 0z" fill="#CD2E3A"/><path d="M8.2 8a3.8 3.8 0 0 0 7.6 0z" fill="#0047A0"/><g stroke="#0F1728" stroke-width="1.1" fill="none"><path d="M3.2 3.4l2.8 1.8M3.2 5.2l2.8 1.8M20.8 12.6l-2.8-1.8M20.8 10.8l-2.8-1.8"/></g><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-fr" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="8" height="16" fill="#0055A4"/><rect x="16" width="8" height="16" fill="#EF4135"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-de" viewBox="0 0 24 16"><rect width="24" height="16" fill="#FFCE00"/><rect width="24" height="10.67" fill="#DD0000"/><rect width="24" height="5.33" fill="#000000"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-es" viewBox="0 0 24 16"><rect width="24" height="16" fill="#F1BF00"/><rect width="24" height="4" fill="#AA151B"/><rect y="12" width="24" height="4" fill="#AA151B"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+  <symbol id="f-ru" viewBox="0 0 24 16"><rect width="24" height="16" fill="#D52B1E"/><rect width="24" height="10.67" fill="#0039A6"/><rect width="24" height="5.33" fill="#FFFFFF"/><rect x=".4" y=".4" width="23.2" height="15.2" rx="2.6" fill="none" stroke="rgba(120,120,120,.45)" stroke-width=".8"/></symbol>
+</svg>
+
+<div class="page-head">
+  <h1><span class="dot"></span>Manggo Pro · Android 高保真设计稿</h1>
+  <p>基于《移动端三平台开发计划》MVP 范围，使用 Flutter 共享代码、遵循 Material 3 Expressive。覆盖六大核心屏；统一浅色主题，三端共用芒果绿 #2ECC71 / 芒果橙 #EA580C（与 Manggo Pro 桌面端品牌色一致）。圆角更大、触感更亲和，底部悬浮胶囊导航。</p>
+</div>
+
+<div class="grid">
+
+  <!-- 1. 翻译主页 -->
+  <div class="screen-wrap">
+    <div class="screen-label">① 翻译主页</div>
+    <div class="screen-sub">文本互译 · 双卡片 · 悬浮翻译 · OCR 入口</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons">
+          <svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg>
+          <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg>
+          <svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg>
+        </span></div>
+        <div class="content">
+          <div class="topbar"><span class="tb-title">翻译</span><div class="tb-actions"><span class="tbi"><svg class="ic" viewBox="0 0 24 24"><use href="#i-star"/></svg></span><span class="tbi"><svg class="ic" viewBox="0 0 24 24"><use href="#i-search"/></svg></span></div></div>
+          <div class="lang-row">
+            <div class="lang-chip">中文<svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-d"/></svg></div>
+            <div class="swap-btn"><svg class="ic" viewBox="0 0 24 24"><use href="#i-swap"/></svg></div>
+            <div class="lang-chip">English<svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-d"/></svg></div>
+          </div>
+          <div class="pair">
+            <div class="tcard">
+              <div class="tcard-head"><span class="tt">原文 · 中文</span><div class="tcard-acts"><svg class="ic" viewBox="0 0 24 24"><use href="#i-paste"/></svg><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic"/></svg></div></div>
+              <div class="tcard-body">今天天气真好，我们去公园散步吧。</div>
+            </div>
+            <button class="translate-fab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-translate"/></svg></button>
+            <div class="tcard result">
+              <div class="tcard-head"><span class="tt">译文 · English</span><div class="tcard-acts"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg><svg class="ic" viewBox="0 0 24 24"><use href="#i-check"/></svg></div></div>
+              <div class="tcard-body">The weather is really nice today, let's go for a walk in the park.</div>
+            </div>
+          </div>
+          <div class="quick">
+            <div class="qbtn"><span class="em"><svg class="ic" viewBox="0 0 24 24"><use href="#i-camera"/></svg></span>拍照翻译</div>
+            <div class="qbtn"><span class="em"><svg class="ic" viewBox="0 0 24 24"><use href="#i-image"/></svg></span>选择图片</div>
+            <div class="qbtn"><span class="em"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span>朗读</div>
+          </div>
+        </div>
+        <div class="dock">
+          <div class="tab active"><svg class="ic" viewBox="0 0 24 24"><use href="#i-globe"/></svg>翻译</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-history"/></svg>历史</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-vocab"/></svg>生词</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-settings"/></svg>设置</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. 语言选择 -->
+  <div class="screen-wrap">
+    <div class="screen-label">② 语言选择</div>
+    <div class="screen-sub">互译语言对 · 勾选即选</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons"><svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg><svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg></span></div>
+        <div class="content">
+          <div class="nav"><span class="back"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-l"/></svg></span><span class="title">选择语言</span><span class="spacer"></span></div>
+          <div class="search"><svg class="ic" viewBox="0 0 24 24"><use href="#i-search"/></svg>搜索语言</div>
+          <div class="section-h">常用</div>
+          <div class="list">
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-cn"/></svg></span><div class="main"><div class="t">中文（简体）</div></div><span class="chk"><svg class="icf" viewBox="0 0 24 24"><use href="#i-check"/></svg></span></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-gb"/></svg></span><div class="main"><div class="t">English</div></div><span class="chk"><svg class="icf" viewBox="0 0 24 24"><use href="#i-check"/></svg></span></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-jp"/></svg></span><div class="main"><div class="t">日本語</div></div></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-kr"/></svg></span><div class="main"><div class="t">한국어</div></div></div>
+          </div>
+          <div class="section-h">其他</div>
+          <div class="list">
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-fr"/></svg></span><div class="main"><div class="t">Français</div></div></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-de"/></svg></span><div class="main"><div class="t">Deutsch</div></div></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-es"/></svg></span><div class="main"><div class="t">Español</div></div></div>
+            <div class="row"><span class="flag"><svg viewBox="0 0 24 16"><use href="#f-ru"/></svg></span><div class="main"><div class="t">Русский</div></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 历史 -->
+  <div class="screen-wrap">
+    <div class="screen-label">③ 历史记录</div>
+    <div class="screen-sub">本地存储 · 失败不写入</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons"><svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg><svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg></span></div>
+        <div class="content">
+          <div class="nav"><span class="title">历史</span><span class="ic"><svg class="ic" viewBox="0 0 24 24"><use href="#i-trash"/></svg></span></div>
+          <div class="list">
+            <div class="row"><div class="main"><div class="t">今天天气真好，我们去公园散步吧。</div><div class="s">中 → 英 · 09:38</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">Could you recommend a good restaurant?</div><div class="s">英 → 中 · 昨天 21:12</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">这本书太有趣了，我一口气读完。</div><div class="s">中 → 日 · 10-28 18:40</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">The meeting has been rescheduled.</div><div class="s">英 → 中 · 10-28 14:05</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">晚安，做个好梦。</div><div class="s">中 → 英 · 10-27 23:51</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+          </div>
+          <div class="note">共 128 条 · 默认不跨设备同步</div>
+        </div>
+        <div class="dock">
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-globe"/></svg>翻译</div>
+          <div class="tab active"><svg class="ic" viewBox="0 0 24 24"><use href="#i-history"/></svg>历史</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-vocab"/></svg>生词</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-settings"/></svg>设置</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. 生词本 -->
+  <div class="screen-wrap">
+    <div class="screen-label">④ 生词本</div>
+    <div class="screen-sub">收藏词汇 · 系统 TTS 朗读</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons"><svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg><svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg></span></div>
+        <div class="content">
+          <div class="nav"><span class="title">生词本</span><span class="ic"><svg class="ic" viewBox="0 0 24 24"><use href="#i-plus"/></svg></span></div>
+          <div class="list">
+            <div class="row"><div class="main"><div class="t">park</div><div class="s">公园 · 点击朗读</div></div><span class="act"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">weather</div><div class="s">天气</div></div><span class="act"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">reschedule</div><div class="s">重新安排</div></div><span class="act"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">recommend</div><div class="s">推荐</div></div><span class="act"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">negotiate</div><div class="s">谈判</div></div><span class="act"><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></span></div>
+          </div>
+          <div class="note">左滑可删除 · 支持导入导出（后续）</div>
+        </div>
+        <div class="dock">
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-globe"/></svg>翻译</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-history"/></svg>历史</div>
+          <div class="tab active"><svg class="ic" viewBox="0 0 24 24"><use href="#i-vocab"/></svg>生词</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-settings"/></svg>设置</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. 设置 -->
+  <div class="screen-wrap">
+    <div class="screen-label">⑤ 设置</div>
+    <div class="screen-sub">翻译通道 · 自配 Key · 隐私</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons"><svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg><svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg></span></div>
+        <div class="content">
+          <div class="nav"><span class="title">设置</span><span class="spacer"></span></div>
+          <div class="section-h">翻译通道</div>
+          <div class="list">
+            <div class="row"><div class="main"><div class="t">通道模式</div><div class="s">自配 Key 直连</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">API Key</div><div class="s">已保存 · Keystore 加密</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+            <div class="row"><div class="main"><div class="t">默认源 / 目标语言</div><div class="s">中文 → English</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+          </div>
+          <div class="section-h">偏好</div>
+          <div class="list">
+            <div class="row"><div class="main"><div class="t">自动朗读译文</div></div><div class="toggle"></div></div>
+            <div class="row"><div class="main"><div class="t">深色外观</div></div><div class="toggle off"></div></div>
+            <div class="row"><div class="main"><div class="t">关于 / 隐私政策</div></div><span class="chev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-r"/></svg></span></div>
+          </div>
+          <div class="note">首次发文本前将说明目的与保存规则</div>
+        </div>
+        <div class="dock">
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-globe"/></svg>翻译</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-history"/></svg>历史</div>
+          <div class="tab"><svg class="ic" viewBox="0 0 24 24"><use href="#i-vocab"/></svg>生词</div>
+          <div class="tab active"><svg class="ic" viewBox="0 0 24 24"><use href="#i-settings"/></svg>设置</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. OCR -->
+  <div class="screen-wrap">
+    <div class="screen-label">⑥ OCR 拍照 / 选图</div>
+    <div class="screen-sub">系统相机/相册 · 权限拒绝有提示</div>
+    <div class="device">
+      <div class="screen">
+        <div class="island"></div>
+        <div class="statusbar"><span>9:41</span><span class="icons"><svg width="17" height="12" viewBox="0 0 17 12"><rect x="0" y="7" width="3" height="5" rx="1" fill="currentColor"/><rect x="4" y="4" width="3" height="8" rx="1" fill="currentColor"/><rect x="8" y="2" width="3" height="10" rx="1" fill="currentColor"/><rect x="12" y="0" width="3" height="12" rx="1" fill="currentColor"/></svg><svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 11 0 3a10 10 0 0 1 16 0l-8 8Z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 9 2.5 3.6a6 6 0 0 1 11 0L8 9Z" fill="currentColor"/></svg><svg width="26" height="13" viewBox="0 0 26 13"><rect x="1" y="2" width="21" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="3" y="4" width="16" height="5" rx="1" fill="currentColor"/><rect x="23" y="4.5" width="2" height="4" rx="1" fill="currentColor"/></svg></span></div>
+        <div class="content">
+          <div class="nav"><span class="back"><svg class="ic" viewBox="0 0 24 24"><use href="#i-chev-l"/></svg></span><span class="title">拍照翻译</span><span class="ic"><svg class="ic" viewBox="0 0 24 24"><use href="#i-image"/></svg></span></div>
+          <div class="viewfinder">
+            <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+            <div class="hint">将文字放入框内，或点击下方选择照片</div>
+          </div>
+          <div class="shutter"></div>
+          <div class="tcard" style="margin:0 16px">
+            <div class="tcard-head"><span class="tt">识别结果</span><div class="tcard-acts"><svg class="ic" viewBox="0 0 24 24"><use href="#i-check"/></svg><svg class="ic" viewBox="0 0 24 24"><use href="#i-speaker"/></svg></div></div>
+            <div class="tcard-body">菜单上有宫保鸡丁和麻婆豆腐，您想点哪个？</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="foot">
+  <b>Manggo Pro · Android 高保真设计稿</b> ｜ 设计语言：Material 3 Expressive（浅色）｜ 实现：Flutter 共享代码 ｜ 安全存储：Keystore<br/>
+  高保真视觉稿，供前端设计师按设计规范还原。
+</div>
+
+</body>
+</html>

@@ -1,12 +1,157 @@
 import router from '@ohos.router';
-import { Theme } from '../common/Theme';
+import { Theme, ThemeTokens } from '../common/Theme';
+import { Messages } from '../common/Constants';
+import { Language, LanguageCatalog } from '../common/Language';
+import { TranslationResult } from '../common/Result';
+import { HistoryItem, VocabItem } from '../common/Models';
+import { TranslationService } from '../services/TranslationService';
+import { AppSettings } from '../services/AppSettings';
+import { HistoryStore } from '../services/HistoryStore';
+import { VocabStore } from '../services/VocabStore';
+import { PlatformService } from '../platform/PlatformService';
 
 @Component
 export struct TranslatePage {
-  @StorageLink('srcLang') srcLang: string = '中文（简体）';
-  @StorageLink('dstLang') dstLang: string = 'English';
-  @State inputText: string = '你好，世界';
-  private outputText: string = 'Hello, world';
+  @StorageLink('manggo_theme_dark') @Watch('onThemeChange') dark: boolean = false;
+  @State tokens: ThemeTokens = Theme.light();
+
+  @StorageLink('manggo_src_lang') srcLang: string = 'zh';
+  @StorageLink('manggo_dst_lang') dstLang: string = 'en';
+  @StorageLink('manggo_input') inputText: string = '';
+  @StorageLink('manggo_output') outputText: string = '';
+  @StorageLink('manggo_status') status: string = 'idle';
+  @StorageLink('manggo_error') errorText: string = '';
+
+  @State offlineHint: string = '';
+  private requestToken: number = 0;
+
+  aboutToAppear(): void {
+    this.tokens = Theme.of(this.dark);
+  }
+
+  private onThemeChange(): void {
+    this.tokens = Theme.of(this.dark);
+  }
+
+  private langName(code: string): string {
+    const lang: Language | null = LanguageCatalog.byCode(code);
+    if (lang === null) {
+      return code;
+    }
+    return lang.name;
+  }
+
+  private async swapLang(): Promise<void> {
+    const oldSrc: string = this.srcLang;
+    const oldDst: string = this.dstLang;
+    this.srcLang = oldDst;
+    this.dstLang = oldSrc;
+    await AppSettings.getInstance().setLangPair(oldDst, oldSrc);
+  }
+
+  private async doTranslate(): Promise<void> {
+    if (this.status === 'loading') {
+      return;
+    }
+    const text: string = this.inputText.trim();
+    if (text.length === 0) {
+      this.errorText = Messages.EMPTY_INPUT;
+      this.outputText = '';
+      this.status = 'error';
+      this.offlineHint = '';
+      return;
+    }
+    this.requestToken = this.requestToken + 1;
+    const token: number = this.requestToken;
+    this.status = 'loading';
+    this.outputText = '';
+    this.errorText = '';
+    this.offlineHint = '';
+    try {
+      const result: TranslationResult =
+        await TranslationService.translate(this.inputText, this.srcLang, this.dstLang);
+      if (token !== this.requestToken) {
+        return;
+      }
+      if (!result.ok || result.text.length === 0) {
+        this.outputText = '';
+        this.errorText = result.error.length > 0 ? result.error : Messages.EMPTY_RESULT;
+        this.status = 'error';
+        return;
+      }
+      this.outputText = result.text;
+      this.status = result.online ? 'success' : 'offline';
+      this.offlineHint = result.online ? '' : Messages.OFFLINE_HIT;
+      const saved: boolean = await HistoryStore.getInstance().add(
+        HistoryItem.create(this.inputText, result.text, result.from, result.to, result.online));
+      if (!HistoryStore.getInstance().isPersistent() || !saved) {
+        PlatformService.getInstance().showToast(Messages.STORAGE_UNAVAILABLE);
+      }
+    } catch (err) {
+      if (token !== this.requestToken) {
+        return;
+      }
+      this.outputText = '';
+      this.errorText = Messages.NETWORK_UNAVAILABLE;
+      this.status = 'error';
+    }
+  }
+
+  private onQuick(kind: string): void {
+    if (kind === 'copy') {
+      this.doCopy();
+    } else if (kind === 'speak') {
+      this.doSpeak();
+    } else if (kind === 'fav') {
+      this.doFav();
+    } else if (kind === 'share') {
+      this.doShare();
+    }
+  }
+
+  private async doCopy(): Promise<void> {
+    if (this.outputText.length === 0) {
+      return;
+    }
+    const ok: boolean = await PlatformService.getInstance().copyToClipboard(this.outputText);
+    if (!ok) {
+      PlatformService.getInstance().showToast(Messages.COPY_FAILED);
+    }
+  }
+
+  private async doSpeak(): Promise<void> {
+    if (this.outputText.length === 0) {
+      return;
+    }
+    const ok: boolean = await PlatformService.getInstance().speak(this.outputText, this.dstLang);
+    if (!ok) {
+      PlatformService.getInstance().showToast(Messages.TTS_UNAVAILABLE);
+    }
+  }
+
+  private async doFav(): Promise<void> {
+    if (this.inputText.trim().length === 0 || this.outputText.length === 0) {
+      return;
+    }
+    const ok: boolean = await VocabStore.getInstance().add(
+      VocabItem.create(this.inputText.trim(), this.outputText, this.srcLang, this.dstLang));
+    if (ok) {
+      PlatformService.getInstance().showToast('已加入生词本');
+    } else {
+      PlatformService.getInstance().showToast(Messages.STORAGE_UNAVAILABLE);
+    }
+  }
+
+  private async doShare(): Promise<void> {
+    if (this.outputText.length === 0) {
+      return;
+    }
+    const ok: boolean =
+      await PlatformService.getInstance().shareText(this.outputText, 'Manggo Pro 译文');
+    if (!ok) {
+      PlatformService.getInstance().showToast(Messages.SHARE_FALLBACK);
+    }
+  }
 
   build() {
     Column() {
@@ -14,36 +159,86 @@ export struct TranslatePage {
         Text('翻译')
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
-          .fontColor(Theme.label)
+          .fontColor(this.tokens.label)
         Blank()
-        Text('⋯').fontSize(22).fontColor(Theme.label2)
+        Text('⋯').fontSize(22).fontColor(this.tokens.label2)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 8 })
 
       Row({ space: 8 }) {
-        this.langChip(this.srcLang, 'src')
+        Row() {
+          Text(this.langName(this.srcLang))
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.tokens.label)
+          Blank()
+          Text('▾').fontSize(13).fontColor(this.tokens.label3)
+        }
+        .layoutWeight(1)
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusMd)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => {
+          router.pushUrl({ url: 'pages/LanguageSelectPage', params: { target: 'src' } });
+        })
+
         Button() {
-          Text('⇅').fontSize(18).fontColor(Theme.primary)
+          Text('⇅').fontSize(18).fontColor(this.tokens.primary)
         }
         .width(42)
         .height(42)
         .borderRadius(21)
-        .backgroundColor(Theme.primarySoft)
+        .backgroundColor(this.tokens.primarySoft)
         .onClick(() => {
-          const t: string = this.srcLang;
-          this.srcLang = this.dstLang;
-          this.dstLang = t;
+          this.swapLang();
         })
-        this.langChip(this.dstLang, 'dst')
+
+        Row() {
+          Text(this.langName(this.dstLang))
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.tokens.label)
+          Blank()
+          Text('▾').fontSize(13).fontColor(this.tokens.label3)
+        }
+        .layoutWeight(1)
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusMd)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => {
+          router.pushUrl({ url: 'pages/LanguageSelectPage', params: { target: 'dst' } });
+        })
       }
       .width('100%')
       .padding({ left: 16, right: 16 })
 
       Stack({ alignContent: Alignment.Center }) {
         Column({ space: 18 }) {
-          this.card('源语言 · 中文（简体）', '')
-          this.card('译文 · English', this.outputText)
+          this.card('源语言 · ' + this.langName(this.srcLang), this.inputText, true)
+          this.card('译文 · ' + this.langName(this.dstLang), this.outputText, false)
+          if (this.errorText.length > 0) {
+            Text(this.errorText)
+              .fontSize(13)
+              .fontColor(this.tokens.danger)
+              .width('100%')
+          }
+          if (this.offlineHint.length > 0) {
+            Text(this.offlineHint)
+              .fontSize(12)
+              .fontColor(this.tokens.label2)
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.tokens.surface2)
+              .borderRadius(this.tokens.radiusSm)
+          }
+          if (this.status === 'loading') {
+            Text('翻译中…')
+              .fontSize(13)
+              .fontColor(this.tokens.primary)
+          }
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 16 })
@@ -54,80 +249,92 @@ export struct TranslatePage {
         .width(56)
         .height(56)
         .borderRadius(28)
-        .backgroundColor(Theme.primary)
+        .backgroundColor(this.status === 'loading' ? this.tokens.label3 : this.tokens.primary)
         .shadow({ radius: 12, color: '#33000000', offsetX: 0, offsetY: 6 })
+        .onClick(() => {
+          this.doTranslate();
+        })
       }
       .layoutWeight(1)
 
       Row({ space: 10 }) {
-        this.quick('复制')
-        this.quick('语音')
-        this.quick('收藏')
-        this.quick('分享')
+        Column() {
+          Text('·').fontSize(18).fontColor(this.tokens.label2)
+          Text('复制').fontSize(11).fontColor(this.tokens.label2).margin({ top: 2 })
+        }
+        .layoutWeight(1)
+        .padding({ top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusSm)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => { this.onQuick('copy'); })
+
+        Column() {
+          Text('·').fontSize(18).fontColor(this.tokens.label2)
+          Text('语音').fontSize(11).fontColor(this.tokens.label2).margin({ top: 2 })
+        }
+        .layoutWeight(1)
+        .padding({ top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusSm)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => { this.onQuick('speak'); })
+
+        Column() {
+          Text('·').fontSize(18).fontColor(this.tokens.label2)
+          Text('收藏').fontSize(11).fontColor(this.tokens.label2).margin({ top: 2 })
+        }
+        .layoutWeight(1)
+        .padding({ top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusSm)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => { this.onQuick('fav'); })
+
+        Column() {
+          Text('·').fontSize(18).fontColor(this.tokens.label2)
+          Text('分享').fontSize(11).fontColor(this.tokens.label2).margin({ top: 2 })
+        }
+        .layoutWeight(1)
+        .padding({ top: 12, bottom: 12 })
+        .backgroundColor(this.tokens.surface)
+        .borderRadius(this.tokens.radiusSm)
+        .border({ width: 1, color: this.tokens.sep })
+        .onClick(() => { this.onQuick('share'); })
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 12 })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Theme.bg)
+    .backgroundColor(this.tokens.bg)
   }
 
   @Builder
-  langChip(label: string, target: string) {
-    Row() {
-      Text(label)
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Theme.label)
-      Blank()
-      Text('▾').fontSize(13).fontColor(Theme.label3)
-    }
-    .layoutWeight(1)
-    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .backgroundColor(Theme.surface)
-    .borderRadius(Theme.radiusMd)
-    .border({ width: 1, color: Theme.sep })
-    .onClick(() => {
-      router.pushUrl({ url: 'pages/LanguageSelectPage', params: { target: target } });
-    })
-  }
-
-  @Builder
-  card(header: string, body: string) {
+  card(header: string, body: string, isInput: boolean) {
     Column() {
-      Text(header).fontSize(11.5).fontColor(Theme.label3)
-      if (body.length > 0) {
-        Text(body).fontSize(15.5).fontColor(Theme.label).margin({ top: 8 })
-      } else {
+      Text(header).fontSize(11.5).fontColor(this.tokens.label3)
+      if (isInput) {
         TextInput({ text: this.inputText, placeholder: '输入要翻译的内容…' })
           .fontSize(15.5)
+          .fontColor(this.tokens.label)
           .backgroundColor(Color.Transparent)
           .padding(0)
           .margin({ top: 6 })
           .onChange((value: string) => {
             this.inputText = value;
           })
+      } else {
+        if (body.length > 0) {
+          Text(body).fontSize(15.5).fontColor(this.tokens.label).margin({ top: 8 })
+        }
       }
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding(15)
-    .backgroundColor(Theme.surface)
-    .borderRadius(Theme.radiusMd)
-    .border({ width: 1, color: Theme.sep })
-  }
-
-  @Builder
-  quick(label: string) {
-    Column() {
-      Text('·').fontSize(18).fontColor(Theme.label2)
-      Text(label).fontSize(11).fontColor(Theme.label2).margin({ top: 2 })
-    }
-    .layoutWeight(1)
-    .padding({ top: 12, bottom: 12 })
-    .backgroundColor(Theme.surface)
-    .borderRadius(Theme.radiusSm)
-    .border({ width: 1, color: Theme.sep })
+    .backgroundColor(this.tokens.surface)
+    .borderRadius(this.tokens.radiusMd)
+    .border({ width: 1, color: this.tokens.sep })
   }
 }

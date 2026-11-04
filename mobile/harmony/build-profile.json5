@@ -1,10 +1,14 @@
 {
   "app": {
+    // 签名配置保持为空：证书由 DevEco 的「自动签名」在本地生成，仓库不放 .p12/.cer/.p7b 与密码。
+    // products 不再引用任何 signingConfig，避免悬空引用。
     "signingConfigs": [],
     "products": [
       {
         "name": "default",
-        "signingConfig": "default",
+        // 若本机 DevEco 的 build-profile schema 拒绝 compileSdkVersion，删除本行只保留
+        // compatibleSdkVersion 即可（见 BUILD.md U3）。版本值以 DevEco 生成物为准。
+        "compileSdkVersion": "5.0.0(12)",
         "compatibleSdkVersion": "5.0.0(12)",
         "runtimeOS": "HarmonyOS"
       }

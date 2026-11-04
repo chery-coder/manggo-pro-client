@@ -1,4 +1,4 @@
-import { Theme } from '../common/Theme';
+import { Theme, ThemeTokens } from '../common/Theme';
 import { TranslatePage } from './TranslatePage';
 import { HistoryPage } from './HistoryPage';
 import { VocabPage } from './VocabPage';
@@ -19,6 +19,8 @@ class TabItem {
 @Component
 struct Index {
   @State currentIndex: number = 0;
+  @StorageLink('manggo_theme_dark') @Watch('onThemeChange') dark: boolean = false;
+  @State tokens: ThemeTokens = Theme.light();
   private tabs: TabItem[] = [
     new TabItem('翻译', '译'),
     new TabItem('历史', '史'),
@@ -27,16 +29,24 @@ struct Index {
     new TabItem('拍照', '拍')
   ];
 
+  aboutToAppear(): void {
+    this.tokens = Theme.of(this.dark);
+  }
+
+  private onThemeChange(): void {
+    this.tokens = Theme.of(this.dark);
+  }
+
   @Builder
   tabBar(index: number) {
     Column() {
       Text(this.tabs[index].glyph)
         .fontSize(19)
         .fontWeight(this.currentIndex === index ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.currentIndex === index ? Theme.primary : Theme.label3)
+        .fontColor(this.currentIndex === index ? this.tokens.primary : this.tokens.label3)
       Text(this.tabs[index].label)
         .fontSize(11)
-        .fontColor(this.currentIndex === index ? Theme.primary : Theme.label3)
+        .fontColor(this.currentIndex === index ? this.tokens.primary : this.tokens.label3)
         .margin({ top: 2 })
     }
     .width('100%')
@@ -67,10 +77,11 @@ struct Index {
       }.tabBar(this.tabBar(4))
     }
     .barHeight(56)
-    .barBackgroundColor(Theme.bg)
-    .backgroundColor(Theme.bg)
+    .barBackgroundColor(this.tokens.bg)
+    .backgroundColor(this.tokens.bg)
     .onChange((index: number) => {
       this.currentIndex = index;
+      AppStorage.setOrCreate('manggo_active_tab', index);
     })
   }
 }
