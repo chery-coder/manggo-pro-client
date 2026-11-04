@@ -165,6 +165,16 @@ class AppCoordinator(QObject):
         # 3. 信号绑定
         self._bind_signals()
 
+        # OCR 引擎后台预热：首次截图翻译原本要现付冷启动（导入
+        # onnxruntime + 建会话 + 首次推理图优化，实测可达热态
+        # 单次的 2 倍以上）。启动 3 秒后在后台线程里付掉，用户
+        # 真正截图时引擎已经是热的；失败只记日志（见 ocr.py）。
+        def _warm_ocr_later():
+            time.sleep(3)
+            ocr_engine.warm_up()
+
+        threading.Thread(target=_warm_ocr_later, daemon=True).start()
+
         # 4. 就地替换引擎 (三次空格)：macOS 用 Cmd 系，Linux 用 Ctrl 系。
         if IS_MAC:
             self.replacer = MacReplacer(
