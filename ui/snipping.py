@@ -1,15 +1,67 @@
 """
-截图提取遮罩模块：全屏十字光标框选截图并自动调用 OCR 识别与翻译
+截图提取遮罩模块：全屏十字光标框选截图并自动调用 OCR 识别与翻译。
+
+2026-11 视觉改版（抓取逻辑与对外信号一律未动）：
+- 遮罩由纯黑改为 INK 令牌 + alpha 的暖墨半透明，颜色不再裸写。
+- 选框由白色虚线改为品牌绿 PRIMARY 实线 + 四角把手；
+- 尺寸标签改成自绘绿底 chip（PRIMARY / 白字 / 圆角 6），上方空间不足时落内侧；
+- 底部居中提示条走 theme.snip_hint_stylesheet()。
+跨平台要求不变：绘制只用 Qt API，不新增第三方依赖；Windows 置顶那段
+ctypes 保留原有 try/except（非 Windows 上抛 AttributeError 被吞掉，
+与改动前行为一致）。
 """
-import io
 from PIL import Image
-from PySide6.QtCore import Qt, QRect, QPoint, Signal
-from PySide6.QtWidgets import QWidget, QApplication
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QCursor, QFont, QGuiApplication
+from PySide6.QtCore import Qt, QRect, QPoint, QRectF, Signal
+from PySide6.QtWidgets import QWidget, QLabel
+from PySide6.QtGui import (
+    QPainter, QPen, QBrush, QFont, QFontDatabase,
+    QGuiApplication, QFontMetrics,
+)
 
 from ui import theme
+from ui import components
 from core.logging import debug as _log_debug
 from core.platform import IS_MAC
+from core.ocr import ocr_engine
+
+# 提示条距离屏幕底部的距离（设计稿 48–60px，取中值偏下一点）。
+HINT_BOTTOM_MARGIN = 56
+
+# 自绘 chip 的画布留白与圆角（设计稿：padding 6x4、圆角 6）。
+CHIP_PADDING_X = 6
+CHIP_PADDING_Y = 4
+CHIP_RADIUS = 6
+
+# 选框边框线宽（细实线）。
+FRAME_PEN_WIDTH = 2
+
+# 四角把手：每角两根短线，长度约 12px。
+# 线宽必须明显大于边框（QA #1）：把手与 2px 边框同宽时，两根短线跟矩形四
+# 条边完全共线重叠，角落厚度与边中一致，肉眼与像素都看不出把手存在。
+HANDLE_LENGTH = 12
+HANDLE_PEN_WIDTH = 4
+
+
+def _resolve_font_family() -> str:
+    """挑一个当前系统里真实存在的中文字体族，找不到就交给 Qt 默认。
+
+    Windows 上是 Microsoft YaHei，macOS 是 PingFang SC，Linux 常见
+    Noto Sans CJK / WenQuanYi；写死某一个在非 Windows 上会掉进难看的
+    回退字体（还得靠 Qt 兜一层）。
+    """
+    try:
+        available = set(QFontDatabase.families())
+    except Exception as e:
+        _log_debug("SNIPPING", f"font families unavailable: {e}")
+        return ""
+    for family in (
+        "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
+        "Noto Sans SC", "WenQuanYi Micro Hei", "DejaVu Sans",
+    ):
+        if family in available:
+            return family
+    return ""
+
 
 class SnippingWidget(QWidget):
     screenshot_captured = Signal(object)  # 发射 PIL Image
@@ -27,8 +79,21 @@ class SnippingWidget(QWidget):
         self.end_point = QPoint()
         self.is_snipping = False
         self.full_screen_pixmap = None
+        self._font_family = _resolve_font_family()
+
+        # 底部操作提示：独立子控件（自绘遮罩不会盖住它）；
+        # 设为不接收鼠标事件，保证框选、右键取消不受影响。
+        self.lbl_hint = QLabel("拖动选择区域 · Esc 取消 · 右键退出", self)
+        self.lbl_hint.setStyleSheet(theme.snip_hint_stylesheet())
+        self.lbl_hint.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.lbl_hint.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
     def start_snipping(self):
+        # OCR 需要加载三个 ONNX 模型（约 0.5-1.5s），以前这笔钱是用户松手之后才开始付的，
+        # 直观感受就是"截图翻译要卡好几秒"。这里趁遮罩刚弹出、用户还在拖框（通常 1-3 秒）
+        # 就把引擎后台加载起来——等他松手时模型多半已经热了。幂等，重复调用无副作用。
+        ocr_engine.preload_async()
+
         # 获取覆盖所有屏幕的整体虚拟矩形
         screens = QGuiApplication.screens()
         total_rect = QRect()
@@ -62,6 +127,7 @@ class SnippingWidget(QWidget):
             self.setWindowState(Qt.WindowNoState)
         else:
             self.setWindowState(Qt.WindowFullScreen)
+        self._place_hint_label()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -106,36 +172,112 @@ class SnippingWidget(QWidget):
             int(logical_rect.height() * dpr),
         )
 
+    # ---- 绘制 ----
     def paintEvent(self, event):
         if not self.full_screen_pixmap:
             return
 
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
         # 1. 绘制底层屏幕截图
         painter.drawPixmap(0, 0, self.full_screen_pixmap)
 
-        # 2. 绘制全屏半透明遮罩
-        painter.fillRect(self.rect(), QColor(0, 0, 0, 110))
+        # 2. 全屏半透明遮罩：用 INK 令牌 + alpha（原来 pure black 偏冷，
+        #    与 app 的暖墨文字不同色）。
+        painter.fillRect(self.rect(), components.token_color(theme.INK, 104))
 
-        # 3. 如果正在框选，将框选区域重新高亮（画回原图）
+        # 3. 框选区域：挖空高亮原图 + 品牌绿实线 + 四角把手 + 尺寸 chip。
         if self.is_snipping:
             select_rect = QRect(self.begin_point, self.end_point).normalized()
             if not select_rect.isEmpty():
-                # 挖空高亮原图
                 painter.drawPixmap(select_rect, self.full_screen_pixmap, self._to_device_rect(select_rect))
+                self._draw_selection_frame(painter, select_rect)
+                self._draw_size_chip(painter, select_rect)
 
-                # 绘制边框
-                pen = QPen(QColor(255, 255, 255), 1.5, Qt.DashLine)
-                painter.setPen(pen)
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRect(select_rect)
+    def _draw_selection_frame(self, painter: QPainter, rect: QRect):
+        """选框边框（PRIMARY 实线）+ 四角把手（每角两根 12px 短线）。"""
+        pen = QPen(components.token_color(theme.PRIMARY), FRAME_PEN_WIDTH, Qt.SolidLine)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(rect)
 
-                # 绘制尺寸提示标签
-                tip_text = f"{select_rect.width()} × {select_rect.height()}"
-                painter.setFont(QFont("Microsoft YaHei", 9))
-                painter.setPen(QColor(255, 255, 255))
-                painter.drawText(select_rect.x() + 4, select_rect.y() - 6 if select_rect.y() > 20 else select_rect.y() + 18, tip_text)
+        # 把手换一支更粗的笔单独画：4px + FlatCap，让它比 2px 边框厚一圈，
+        # 四个角自然显形（不依赖颜色差异，仍是品牌绿）。
+        handle_pen = QPen(components.token_color(theme.PRIMARY), HANDLE_PEN_WIDTH, Qt.SolidLine)
+        handle_pen.setCapStyle(Qt.FlatCap)
+        handle_pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(handle_pen)
 
+        corners = (
+            (rect.topLeft(), 1, 1),
+            (rect.topRight(), -1, 1),
+            (rect.bottomLeft(), 1, -1),
+            (rect.bottomRight(), -1, -1),
+        )
+        for origin, dx, dy in corners:
+            painter.drawLine(
+                origin.x(), origin.y(),
+                origin.x() + dx * HANDLE_LENGTH, origin.y(),
+            )
+            painter.drawLine(
+                origin.x(), origin.y(),
+                origin.x(), origin.y() + dy * HANDLE_LENGTH,
+            )
+
+    def _draw_size_chip(self, painter: QPainter, rect: QRect):
+        """尺寸标签 chip：绿底白字、圆角 6、padding 6x4，优先放在选框上方 8px。"""
+        text = f"{rect.width()} × {rect.height()}"
+        font = QFont(self._font_family, 11)
+        metrics = QFontMetrics(font)
+        chip_w = metrics.horizontalAdvance(text) + CHIP_PADDING_X * 2
+        chip_h = metrics.height() + CHIP_PADDING_Y * 2
+
+        x = max(0, min(rect.x(), self.width() - chip_w))
+        above_y = rect.y() - 8 - chip_h
+        # 顶部空间不足（贴到屏幕顶）时落进选框内侧，避免被裁掉。
+        y = above_y if above_y >= 0 else rect.y() + 8
+
+        chip_rect = QRectF(x, y, chip_w, chip_h)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(components.token_color(theme.PRIMARY)))
+        painter.drawRoundedRect(chip_rect, CHIP_RADIUS, CHIP_RADIUS)
+
+        painter.setPen(components.token_color(theme.SURFACE))
+        painter.setFont(font)
+        painter.drawText(chip_rect, Qt.AlignCenter, text)
+
+    # ---- 提示条定位 ----
+    def _place_hint_label(self):
+        """把底部提示条摆到主屏底部居中（虚拟桌面可能比主屏大）。"""
+        self.lbl_hint.adjustSize()
+        hint_w = self.lbl_hint.width()
+        hint_h = self.lbl_hint.height()
+        try:
+            screen_geometry = QGuiApplication.primaryScreen().geometry()
+            offset_x = screen_geometry.x() - self.geometry().x()
+            offset_y = screen_geometry.y() - self.geometry().y()
+            area_w = screen_geometry.width()
+            area_h = screen_geometry.height()
+        except Exception as e:
+            _log_debug("SNIPPING", f"primary screen unavailable: {e}")
+            offset_x = offset_y = 0
+            area_w = max(1, self.width())
+            area_h = max(1, self.height())
+
+        x = offset_x + max(0, (area_w - hint_w) // 2)
+        y = offset_y + max(0, area_h - HINT_BOTTOM_MARGIN - hint_h)
+        self.lbl_hint.move(x, y)
+        self.lbl_hint.raise_()
+
+    def resizeEvent(self, event):
+        # 全屏状态切换 / 多屏几何变化后，提示条要重新贴回底部居中。
+        super().resizeEvent(event)
+        self._place_hint_label()
+
+    # ---- 交互 ----
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.begin_point = event.pos()
