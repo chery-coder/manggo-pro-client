@@ -215,6 +215,23 @@ Repository settings → Repository access settings）→ URL 改
    （`--no-sums`，校验清单留给发版机统一重建）；
 5. 产物同时作为构建 artifact 保留，可在构建页直接下载。
 
+**Python 3.12 不能写进 `environment:`**：Codemagic 的 `environment` 段只认
+`flutter / xcode / ubuntu / cocoapods / node / npm / ndk / java / ruby`，写
+`python: 3.12` 会被 schema 校验直接打回（`Line 72: contains invalid property 'python'`）。
+所以两个工作流都自己拉 `python-build-standalone` 的 `install_only` 包，钉死 tag
+（当前 `20261026` / Python `3.12.16`，两个 arch 必须同 tag 同补丁号），理由三条：
+
+- 3.12 是硬要求：`requirements-lock.txt` 按 3.12 锁，macOS 钉的 onnxruntime 1.19.0
+  只有 cp310–cp312 轮子，镜像若预装 3.13 直接装不上；
+- 包里带 `python/lib/libpython3.12.dylib`（**已实测解包确认**），PyInstaller
+  硬性要求共享库版 Python，否则报 `Python was built without a shared library`；
+- 不取 GitHub API 的 latest：unauthenticated 的 api.github.com 限额 60 次/小时，
+  共享 CI 出口 IP 很容易被用光；而且 API 返回的下载地址里 `+` 编码成 `%2B`，
+  用 `grep 'cpython-3\.12\.[0-9]+\+'` 匹配不上。钉 tag + 拼文件名最稳。
+
+升级方式：同时改 `PBS_TAG` 和 `PBS_PYTHON`（两个工作流各一份），并重跑一次验证
+`lib/python/` 下仍有 `libpython*.dylib`——工作流自身也有这两道断言。
+
 两个工作流：
 
 | 工作流 | 产物 | 说明 |
