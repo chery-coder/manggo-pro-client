@@ -200,6 +200,13 @@ def collect_assets(paths, allow_split, split_dir):
         else:
             die(f"找不到文件或目录：{entry}")
         for full in candidates:
+            # SHA256SUMS 由本脚本生成，目录里出现的那份只可能是上一次运行留下的。
+            # 若一起收进 assets，末尾 append 的同名文件就会让它上传两次——而 Gitee
+            # **允许同名附件重复**，线上于是出现两份 SHA256SUMS，客户端用固定 URL
+            # 取清单时拿到哪一份不确定（其中一份还可能是含已删文件的旧清单）。
+            if os.path.basename(full) == "SHA256SUMS":
+                print(f"  跳过目录里遗留的 SHA256SUMS（由本脚本重新生成）：{full}")
+                continue
             # --android-json 的 APK 往往同时出现在 --assets 里，去重后再上传，
             # 否则同一个包传两遍（Gitee 会直接拒绝重名）。
             key = os.path.realpath(full)
@@ -282,7 +289,10 @@ def ensure_release(token, tag, version, notes, replace):
             "tag_name": tag,
             "name": tag,
             "body": notes,
-            "target_commitish": "master",
+            # 2026-11-06 分支统一为 main，原来写死的 master 已不存在：
+            # --replace 重建发行版时 Gitee 会拿这个字段找 ref，找不到就 400，
+            # 结果是「删掉了旧发行版，新发行版又建不出来」——附件全丢且不可恢复。
+            "target_commitish": "main",
             "prerelease": "false",
         },
     )
