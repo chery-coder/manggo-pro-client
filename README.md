@@ -120,7 +120,7 @@ pythonw main.py       # Windows：后台静默运行，无黑框
 | :--- | :--- |
 | Android | 六屏界面已完成；**三连空格翻译输入法**（`InputMethodService`）已实现；CI 滚动发布 APK（[`android-latest`](https://github.com/programmerguohuajing/manggo-pro-client/releases/tag/android-latest)）。 |
 | iOS | 六屏界面已完成；CI 产出未签名 IPA（`ios-latest`，需自行重签或用 Sideloadly 安装）；键盘扩展待实现。 |
-| HarmonyOS NEXT | ArkTS / ArkUI 原生客户端，六屏与输入法扩展已落地；push 自动由 GitHub Actions（[`harmony.yml`](.github/workflows/harmony.yml)）出 HAP artifact，配齐签名 Secrets 为已签名包，否则为未签名 HAP；本地可用 DevEco Studio Build HAP 做首编译核对。 |
+| HarmonyOS NEXT | ArkTS / ArkUI 原生客户端，六屏与输入法扩展已落地；出包为三条路径——**自备 Linux 主机跑 [`tools/ci/build-hap-linux.sh`](tools/ci/build-hap-linux.sh)（推荐，当前主用）**、Gitee Go 云端（[`.workflow/harmony-hap.yml`](.workflow/harmony-hap.yml)，备选）、本地 DevEco Studio（首编译核对）；另保留 GitHub Actions（[`harmony.yml`](.github/workflows/harmony.yml)，账号恢复后可用）。配齐签名变量为已签名包，否则为未签名 HAP（不可装真机）。 |
 
 更多说明见 [`mobile/docs/`](mobile/docs/)：[三端输入法方案](mobile/docs/ime-tri-platform.md)、[iOS 出包](mobile/docs/ios-ci.md)、[CI 与构建矩阵](mobile/docs/ci-matrix.md)、[在线更新与国内加速](mobile/docs/online-update.md)。
 

@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """CI 专用：向 HarmonyOS 工程的 build-profile.json5 临时注入手动签名配置。
 
-只在 GitHub Actions 的 workspace 里运行（由 .github/workflows/harmony.yml 调用）。
+只在 CI 的 workspace 里运行，两条流水线共用同一个脚本、同一套变量名：
+  - GitHub Actions：.github/workflows/harmony.yml
+  - Gitee Go      ：.workflow/harmony-hap.yml
 仓库里提交的 build-profile.json5 必须保持 ``"signingConfigs": []``，且 products
 不引用任何 signingConfig；本脚本不会把结果提交回仓库，CI 也不做 commit / push。
 

@@ -1,0 +1,134 @@
+# =============================================================================
+# Gitee Go 流水线 · HarmonyOS NEXT（原生 ArkTS / ArkUI）HAP 构建 —— 备选路径
+# =============================================================================
+# 一份脚本、两处复用：
+#   - 自备 Linux 主机（推荐，当前主用）：直接跑 tools/ci/build-hap-linux.sh
+#   - Gitee Go 云端（备选，本文件）：本 yml 只做「变量透传 + 调用同一个脚本」
+# 构建逻辑（下载 CLI / 校验 / 解压 / ohpm / 签名 / assembleHap / 收集产物）全部在
+# tools/ci/build-hap-linux.sh 里，本文件不再重复一份，避免两套口径互相漂移。
+#
+# -----------------------------------------------------------------------------
+# 为什么是「备选」而不是主用
+# -----------------------------------------------------------------------------
+# 用户已确认优先用自备 Linux 主机：Gitee Go 个人/社区版没有「自定义 Docker 镜像跑脚本」
+# 插件（那是企业版 /enterprise/pipeline/plugin/image-script-run），也没有通用 shell 构建
+# 插件（shell@agent 是部署到主机组，不是构建节点）；**磁盘规格官方未公开**，而 HarmonyOS
+# Command Line Tools 的 Linux 包约 1.94 GiB、解压后更大，云端跑挂的概率明显更高。
+# 保留本流水线的唯一价值：手头没有 Linux 机器时也能出一次包。
+#
+# -----------------------------------------------------------------------------
+# 为什么宿主插件选 build@maven
+# -----------------------------------------------------------------------------
+# Gitee Go 可用的云端编译插件只有 build@maven / build@gradle / build@nodejs /
+# build@python / build@go / build@php / build@docker 与 test@*、deploy@*。
+# 其中 build@maven 的基础镜像是 CentOS Linux release 8.3.2011（glibc 2.28），
+# 且 jdkVersion 支持 6/7/8/9/10/11/13/17 —— 同一个宿主同时满足 HarmonyOS CLI 要求的
+# 「glibc >= 2.28」和「JDK 17」。build@nodejs 是 CentOS 7.6（glibc 2.17），不满足 glibc。
+# 注意：本流水线并不跑 Maven，只是把 build@maven 当作「CentOS 8.3 + JDK 17 的命令行宿主」。
+#
+# -----------------------------------------------------------------------------
+# 变量怎么传给脚本（选型说明）
+# -----------------------------------------------------------------------------
+# 没有用 step 级 `env:` 字段——Gitee 帮助中心的 step 字段说明里没有它（只列了
+# step / name / displayName / jdkVersion / mavenVersion / commands / artifacts 等），
+# 按「只用文档确认过的字段」的原则不臆造。
+# 改为在同一个 commands 项里先 `export VAR="${VAR:-}"` 再调用脚本：
+#   - 仓库文件里**不出现任何字面值**，只有变量名；签名密码 / 别名含引号、$、反引号也不会
+#     引发转义问题。注意：若 Gitee 采用「文本替换」模型，`${VAR}` 会被替换成真实值，展开后
+#     的命令有可能出现在构建日志里——所以本文件与 variables: 段**只放非敏感项**，6 个签名
+#     变量一律在网页端「环境变量 / 凭据」里配，不写进仓库文件；
+#   - 若 Gitee 把 variables 以容器环境变量注入（docker -e；GITEE_PARAMS 那种
+#     「动态追加参数」的机制也只能靠环境变量实现），子进程 bash 直接继承，脚本能拿到；
+#   - 即使退化成「纯文本替换」模型、脚本啥也没拿到，tools/ci/build-hap-linux.sh 里
+#     每个键的默认值与本文 variables: 段**逐字一致**，构建仍能跑通（签名会退化为未签名，
+#     脚本会打 NOTICE 说明不可安装）。这是双保险。
+# 若线上发现变量没传进去（脚本日志里 CLI 来源仍是默认的 github 地址），把下面那一项改成
+# 显式赋值的形式即可：export HARMONYOS_CLI_URL="${HARMONYOS_CLI_URL}" …; bash tools/...
+# （签名变量不建议改成显式赋值，避免密钥值进入展开后的命令。）
+#
+# -----------------------------------------------------------------------------
+# 触发与产物
+# -----------------------------------------------------------------------------
+# 触发：push 到 master / feat/harmony-hap-build（精确匹配）。
+# 产物：mobile/harmony/dist/*.hap（脚本默认输出目录），由 artifacts 暂存 7 天后自动清除。
+#
+# 如实说明：本机无 HarmonyOS SDK / DevEco，也没有 Gitee Go 执行权限，本流水线只在本地
+# 做过「YAML 真实解析 + 脚本 bash -n」，**没有在 Gitee Go 上真实跑过**。
+# =============================================================================
+
+version: '1.0'
+name: harmony-hap
+displayName: HarmonyOS HAP 构建
+
+triggers:
+  # 开启 push 事件触发：本地推送、分支合并、PR 合并都会命中。
+  push:
+    branches:
+      # 精确匹配（pipeline/trigger 文档：精确匹配填完整分支名）。
+      # 不加 triggers.schedule：免费额度 200 分钟/仓库，一次构建要下 ~2 GiB 的 CLI，
+      # 定时跑纯烧额度；上游链接失效时 push 一次就能暴露。
+      precise:
+        - master
+        - feat/harmony-hap-build
+
+# 流水线级变量：只放「非敏感、可公开」的值，且**必须与 tools/ci/build-hap-linux.sh
+# 里的默认值逐字一致**（否则本地跑和云端跑会出现两套口径）。
+# GITEE_ / GO_ 是系统保留字，不要用。
+variables:
+  # CLI 包地址：社区镜像 ErBWs/ohos-sdk 的 5.0.13.200 第一个分片；
+  # 脚本会自动接着下 .ab / .ac … 直到 404，再按序拼成完整包。
+  # 官方 Linux 包是 .zip，社区镜像是 .tar.gz 分片，脚本按后缀分流，两种都支持。
+  HARMONYOS_CLI_URL: https://github.com/ErBWs/ohos-sdk/releases/download/5.0.13.200/ohos-sdk-linux-amd64.tar.gz.aa
+  # 完整包（.aa + .ab 按序拼接后）的 sha256，取自同 Release 的
+  # ohos-sdk-linux-amd64.tar.gz.sha256。留空则跳过校验（脚本会打 WARN）。
+  HARMONYOS_CLI_SHA256: 0440e2a137542dd4066761efe0b9cf4e06cc1bc73ff85872774026f813e10b4f
+  # 期望的 CLI 代次，仅用于日志自证；工程 compatibleSdkVersion 是 5.0.0(12)，
+  # 必须与 5.0.x 一代工具链保持一致，切勿换成 latest（26.x / API 26 会不匹配）。
+  HARMONY_SDK_VERSION: 5.0.13.200
+  # release / debug，脚本透传给 hvigorw -p buildMode=
+  HARMONY_BUILD_MODE: release
+  # ohpm 源
+  HARMONY_OHPM_REGISTRY: https://repo.harmonyos.com/ohpm/
+
+stages:
+  # 只跑一个 stage、一个 step：单宿主、单任务，失败点唯一，日志线性可读。
+  - name: harmony-hap-build
+    displayName: HarmonyOS HAP 构建
+    # naturally = 自然失败（本阶段只有一个任务，与 fast 行为等价）
+    strategy: naturally
+    # auto = 上游成功即自动触发
+    trigger: auto
+    # executor 取 Gitee 生成样例里的默认空值（help.gitee.com 的 unit-test 插件文档
+    # 与 Gitee 官方 Release 插件示例都带这一行），本流水线不需要自定义执行器。
+    executor: []
+    steps:
+      - step: build@maven
+        name: build_hap
+        displayName: 编译 HAP
+        # CLI 5.0.x 用 JDK 17（build@maven 支持 6/7/8/9/10/11/13/17）
+        jdkVersion: 17
+        # 本流水线不跑 mvn，该字段只是插件的必填项，取文档支持的版本之一
+        mavenVersion: 3.6.3
+        commands:
+          # 一行完成「变量透传 + 调用统一构建脚本」，与自备主机跑的是同一份逻辑。
+          # 展开说明见文件头「变量怎么传给脚本」。
+          #
+          # 写法：export VAR="${VAR:-}"，不是裸 export VAR，也不是 env: 字段。三点理由：
+          #   1) `:-` 兜空：即使宿主 shell 开了 set -u，也不会因变量未绑定报错；
+          #      未注入的变量展开为空串，脚本内 `${VAR:-默认值}` 会退化成默认值，
+          #      **默认值与本文 variables: 段逐字一致**，所以不会跑出第二套口径。
+          #   2) 本文件不写任何字面值，只有变量名：签名密码、别名里的引号 / $ / 反引号
+          #      都不会引发转义问题。若 Gitee 走「文本替换」模型，${VAR} 会被替换成真实值，
+          #      展开后的命令有可能出现在构建日志里——因此**本文件与 variables: 段只放非敏感项**，
+          #      6 个签名变量一律在网页端「环境变量 / 凭据」里配，即使展开进日志也不含敏感信息。
+          #   3) DIST_DIR 必须显式给：artifacts 收的是 ./mobile/harmony/dist，
+          #      脚本默认值虽然也是 <仓库根>/mobile/harmony/dist，但这里写明是为了
+          #      「yml 与脚本任一处改动都不会让产物落到收不到的地方」。
+          # 不用 step 级 env: 字段——Gitee 帮助中心的 step 字段说明里没有它，不臆造。
+          - export HARMONYOS_CLI_URL="${HARMONYOS_CLI_URL:-}" HARMONYOS_CLI_SHA256="${HARMONYOS_CLI_SHA256:-}" HARMONY_SDK_VERSION="${HARMONY_SDK_VERSION:-}" HARMONY_BUILD_MODE="${HARMONY_BUILD_MODE:-}" HARMONY_OHPM_REGISTRY="${HARMONY_OHPM_REGISTRY:-}" DIST_DIR="${DIST_DIR:-mobile/harmony/dist}" HARMONY_P12_BASE64="${HARMONY_P12_BASE64:-}" HARMONY_P12_PASSWORD="${HARMONY_P12_PASSWORD:-}" HARMONY_KEY_PASSWORD="${HARMONY_KEY_PASSWORD:-}" HARMONY_KEY_ALIAS="${HARMONY_KEY_ALIAS:-}" HARMONY_CER_BASE64="${HARMONY_CER_BASE64:-}" HARMONY_P7B_BASE64="${HARMONY_P7B_BASE64:-}"; bash tools/ci/build-hap-linux.sh
+        # 非必填字段：开启后表示把构建产物暂存（不上传制品库），7 天后自动清除。
+        # 路径相对代码库根目录，与上面 DIST_DIR 必须指向同一个目录，否则产物收不到。
+        artifacts:
+          - name: HARMONY_HAP
+            path:
+              - ./mobile/harmony/dist

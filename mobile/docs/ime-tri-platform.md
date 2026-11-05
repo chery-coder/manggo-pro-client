@@ -115,7 +115,7 @@ adb shell settings get secure default_input_method   # 确认已切换
 
 ## HarmonyOS NEXT（已落地，需 DevEco 编译）
 
-出包为双轨：push 到 `main` / `master` 由 `.github/workflows/harmony.yml` 用 HarmonyOS Command Line Tools 自动出 HAP artifact（手动签名，6 个 Secrets 见 [`ci-matrix.md`](./ci-matrix.md)，未配齐则产出未签名 HAP）；本地用 DevEco Studio 打开 `mobile/harmony` → Sync → 自动签名 → `Build Hap(s)` 做首编译核对。签名材料与 SDK 二进制一律不入库，详见 [`../harmony/BUILD.md`](../harmony/BUILD.md)。
+出包三条路径：**自备 Linux 主机（推荐，当前主用）**——在任意 Linux x86_64 机器上跑 `./tools/ci/build-hap-linux.sh`，脚本自己下载 HarmonyOS Command Line Tools、装依赖、编译并把 HAP 收进 `dist/`；**Gitee Go 云端（备选）**——push 到 `master` / `feat/harmony-hap-build` 由仓库根 `.workflow/harmony-hap.yml` 自动构建并暂存产物（7 天）；**本地 DevEco Studio**——打开 `mobile/harmony` → Sync → 自动签名 → `Build Hap(s)` 做首编译核对。三条路径都用手动签名，6 个签名变量见 [`ci-matrix.md`](./ci-matrix.md)，未配齐则产出未签名 HAP（不可装真机）。签名材料与 SDK 二进制一律不入库，详见 [`../harmony/BUILD.md`](../harmony/BUILD.md)。
 
 代码位置 `mobile/harmony/entry/src/main/`：
 

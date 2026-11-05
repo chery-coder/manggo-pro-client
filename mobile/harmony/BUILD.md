@@ -1,23 +1,96 @@
 # Manggo Pro · HarmonyOS NEXT 构建说明
 
-## 双轨构建：CI 自动出 HAP（生产）＋ DevEco Studio 本地 Build HAP（开发 / 首编译核对）
+## 三条构建路径：自备 Linux 主机（推荐 / 主用）· Gitee Go 云端（备选）· DevEco Studio 本地 Build HAP（开发 / 首编译核对）
 
-本项目 HarmonyOS NEXT 客户端是**原生 ArkTS / ArkUI 工程**，采用双轨：
+本项目 HarmonyOS NEXT 客户端是**原生 ArkTS / ArkUI 工程**。三条路径的构建命令完全一致
+（都是 `hvigorw assembleHap`），区别只在**谁当宿主**：
 
-- **生产出包**：push 到 `main` / `master` 由 **GitHub Actions** 自动触发
-  `.github/workflows/harmony.yml`，在 GitHub 托管的 `ubuntu-latest` 上用 Linux 版
-  **HarmonyOS Command Line Tools**
-  的 `hvigorw assembleHap` 产出 HAP 并上传 artifact；`workflow_dispatch` 可手动指定
-  `build_mode` / `sdk_source` / CLI 版本。**最终执行者始终是 hvigorw + HarmonyOS SDK**，
-  CI 只是把 DevEco 里那一套命令行化，没有引入任何额外框架。
-- **本地开发**：用 **DevEco Studio** 打开工程 → Sync → 自动签名 → **Build Hap(s)**，
-  主要用于下面的 U1–U13 首编译核对（Kit API 清单，与 CI 无关，必须完整保留）。
+- **路径一 · 自备 Linux 主机（推荐，当前主用）**：在任意 Linux x86_64 机器上跑一条命令
+  `./tools/ci/build-hap-linux.sh`。脚本自己完成：环境自证 → 依赖与 JDK 检查 →
+  下载/校验/解压 **HarmonyOS Command Line Tools** → 装配 `hvigorw`/`ohpm`/`node` 环境 →
+  配镜像源装 ohpm 依赖 → 可选注入手动签名 → `hvigorw assembleHap` → 收集 `*.hap` 到 `dist/`
+  并打印可直接粘贴的摘要。**磁盘、网络、缓存全部自己可控**，所以排第一。
+- **路径二 · Gitee Go 云端（备选）**：push 到 `master` / `feat/harmony-hap-build` 由仓库根
+  `.workflow/harmony-hap.yml` 触发，在 Gitee Go 云端编译插件 `build@maven`（CentOS 8.3 /
+  glibc 2.28 / JDK 17）上用同一套 CLI 出 HAP，产物暂存到 Gitee Go artifacts（保留 7 天）。
+  不用自己备机器，但个人版无自定义镜像、**磁盘规格未公开**，云端失败概率高于路径一。
+- **路径三 · 本地开发**：用 **DevEco Studio** 打开工程 → Sync → 自动签名 → **Build Hap(s)**，
+  主要用于下面的 U1–U13 首编译核对（Kit API 清单，与构建脚本无关，必须完整保留）。
+- 另保留 `.github/workflows/harmony.yml`（**GitHub Actions，境外轨道**）：GitHub 账号被停用
+  （403 `account is suspended`）期间触发不了，恢复后仍可用，**不要删改**。
+- 三条路径的**最终执行者始终是 hvigorw + HarmonyOS SDK**，脚本 / CI 只是把 DevEco 里那一套
+  命令行化，没有引入任何额外框架。
 - iOS / Android 走 Flutter；HarmonyOS NEXT **不引入 Flutter OHOS**。
 - 仓库**不放** `.p12` / `.cer` / `.p7b`、签名密码、SDK 二进制、`.hap` 产物；
-  提交的 `build-profile.json5` 永远保持 `"signingConfigs": []`，签名只在 CI
-  workspace 内由 `tools/ci/harmony_signing.py` 临时注入（见下节）。
+  提交的 `build-profile.json5` 永远保持 `"signingConfigs": []`，签名只在本次构建的工作区
+  内由 `tools/ci/harmony_signing.py` 临时注入（见下节）。
 
-### CI 出包（生产路径）
+### 路径一 · 自备 Linux 主机出包（推荐，主用路径）
+
+环境要求：**x86_64 / glibc ≥ 2.28 / JDK ≥ 17 / 磁盘建议 ≥ 60GB / 能访问 CLI 下载源**。
+
+```bash
+git clone https://gitee.com/JingRuirui/manggo-pro-client.git
+cd manggo-pro-client && git checkout feat/harmony-hap-build
+./tools/ci/build-hap-linux.sh          # 产物在 mobile/harmony/dist/ 下
+```
+
+常用环境变量（全部可选，详见 [`../docs/ci-matrix.md`](../docs/ci-matrix.md) 的参数表）：
+`HARMONYOS_CLI_URL`（默认社区镜像 5.0.13.200 分片）、`HARMONYOS_CLI_SHA256`、
+`WORK_DIR`（默认 `$HOME/ohos-sdk`）、`HARMONY_BUILD_MODE`（默认 `release`）、`PRODUCT`（默认 `default`）、
+`DIST_DIR`（默认 `<仓库根>/mobile/harmony/dist`）、`SKIP_OHPM_INSTALL`、`FORCE_DOWNLOAD`。
+等价的命令行参数：`--build-mode`、`--cli-url`、`--dist-dir`、`--skip-ohpm-install`、`--force-download`、
+`--work-dir`、`--product`，`-h` 看全部。
+
+脚本要点（工程契约相关）：
+
+1. **幂等**：`$WORK_DIR/command-line-tools/bin/hvigorw` 已可执行就跳过下载解压
+   （`FORCE_DOWNLOAD=1` 强制重下）。**换了 `HARMONYOS_CLI_URL` 一定要带 `FORCE_DOWNLOAD=1`**，
+   否则会拿旧的 CLI 继续编译。
+2. **不伪造 wrapper**：`hvigorw` 从 CLI 的 `command-line-tools/bin/` 取，仓库里仍然没有
+   `hvigorw` / `hvigorw.bat` / `hvigor-wrapper.js`（由 `tools/check_harmony.py` 的 A4 静态验收）。
+3. **签名**：6 个环境变量（与另外两条路径同名：`HARMONY_P12_BASE64` / `HARMONY_P12_PASSWORD` /
+   `HARMONY_KEY_PASSWORD` / `HARMONY_KEY_ALIAS` / `HARMONY_CER_BASE64` / `HARMONY_P7B_BASE64`）
+   齐全才解码到 `mobile/harmony/signing/` 并注入；不齐则打 `!!` 警告 + 缺失清单，
+   照常出**未签名 HAP（不可安装到真机）**。
+4. **产物**：`<仓库根>/mobile/harmony/dist/ManggoPro-<mode>-<signed|unsigned>-<时间戳>-<sha256前12>.hap`，
+   脚本会打印大小、`sha256sum` 与产物绝对路径。
+
+### 路径二 · Gitee Go 出包（备选路径）
+
+完整事实、变量表、能力边界与首跑清单见
+[`../docs/ci-matrix.md`](../docs/ci-matrix.md) 的「路径二：Gitee Go 云端（备选）」一节，
+这里只列与工程契约直接相关的几点：
+
+1. **配置文件**：仓库根 `.workflow/harmony-hap.yml`（Gitee 的 CI 放 `.workflow/`，
+   与 `.github/workflows/` 是两套系统，互不冲突）。一个 stage、一个 step，
+   **`commands` 只有一行**：`export …; bash tools/ci/build-hap-linux.sh`——与路径一跑的是
+   同一个脚本，yml 里没有第二套构建逻辑，改 bug 只改脚本一处。
+2. **宿主**：`build@maven`（CentOS Linux release 8.3.2011，glibc 2.28，`jdkVersion: 17`）。
+   它不是用来跑 Maven 的——只是借它同时满足 CLI 的 `glibc>=2.28` 与 JDK 17 双要求。
+3. **CLI 来源**：`variables.HARMONYOS_CLI_URL` + `HARMONYOS_CLI_SHA256`（默认指向社区镜像
+   5.0.13.200 的分片包，脚本按序拼 `.aa`/`.ab`… 后校验整体 sha256）。官方 Linux 包是 `.zip`，
+   社区镜像是 `.tar.gz` 分片，脚本按 URL 后缀分流两种都支持。
+4. **签名**：与 GitHub 侧同名同义的 6 个变量（`HARMONY_P12_BASE64` / `HARMONY_P12_PASSWORD` /
+   `HARMONY_KEY_PASSWORD` / `HARMONY_KEY_ALIAS` / `HARMONY_CER_BASE64` / `HARMONY_P7B_BASE64`），
+   在 Gitee 仓库 → 设置 → 环境变量 / 凭据里配，yml 只引用不写值；解码到
+   `mobile/harmony/signing/`（被 `.gitignore` 忽略）后调用同一个
+   `tools/ci/harmony_signing.py`。不齐时打 `NOTICE` + 缺失清单，照常出**未签名 HAP**（不可装真机）。
+5. **产物**：`entry/build/default/outputs/default/*.hap` → `mobile/harmony/dist/`
+   → `artifacts: HARMONY_HAP` 暂存 7 天。
+
+### 路径三 · 本地 DevEco 首编译步骤（按顺序执行）
+
+1. 用 **DevEco Studio**（建议 5.0 及以上、API 12）打开 `mobile/harmony` 目录。
+2. 等待 IDE 完成 **Sync / ohpm install**。IDE 会生成本工程的 hvigor 配套文件并重写
+   `oh-package-lock.json5`。
+3. 打开 **File → Project Structure → Signing Configs**，勾选 **Automatically generate signature**
+   （自动签名，需要登录华为账号）。IDE 会在本地生成证书与 profile，并写回
+   `build-profile.json5` 的 `signingConfigs`。**不要手工把证书或密码提交到仓库。**
+4. 菜单栏 **Build → Build Hap(s) / Build App(s)**，或用工具栏运行按钮选择真机 / 模拟器。
+5. 产物在 `entry/build/default/outputs/default/` 下，已被 `.gitignore` 忽略。
+
+### 附 · GitHub Actions 出包路径（境外，账号恢复后可用）
 
 完整的 runner、Secrets（6 个）与 vars（共 7 个）清单与风险说明见
 [`../docs/ci-matrix.md`](../docs/ci-matrix.md)，这里只列与工程契约直接相关的几点
@@ -48,31 +121,24 @@
    保留 14 天）；构建摘要写入 `$GITHUB_STEP_SUMMARY`（是否签名、SDK 版本、产物名与
    sha256）。**只出 artifact，不建滚动 Release / version.json。**
 
-> **版本对齐（首次真实跑 CI 必查）**：仓库 `build-profile.json5` 的
+> **版本对齐（首次真实构建必查，三条路径通用）**：仓库 `build-profile.json5` 的
 > `compileSdkVersion` / `compatibleSdkVersion` 是 `5.0.0(12)`；
 > `oh-package.json5` 的 `@ohos/hvigor-ohos-plugin` 是 `5.0.0`，
 > `hvigor/hvigor-config.json5` 的 `modelVersion` / `dependencies` 也是 `5.0.0`。
 > 社区镜像的 `latest` CLI 已到 `26.0.0.821` / API 26，直接拿来编译会版本不匹配而失败。
-> 对策按优先级：① **推荐**用 `vars.HARMONY_SDK_VERSION`（或 `workflow_dispatch` 的
-> `harmony_sdk_version` 输入）选与工程同代的 HarmonyOS 5.0.x CLI，保持整代工具链一致；
+> 对策按优先级：① **推荐**用 `vars.HARMONY_SDK_VERSION`（GitHub 侧还可直接用
+> `workflow_dispatch` 的 `harmony_sdk_version` 输入；Gitee 侧改 `variables.HARMONY_SDK_VERSION`）
+> 选与工程同代的 HarmonyOS 5.0.x CLI，保持整代工具链一致；
 > ② `vars.HARMONY_COMPATIBLE_SDK_VERSION` **只适用于同一代 CLI 内的小版本差异对齐**，
 > 它仅在 CI workspace 内覆写 `compileSdkVersion` / `compatibleSdkVersion`
-> （**仓库提交值不变**），不能替代跨大版本升级；③ 若确需跨大版本（6.x / 26.x），
+> （**仓库提交值不变**），不能替代跨大版本升级（这条只有 GitHub 侧有，Gitee 侧未接）；
+> ③ 若确需跨大版本（6.x / 26.x），
 > 必须**同时**升级工程侧 `oh-package.json5` 的 `@ohos/hvigor-ohos-plugin`、
 > `hvigor/hvigor-config.json5` 的 `modelVersion` 与 `dependencies` 版本，并按下面
-> U1–U3 重新生成 / 核对 hvigor 配套文件。CI 会打印 CLI 的 `sdk-version` /
-> `api-version` 自证，精确 apiVersion 以首跑读取值对照为准。
-
-### 首次本地构建步骤（按顺序执行）
-
-1. 用 **DevEco Studio**（建议 5.0 及以上、API 12）打开 `mobile/harmony` 目录。
-2. 等待 IDE 完成 **Sync / ohpm install**。IDE 会生成本工程的 hvigor 配套文件并重写
-   `oh-package-lock.json5`。
-3. 打开 **File → Project Structure → Signing Configs**，勾选 **Automatically generate signature**
-   （自动签名，需要登录华为账号）。IDE 会在本地生成证书与 profile，并写回
-   `build-profile.json5` 的 `signingConfigs`。**不要手工把证书或密码提交到仓库。**
-4. 菜单栏 **Build → Build Hap(s) / Build App(s)**，或用工具栏运行按钮选择真机 / 模拟器。
-5. 产物在 `entry/build/default/outputs/default/` 下，已被 `.gitignore` 忽略。
+> U1–U3 重新生成 / 核对 hvigor 配套文件。GitHub 侧会打印 CLI 的 `sdk-version` /
+> `api-version` 自证；Gitee 侧与自备主机脚本只打印期望代次与 `hvigorw -v` / `ohpm -v`，
+> 精确 apiVersion 以首跑 `assembleHap` 的结果对照为准。**自备主机换 CLI 版本时记得带
+> `FORCE_DOWNLOAD=1`**，否则脚本会跳过下载、继续用 `$WORK_DIR` 里的旧 CLI。
 
 ### 关于 hvigorw / hvigor-wrapper
 
@@ -86,22 +152,31 @@ DevEco Studio / hvigor 的官方发行模板，本机没有 DevEco、取不到�
 - 同时把空工程 `hvigor/hvigor-config.json5` 与 `oh-package.json5` 里的
   `@ohos/hvigor-ohos-plugin` 版本同步覆盖本工程的同名文件（版本值「以本机 DevEco 生成物为准」）；
 - `.gitignore` 已忽略 `hvigorw*`，避免误提交 IDE 生成的可执行脚本。
-- **CI 侧来源**：`.github/workflows/harmony.yml` 从 HarmonyOS Command Line Tools 的
-  `command-line-tools/bin/` 取 `hvigorw`（同时配好 `tool/node/bin`、`NODE_HOME`、
-  `HOS_SDK_HOME`、`OHOS_NDK_HOME`、`HDC_HOME`），**不依赖仓库 wrapper**；
+- **CLI 侧来源**：三条路径都不依赖仓库 wrapper，`hvigorw` 一律从 HarmonyOS Command Line Tools
+  的 `command-line-tools/bin/` 取，并同时配好 `tool/node/bin`、`NODE_HOME`、`HOS_SDK_HOME`、
+  `OHOS_NDK_HOME`、`HDC_HOME`：
+  - 自备主机：`tools/ci/build-hap-linux.sh`（解压到 `$WORK_DIR`，默认 `$HOME/ohos-sdk`）；
+  - Gitee Go：`.workflow/harmony-hap.yml`（同一个脚本，同一个默认 `$HOME/ohos-sdk`）；
+  - GitHub Actions：`.github/workflows/harmony.yml`（社区 action / 官方直链，解压到 `$HOME/ohos-sdk`）。
   「仓库不得手写 wrapper」这条契约由 `tools/check_harmony.py` 的 A4 静态验收。
 
 仓库内 `hvigor/hvigor-config.json5` 只是**可解析的标准文本配置**，不是 wrapper。
 
 ### 本机验收状态（务必如实理解）
 
-编写本批代码的机器**没有安装 HarmonyOS SDK / DevEco Studio**，因此：
+编写本批代码的机器是 Windows，**没有 Linux 主机、没有安装 HarmonyOS SDK / DevEco Studio**，因此：
 
 - 所有 ArkTS 代码**只做静态验收与人工一致性审查**；
 - **没有编译、没有链接、没有 Build HAP、没有真机运行**；
-- `.github/workflows/harmony.yml` 与 `tools/ci/harmony_signing.py` 也**没有在真实
-  GitHub runner 上实跑过**，签名 schema、CLI 目录结构与 SDK 版本都要在首次真实 CI
-  运行时核对，不能把「静态自洽」当成「已验证可出包」；
+- **`tools/ci/build-hap-linux.sh` 没有在任何真实 Linux 主机上执行过**：只做了 `bash -n`
+  语法检查、逐行走查，以及把可脱离环境的纯逻辑（glibc/版本比较、`java -version` 解析）
+  抽出来跑了断言测试；另外补做了「信号收尾（INT/TERM/HUP 会走到还原）」与
+  「`bash -x` 下签名段不打印密码/私钥」两组 shell 语义实验。首次使用请按脚本自己的
+  阶段标号 `[1/9]`…`[9/9]` 逐段核对；
+- `.github/workflows/harmony.yml`、`.workflow/harmony-hap.yml` 与
+  `tools/ci/harmony_signing.py` 也**没有在真实构建节点上实跑过**。Gitee 侧只做了
+  「YAML 真实解析 + 脚本 `bash -n`」的静态验收。签名 schema、CLI 目录结构、云端磁盘规格
+  与 SDK 版本都要在首次真实运行时核对，不能把「静态自洽」当成「已验证可出包」；
 - 任何 `@kit.*` 的模块名、API 签名、syscap 字符串都**必须以下面 U1–U13 清单在 DevEco
   首编译时核对**为准。
 
