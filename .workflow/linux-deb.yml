@@ -1,0 +1,75 @@
+# =============================================================================
+# Gitee Go 流水线 · Linux 安装包（deb + tar.gz）
+# =============================================================================
+# 一份脚本、两处复用：
+#   - 本机 Docker（当前主用，见 tools/ci/build-deb-linux.sh 文件头）
+#   - Gitee Go 云端（本文件）：只做「变量透传 + 调用同一个脚本」
+# 构建逻辑（依赖安装 / PyInstaller / prune / 冒烟 / deb 打包 / 结构自检）全部在
+# tools/ci/build-deb-linux.sh 里，本文件不再重复一份，避免两套口径互相漂移。
+#
+# 为什么不用 GitHub Actions：2026-11-05 起 GitHub 账号被停用（仓库 API 404、
+# push 403 suspended），.github/workflows/build-packages.yml 整体跑不起来。
+#
+# -----------------------------------------------------------------------------
+# 宿主插件为什么选 build@python
+# -----------------------------------------------------------------------------
+# 本任务本质是「装 Python 依赖 + 跑 PyInstaller」，build@python 是最贴的一档
+# （build@maven 的 JDK 在这里没用，而它的 CentOS 8.3 基础镜像 pip 还要另装）。
+#
+# ⚠️ 已知风险（如实记录，未在 Gitee Go 上真实跑过）：
+# 1. 镜像 glibc 未知。PySide6-Essentials 6.12 的轮子是 manylinux_2_28（要求
+#    glibc ≥ 2.28）。若 build@python 的基础镜像是 CentOS 7.6（glibc 2.17），
+#    pip 会直接找不到匹配轮子而失败——失败点很明确（pip 一行），不会产出坏包。
+#    脚本 [1/7] 会把 os-release 与 glibc 打进日志，跑一次就知道该不该换宿主。
+# 2. 产物 glibc 下限由云端镜像决定，可能高于本机 Docker（manylinux 2.28）打的包。
+#    首次对照两者 `ldd --version`，以后统一用下限更低的那条路。
+#
+# 触发与产物
+# -----------------------------------------------------------------------------
+# 触发：push 到 master / feat/harmony-hap-build（精确匹配）。
+# 产物：release-assets/linux/*.deb 与 *.tar.gz，由 artifacts 暂存 7 天后清除。
+# 上传到 Gitee 发行版仍由发版机执行（tools/release_gitee.py），流水线不碰发布，
+# 避免"云端只有自己这一份产物就去重建发行版、把别的平台附件删掉"。
+# =============================================================================
+
+version: '1.0'
+name: linux-deb
+displayName: Linux 安装包构建
+
+triggers:
+  push:
+    branches:
+      precise:
+        - master
+        - feat/harmony-hap-build
+
+# 流水线级变量：只放「非敏感、可公开」的值，且必须与 tools/ci/build-deb-linux.sh
+# 里的默认值保持同义（否则本地跑和云端跑会出现两套口径）。
+variables:
+  OUT_DIR: release-assets/linux
+  # 云端镜像在国内，包管理器与 pip 都走阿里云，否则 apt/dnf 与 PyPI 会拖到超时。
+  SYS_MIRROR: aliyun
+  PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple
+  # 冒烟时长：offscreen 起 15 秒不退出就算启动正常（与旧 workflow 判据一致）
+  SMOKE_SECONDS: '15'
+
+stages:
+  - name: linux-deb-build
+    displayName: Linux 安装包构建
+    strategy: naturally
+    trigger: auto
+    executor: []
+    steps:
+      - step: build@python
+        name: build_deb
+        displayName: 编译 deb / tar.gz
+        # 必须 3.12：requirements-lock.txt 按 3.12 锁的，与 Windows/macOS 同口径。
+        pythonVersion: 3.12
+        commands:
+          # 变量透传写法说明见 .workflow/harmony-hap.yml 文件头（export A="${A:-}"，
+          # 不用 step 级 env: 字段，不臆造未在文档中的字段）。
+          - export OUT_DIR="${OUT_DIR:-release-assets/linux}" SYS_MIRROR="${SYS_MIRROR:-aliyun}" PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple}" SMOKE_SECONDS="${SMOKE_SECONDS:-15}"; bash tools/ci/build-deb-linux.sh
+        artifacts:
+          - name: LINUX_PACKAGES
+            path:
+              - ./release-assets/linux

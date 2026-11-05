@@ -433,6 +433,21 @@ def _platform_asset_name(channel=None):
     return None
 
 
+def _linux_whole_name(release):
+    """Linux 的整包名是 `manggo-pro-client_<版本>_amd64.deb`，名字带版本号，
+    没法写死；分卷后附件名是 `<整包名>.part.aa`，所以从分卷名反推整包名。
+
+    没有这条，Linux 的 deb 超过 100MB 被分卷后，`select_split_asset` 会因为
+    `_platform_asset_name` 返回 None 而直接放弃 —— 表现是「检查更新永远说没有新版本」。
+    """
+    pattern = re.compile(r"^(manggo-pro-client_.*_amd64\.deb)\.part\.[a-z]{2}$")
+    for asset in release.get("assets", []):
+        match = pattern.match(asset.get("name", ""))
+        if match:
+            return match.group(1)
+    return None
+
+
 def select_split_asset(release, channel=None):
     """整包附件不存在时，找它的分卷组；返回 {"name", "parts"} 或 None。
 
@@ -440,6 +455,8 @@ def select_split_asset(release, channel=None):
     多走一遍列表没有代价。
     """
     name = _platform_asset_name(channel)
+    if not name and sys.platform.startswith("linux") and not sys.platform == "darwin":
+        name = _linux_whole_name(release)
     if not name:
         return None
     parts = collect_split_parts(release, name)
