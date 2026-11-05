@@ -124,16 +124,76 @@ pyinstaller manggo-pro-client.spec
 # Linux:   dist/ManggoProClient/ManggoProClient
 ```
 
-## CI 构建
+## 构建：三条路，产物同源
 
-推到 `build/packages` 分支即触发 `.github/workflows/build-packages.yml`，
-四路并行：Windows x64、macOS Intel、macOS Apple Silicon、Linux x64，
-产物在 Actions 页的 Artifacts 里保留 30 天。也可手动 Run workflow。
+GitHub Actions 已在 2026-11-05 停用（账号 suspended，仓库 API 404 / push 403），
+原来的四路并行流水线不再可用。现在按平台分三条路，构建逻辑全部收敛到
+`tools/ci/` 下的脚本，工作流文件只做「变量透传 + 调用同一个脚本」，避免两套口径漂移。
+
+| 平台 | 怎么打 | 宿主要求 | 产物 |
+| --- | --- | --- | --- |
+| Windows | `pyinstaller manggo-pro-client.spec` + ISCC | Windows | Setup.exe / 便携 zip |
+| Linux | `bash tools/ci/build-deb-linux.sh` | 任意有 Docker 的机器（或任意 Linux） | deb + tar.gz |
+| macOS | `bash tools/ci/build-macos.sh` | **必须是 macOS** | dmg + zip |
+
+Linux 那条直接用 Docker（会自动准备 Ubuntu 22.04 + 自编译 Python 3.12 的构建镜像）：
+
+```bash
+bash tools/ci/docker-linux.sh          # 首次约 15 分钟（建镜像），之后每次 5 分钟左右
+```
+
+- 为什么是 Ubuntu 22.04（glibc 2.35）：PyInstaller 不打包 glibc，程序动态依赖构建机的
+  glibc 符号版本。旧 CI 在 ubuntu-latest（24.04 / glibc 2.39）上打的包，到 Ubuntu 22.04
+  上直接 `GLIBC_2.39 not found`——等于只支持最新发行版。22.04 是能同时满足
+  「Python 3.12 + 共享库 + 最低 glibc」的那一档，产物覆盖 Ubuntu 22.04+ / Debian 12+ / RHEL 9+。
+- 试过但不行的两条路（别再重走）：manylinux_2_28 镜像里 `/opt/python` 的 CPython 是静态
+  编译的，PyInstaller 直接报 "Python was built without a shared library"；Debian 12 只有
+  Python 3.11，而 numpy 2.5.4 没有 cp311 轮子、onnxruntime 1.31.1 没有 cp310。
+- `manggo-pro-client.spec` 里加了 Qt 平台插件兜底：实测 PySide6 6.12 + PyInstaller 6.22
+  在 Linux 上一个插件都没收（产物启动即 `Could not find the Qt platform plugin`），
+  现在显式按运行时钩子的路径规则补收集，构建脚本里还会断言 `platforms/` 非空。
+- **`strip` / `upx` 三平台一律关掉**（spec 里写死 `False`）。Linux 上开了 `strip` 的后果：
+  GNU strip 重写 `.so` 段表，把 numpy 自带 `numpy.libs/libscipy_openblas64_*.so` 的
+  `p_vaddr % 4096 == p_offset % 4096` 关系弄坏，dlopen 报
+  `ELF load command address/offset not page-aligned` → numpy 导不进来 → OCR 全废，
+  **但主窗口照常启动**。已用「同一份上游 .so，strip 前 dlopen OK、strip 后必炸」复现确认。
+  代价只是 `libpython3.12.so` 从 6.5 MB 变回 28.5 MB；193 MB 的包本来就要切分卷，
+  体积增长不改变分卷数量。
+- **`requirements-lock.txt` 是 Windows 上 compile 的**，带 `sys_platform == "linux"`
+  标记的 `python-xlib` 被求值为假、整行没进 lock。Linux 构建脚本因此不看 lock，
+  直接补装 `python-xlib` 并当场 `from Xlib.ext import record, xtest` 验证——
+  缺了它产物会是 `[HOOK] linux hook NOT started`，划词/取词全废而界面正常。
+- 冒烟判据不能只看「进程活满 15 秒」：上面两个故障都能让进程正常常驻。现在要求
+  ① 退出码 124 ② 日志出现 `entering event loop` ③ 零 `[ERROR]` ④ 不命中
+  numpy/xlib/OCR 预热这几个致命特征，任一不满足直接 `die`，不出包。
+- macOS 只能真机打：走 Codemagic 免费实例（根目录 `codemagic.yaml`），或任何一台
+  macOS 12+ 本机跑脚本。脚本里那些"降级依赖"的钉子（numpy 老平台轮子、onnxruntime
+  1.19.0、opencv 4.10.0.84）是为了兼容 macOS 12，**不要跟着 Windows/Linux 升级**。
+- Gitee Go 备选：`.workflow/linux-deb.yml`（宿主镜像 glibc 未公开，见该文件头风险说明）。
+- 发布仍由发版机执行 `tools/release_gitee.py`：云端构建机只有自己那一份产物，
+  不能去重建发行版（会把别的平台的附件删掉），所以云端只追加附件。
+
+### macOS 云构建（Codemagic）怎么开
+
+Codemagic 只认 GitHub/GitLab/Bitbucket 账号登录，但**应用可以指向任意 Git 地址**，
+所以不需要把那几个仓库同步过去：
+
+1. 用 GitLab 或 Bitbucket 的免费账号登录 https://codemagic.io（只为登录，不用建仓库）；
+2. Add application → 选 **Other** → 填 `https://gitee.com/JingRuirui/manggo-pro-client.git`
+   （公开仓库免凭据）→ 勾选 macOS 工作流；
+3. Settings → Environment variables 加 `GITEE_TOKEN`（Gitee 私人令牌，projects 写权限），
+   分组选 secure；
+4. Start new build → 选 `manggo-macos` 工作流。约 15 分钟出 zip + dmg，并自动追加到
+   Gitee 发行版（`--no-sums`，校验清单留给发版机统一重建）；
+5. 产物同时作为构建 artifact 保留，可在构建页直接下载。
+
+若配了 `MACOS_SIGN_P12_BASE64_B64` + `MACOS_SIGN_P12_PASSWORD`（自签 p12），签名身份固定，
+用户的辅助功能/输入监控/屏幕录制授权能跨版本保留；没配则退化为 ad-hoc 签名，每次更新都要重授权。
 
 ## 体积：为什么 100+ MB，以及瘦了多少
 
-先说结论：100+ MB 不是代码多，是依赖重。Linux 包实测（解压后 547 MB，
-tar.gz 214 MB）的构成：
+先说结论：100+ MB 不是代码多，是依赖重。Linux 包实测（prune 后 748 MB、
+tar.gz 202 MiB、deb 160 MiB）的构成：
 
 | 块 | 解压后 | 说明 |
 | --- | --- | --- |
@@ -141,14 +201,12 @@ tar.gz 214 MB）的构成：
 | PySide6（Qt 库 + 插件 + 翻译） | 约 121 MB | 界面框架本身 |
 | onnxruntime | 约 63 MB | RapidOCR 推理引擎 |
 | numpy | 约 41 MB | cv2 / onnxruntime 都要它 |
-| libpython + 标准库 | 约 44 MB | Python 解释器本体 |
+| libpython + 标准库 | 约 66 MB | Python 解释器本体（**不 strip**，见下） |
 | RapidOCR 模型 + 代码 | 约 16 MB | 中文检测 + 识别两个 .onnx 模型 |
 | Pillow / shapely / pyclipper / yaml 等 | 约 30 MB | 其余依赖 |
 
-已做的瘦身（工作流里 Build 之后自动跑 `packaging/prune.py`）：
+已做的瘦身（构建脚本第 5 步自动跑 `packaging/prune.py`）：
 
-- `strip=True`：实测 `libpython3.12.so` 从 28.5 MB 压到 6.5 MB；
-  wheel 自带的 .so 本来就是 stripped，strip 后基本不变。
 - 删 Qt 死重：Quick / Qml / Pdf / Svg / VirtualKeyboard 库和对应插件、
   全部 99 个 Qt 翻译文件（应用从未装 QTranslator，一个都不会被加载）、
   qpdf/qsvg/qtga/qtiff/qwbmp/qwebp/qicns 图片插件、eglfs/linuxfb/vnc
@@ -156,11 +214,14 @@ tar.gz 214 MB）的构成：
   ldd 确认 QtGui/QtWidgets 不链接这些库，删了不影响启动。
 - 依赖改 `PySide6-Essentials`：元包还会拉 WebEngine/Pdf/Addons，
   Essentials 只含界面要用的模块。
-- Windows 不用 UPX、不 strip：2026-10-27 实测，UPX 后的 python312.dll
-  （UPX0/UPX1 段，6.9 MB → 1.8 MB）在用户真机上启动报
-  Failed to load Python DLL、LoadLibrary 内存位置访问无效，
-  所以 spec 里 Windows 的 strip/UPX 一律关掉，宁可包大一点；
-  Linux/macOS 上 strip 照常（PyInstaller 本来就在非 Windows 上禁用 UPX）。
+- **不做 strip、不用 UPX**：这一条是拿故障换来的，别再"顺手优化"——
+  - Windows（2026-10-27）：UPX 后的 python312.dll（UPX0/UPX1 段，6.9 MB → 1.8 MB）
+    在用户真机上启动报 Failed to load Python DLL、LoadLibrary 内存位置访问无效。
+  - Linux（2026-11-05）：GNU strip 会重写 `.so` 段表，破坏 numpy 附带
+    `libscipy_openblas64_*.so` 的页内偏移关系，dlopen 报
+    `ELF load command address/offset not page-aligned`，numpy 直接导不进来。
+  - 代价是 `libpython3.12.so` 从 6.5 MB 变回 28.5 MB（整包多约 22 MB），
+    而 200 MB 的包本来就要切分卷，体积增长不改变分卷数量。宁可多 22 MB。
 - 压缩级别拉满：mac 用 `zip -9`，Linux 用 `gzip -9`。
 
 刻意没动、也别再动的部分：opencv 的 ffmpeg/Qt5 库。ldd 证明

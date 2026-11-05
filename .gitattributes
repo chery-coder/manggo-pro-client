@@ -1,3 +1,13 @@
+# Windows 批处理/PowerShell 必须 CRLF
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.ps1 text eol=crlf
+
+# shell 脚本与 CI 配置必须 LF。
+# 理由：CRLF 的 .sh 在 Linux/macOS 上第一行就报 $'\r': command not found，
+# 而 Windows 侧完全无症状——2026-11-05 加 Linux/macOS 流水线时 Git 就提示
+# "LF will be replaced by CRLF"，不锁死的话这些脚本一推到云端就是坏的。
+*.sh        text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+Dockerfile* text eol=lf

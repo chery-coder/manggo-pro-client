@@ -1,0 +1,103 @@
+# =============================================================================
+# Codemagic · macOS 安装包（.app → zip + dmg）
+# =============================================================================
+# 为什么需要这个文件：macOS 的 .app/.dmg 只能在 macOS 上打（PyInstaller 不跨平台
+# 编译），而 2026-11-05 起 GitHub 账号被停用（仓库 API 404 / push 403），原来的
+# .github/workflows/build-packages.yml 跑不起来；Gitee Go 只有 Linux 镜像。
+# 于是 macOS 走 Codemagic 的免费 macOS 实例（Apple Silicon，500 分钟/月）。
+#
+# 构建逻辑全部在 tools/ci/build-macos.sh 里，本文件只做：
+#   1. 指定实例与 Python 版本；
+#   2. 调脚本出 zip + dmg；
+#   3. 把产物追加到 Gitee 发行版（--no-sums：先不写校验清单，见下）；
+#   4. 声明 artifacts（即使第 3 步失败，产物也能在构建页手动下载）。
+#
+# -----------------------------------------------------------------------------
+# 为什么上传用 --no-sums，而不是直接 --replace
+# -----------------------------------------------------------------------------
+# Gitee v5 的附件对象只返回 name / browser_download_url，**没有 id**，所以
+# "删掉一个附件再重传"这条路在 API 上不存在；要更新 SHA256SUMS 只能整体重建
+# 发行版（--replace）——而重建必须持有**全部**产物（Windows 安装器 + 两个分卷 +
+# 分卷整包摘要 + Linux deb/tar.gz + macOS zip/dmg），云端的 mac 实例手上只有自己
+# 这一份，一旦 --replace 就会把 Windows/Linux 的附件一起删掉。
+# 所以：云端只做"追加附件"，校验清单统一由发版机在收齐全部产物后重建。
+# 中间这段时间 mac 包在清单里缺席，只影响这段时间内 mac 自动更新（会校验失败
+# 而拒绝安装，不会装进坏包），补齐后即恢复。
+#
+# -----------------------------------------------------------------------------
+# 需要在 Codemagic 网页端配的环境变量（Settings → Environment variables）
+#   GITEE_TOKEN    必填，分组选 secure/encrypted。Gitee 私人令牌，需 projects 写权限
+#   OUT_DIR        选填，默认 release-assets/macos
+# -----------------------------------------------------------------------------
+
+workflows:
+  manggo-macos:
+    name: Manggo Pro macOS 安装包
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      # 必须 3.12：requirements-lock.txt 是按 3.12 锁的，和 Windows/Linux 同口径
+      python: 3.12
+      vars:
+        OUT_DIR: release-assets/macos
+        # 国内 pip 走阿里云会快很多；Codemagic 机器在海外，留默认源更稳。
+        # 需要时改成 https://mirrors.aliyun.com/pypi/simple
+        PIP_INDEX_URL: https://pypi.org/simple
+
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/pip
+        - $HOME/.pyenv/versions
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: master
+          include: true
+        - pattern: feat/harmony-hap-build
+          include: true
+
+    scripts:
+      - name: 环境自证（谁在打这个包）
+        script: |
+          echo "macOS $(sw_vers -productVersion) | $(uname -m)"
+          python3 -V
+          echo "commit: ${CM_COMMIT:-unknown} (${CM_BRANCH:-unknown})"
+
+      - name: 构建 zip + dmg
+        script: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip >/dev/null
+          bash tools/ci/build-macos.sh
+
+      # 自签证书是可选的：配了 MACOS_SIGN_P12_BASE64_B64 就用固定身份签（TCC 授权
+      # 跨版本保留），没配就退化成 ad-hoc（每次身份都变，用户每次更新要重新授权）。
+      - name: 签名（可选，配了密钥才生效）
+        script: |
+          if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ]; then
+            echo "使用固定自签身份签名（在 build-macos.sh 内完成）"
+          else
+            echo "未配置自签证书，产物为 ad-hoc 签名；用户首次打开需去隔离属性"
+          fi
+
+      - name: 追加到 Gitee 发行版
+        script: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "未配置 GITEE_TOKEN，跳过上传；产物在本次构建的 artifacts 里"
+            exit 0
+          fi
+          VERSION="$(tr -d ' \n\r' < packaging/VERSION)"
+          python3 tools/release_gitee.py \
+            --version "$VERSION" \
+            --assets "$OUT_DIR" \
+            --no-sums
+          echo "已追加 macOS 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
+
+    artifacts:
+      - $OUT_DIR/*.dmg
+      - $OUT_DIR/*.zip
+
+    # 不配 publishing：通知走 Codemagic 默认的构建页/邮件，发版状态以 Gitee 发行版为准。

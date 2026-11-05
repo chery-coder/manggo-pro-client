@@ -344,6 +344,15 @@ def main(argv=None):
         metavar="APK",
         help="为该 APK 生成移动端 version.json 并一起上传（配 --tag android-latest）",
     )
+    parser.add_argument(
+        "--no-sums",
+        action="store_true",
+        help=(
+            "只上传附件，不生成/上传 SHA256SUMS。给「手上只有一部分产物」的场景用"
+            "（如云端 macOS 构建机追加 dmg）：校验清单必须由持有全部产物的发版机"
+            "统一重建，否则清单会漏掉别的平台的文件，那些平台的自动更新会全部被拒。"
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不调接口")
     args = parser.parse_args(argv)
 
@@ -369,9 +378,10 @@ def main(argv=None):
 
     # SHA256SUMS 由脚本统一生成，保证"文件在清单里"这条客户端校验能过。
     # dry-run 下不落盘：只是预演，不该在产物目录里留下野文件。
-    sums_text = build_sums(assets, split)
+    # --no-sums 时整段跳过：云端只追加附件，清单留给发版机统一重建。
+    sums_text = "" if args.no_sums else build_sums(assets, split)
     sums_path = os.path.join(collected["base_dir"], "SHA256SUMS")
-    if not args.dry_run:
+    if not args.dry_run and not args.no_sums:
         with open(sums_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(sums_text)
         assets.append(sums_path)

@@ -87,7 +87,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: programmerguohuajing <jingguohua@jxzm.net>
-Depends: libgl1, libegl1, libxkbcommon0, libdbus-1-3, libfontconfig1
+Depends: libglib2.0-0 | libglib2.0-0t64, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libdbus-1-3, libfontconfig1, libsm6, libice6, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-shape0, libxcb-xkb1
 Description: Manggo Pro Client
  Selection translation, OCR and dictation assistant for the desktop.
  This package installs the portable build system-wide; per-user data
