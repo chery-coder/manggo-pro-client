@@ -47,7 +47,8 @@ os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.*=false")
 # offscreen 平台插件默认不带字体数据库：实测 QFontDatabase.families() == 0，
 # 所有文字（含 ASCII）都会渲染成方块（tofu），截图无法用于文案逐字比对。
 # 指向系统字体目录后字体族可达 64 个（含 DengXian / FangSong 等中文字形）。
-# 必须在 QApplication 创建之前设置。
+# 必须在 QApplication 创建之前设置；创建后 main() 还会再显式
+# addApplicationFont(msyh.ttc) + setFont(Microsoft YaHei 9) 双保险。
 if sys.platform == "win32":
     import os.path as _osp
     _fonts_dir = _osp.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
@@ -286,9 +287,10 @@ def _render_main(fixtures: dict, out_dir: Path) -> list[tuple[str, tuple[int, in
         window.txt_source.setPlainText(light["source"])
         window.txt_target.setPlainText(light["target"])
         window.title_bar.set_status_text(light["capsule"])
-        # 目标语言下拉按 fixture 稿面值注入（源码默认 currentIndex=0
-        # 显示「自动检测 (目标)」，Q9 约定业务 index 零改动；夹具仅在
-        # 离屏对照时切到稿面项，不触发任何业务信号）。
+        # 目标语言下拉按 fixture 稿面值做幂等确认：K02 收口后源码默认
+        # 就是「中文 (简体)」(index 2 / zh-CN)，深色为 English (index 1 / en)，
+        # 与 fixture 一致；这里再 setCurrentIndex 一次只为防止 fixture 漂移，
+        # 不触发任何业务信号。
         _light_tgt = window.cmb_tgt.findText(light["tgt_label"])
         if _light_tgt >= 0:
             window.cmb_tgt.setCurrentIndex(_light_tgt)
@@ -432,13 +434,14 @@ def _render_tray(fixtures: dict, out_dir: Path, notes: list[str]):
         with mock.patch.object(QSystemTrayIcon, "show", lambda self: None), \
                 mock.patch.object(QSystemTrayIcon, "showMessage",
                                   lambda *args, **kwargs: None):
+            # hotkeys=None → 走 core.hotkeys.DEFAULT_HOTKEYS 的真实默认实现
+            # （Alt+M / Alt+Q / Alt+W / Alt+Space），如实渲染线上文案。
+            # 设计稿/fixture 里的 "Alt M" 是排版空格，属已裁定的「有意差异」：
+            # 不伪造稿面、不改 DEFAULT_HOTKEYS 数据，差异在 QA 报告标注。
             manager = TrayManager(
                 initial_enabled=True,
                 engine_label="DeepSeek-V3",
-                hotkeys={
-                    "workbench": "Alt M", "selection": "Alt Q",
-                    "screenshot": "Alt W", "voice": "Alt Space",
-                },
+                hotkeys=None,
             )
         menu = manager._menu
     except Exception as exc:  # 仅托盘页降级，不影响其余 9 张
@@ -515,13 +518,26 @@ def main() -> int:
     sqlite_before = _sqlite_mtime()
     app = QApplication.instance() or QApplication([])  # noqa: F841 - 需保持实例存活
 
+    # 显式加载中文字体（团队 T05 托盘改版实测口径）：offscreen 平台插件的
+    # 字体数据库可能为空，QFontDatabase.families() == 0 时文字全变方块。
+    # 文件头的 QT_QPA_FONTDIR 已挂上系统字体目录作为主字体库；这里再显式
+    # 注册微软雅黑并把应用默认字体设为 Microsoft YaHei 9pt，双保险确保中文
+    # 字形与稿面一致、避免回退字体造成的尺寸漂移。必须在任何窗口构造前执行。
+    _msyh = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                         "Fonts", "msyh.ttc")
+    if os.path.isfile(_msyh):
+        _font_id = QFontDatabase.addApplicationFont(_msyh)
+        if _font_id >= 0:
+            app.setFont(QFont("Microsoft YaHei", 9))
+
     # 字体守卫：offscreen 下字体库为空时文字全是方块，拒绝产出无效截图。
     font_families = QFontDatabase.families()
     if not font_families:
         print("[ERROR] offscreen 字体数据库为空，文字会渲染成方块；"
-              "请检查 QT_QPA_FONTDIR 是否指向系统字体目录。")
+              "请检查 QT_QPA_FONTDIR / msyh.ttc 是否可用。")
         return 1
     print(f"  字体族 {len(font_families)} 个 | "
+          f"应用默认字体 {app.font().family()!r} | "
           f"QT_QPA_FONTDIR={os.environ.get('QT_QPA_FONTDIR', '未设置')}")
 
     results, notes = render_all(fixtures, out_dir)

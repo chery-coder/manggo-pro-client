@@ -53,6 +53,15 @@ _MAC_CLICK_MENU_DELAY_MS = 400
 # 托盘稿面文案（含品牌头部共 10 行）；与 tools/fixtures/ui_fixtures.json
 # 的 tray.brand.name + tray.items[*].text 逐字比对（check_style_contract.py）。
 TRAY_BRAND_NAME = "Manggo Pro"
+def _display_hotkey(combo: str) -> str:
+    """K05：托盘按稿面用空格排版展示组合键（``Alt+M`` -> ``Alt M``）。
+
+    ``core.hotkeys.DEFAULT_HOTKEYS`` / ``parse_hotkey`` / ``normalize_hotkeys``
+    的数据仍是带加号的原值，这里只改菜单项的显示文本。
+    """
+    return combo.replace("+", " ")
+
+
 TRAY_ITEM_TEXTS = (
     "桌面翻译工作台",
     "划选文本翻译",
@@ -282,10 +291,10 @@ class TrayManager(QObject):
         hk = self._hotkeys
         # 文案与 TRAY_ITEM_TEXTS 同源：set_hotkeys() 只刷新 \t 后的快捷键，
         # 前半段文案不会与稿面/离屏夹具分叉（单一数据源，不改数据结构）。
-        self.act_main.setText(f"{TRAY_ITEM_TEXTS[0]}\t{hk['workbench']}")
-        self.act_sel.setText(f"{TRAY_ITEM_TEXTS[1]}\t{hk['selection']}")
-        self.act_snip.setText(f"{TRAY_ITEM_TEXTS[2]}\t{hk['screenshot']}")
-        self.act_voice.setText(f"{TRAY_ITEM_TEXTS[3]}\t{hk['voice']}")
+        self.act_main.setText(f"{TRAY_ITEM_TEXTS[0]}\t{_display_hotkey(hk['workbench'])}")
+        self.act_sel.setText(f"{TRAY_ITEM_TEXTS[1]}\t{_display_hotkey(hk['selection'])}")
+        self.act_snip.setText(f"{TRAY_ITEM_TEXTS[2]}\t{_display_hotkey(hk['screenshot'])}")
+        self.act_voice.setText(f"{TRAY_ITEM_TEXTS[3]}\t{_display_hotkey(hk['voice'])}")
 
     def _refresh_status(self):
         if not IS_WINDOWS and not IS_MAC and not IS_LINUX:

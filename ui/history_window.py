@@ -252,6 +252,10 @@ class HistoryDetailPanel(QFrame):
                 str((self._record or {}).get("target_text", "") or "")
             )
         )
+        # K12：稿面右栏顶部只有徽标 + 创建时间，没有两枚复制按钮。
+        # 实例与 copy_requested -> pyperclip 接线保留，仅按稿面隐藏。
+        btn_copy_src.setVisible(False)
+        btn_copy_tgt.setVisible(False)
         head.addWidget(btn_copy_src)
         head.addWidget(btn_copy_tgt)
         root.addLayout(head)
@@ -514,10 +518,10 @@ QLabel#HistoryStatus {{
                                       theme.SPACE_WIN, theme.SPACE_WIN)
         left_layout.setSpacing(theme.SPACE_CTRL)
 
-        # 1. 检索框（占位逐字一致 + QAction 放大镜 + Ctrl+F 聚焦）
+        # 1. 检索框（稿面只有左侧一枚线性放大镜，占位文字里不再重复 emoji）
         self.txt_search = QLineEdit(left)
         self.txt_search.setObjectName("SearchBox")
-        self.txt_search.setPlaceholderText("🔍 搜索原文、译文或标签 (Ctrl+F)…")
+        self.txt_search.setPlaceholderText("搜索原文、译文或标签 (Ctrl+F)…")
         self.txt_search.addAction(
             QAction(icons.create_line_icon("search", theme.SECONDARY, 14), "", self.txt_search),
             QLineEdit.LeadingPosition,
