@@ -233,7 +233,8 @@ base64 -w 0 manggo.p12 > p12.b64 && echo "已生成 p12.b64（内容即 HARMONY_
 | `[3/9]` 报「解压后没有可执行的 hvigorw」并打印目录树 | 压缩包顶层目录不叫 `command-line-tools/` | 按打印出的实际目录名手工改名，或换正确的包；脚本已尝试 `chmod +x` |
 | `[3/9]` 报缺 `unzip` | 用的是 `.zip` 包但系统没装 `unzip` | `sudo apt install -y unzip` / `sudo dnf install -y unzip`；或改用 `.tar.gz` 包 |
 | `[6/9]` `ohpm install` 拉包失败 | 镜像源不通 / SSL 问题 | 确认 `ohpm config get registry` 指向 `https://repo.harmonyos.com/ohpm/`；国内网络可用 `ohpm config set strict_ssl false` 临时绕过证书问题（事后记得改回） |
-| `[8/9]` `assembleHap` 报 SDK 版本不匹配 | CLI 代次与工程 `compatibleSdkVersion: 5.0.0(12)` 不同代 | 换与工程同代的 5.0.x CLI（不要用 26.x）；详见本文「版本对齐风险」 |
+| `[6/9]` `ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@…'` | 把 hvigor 插件写进了 oh 包依赖。它是 **npm** 包（只在 `repo.harmonyos.com/npm`），`ohpm install` 会把它当 ohpm 包去 `repo.harmonyos.com/ohpm` 解析，必然 404 | 删掉 `oh-package.json5` 的 `devDependencies` 与 `hvigor/hvigor-config.json5` 的 `dependencies` 里的该声明，改用 `modelVersion`（一体化工程插件由 hvigor 自带）。脚本 `[6/9]` 已加前置拦截，会直接给这条修法 |
+| `[8/9]` `assembleHap` 报 SDK 版本不匹配 | CLI 自带 SDK 与工程 `compileSdkVersion` 不同代 | 换与工程同代的 5.0.x CLI（不要用 26.x）；自备主机脚本 `[4/9]` 会读 CLI 的 `sdk-pkg.json` 比对并给出 `sed` 修法；详见本文「版本对齐风险」 |
 | `[9/9]` 说没找到 `.hap` | 编译其实失败了，或输出路径不对 | 先看 `[8/9]` 的 hvigor 报错；再按提示 `bash -x tools/ci/build-hap-linux.sh 2>&1 \| tee build-hap.log` 留全量日志 |
 
 ---
@@ -405,7 +406,7 @@ hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-d
 | 原生依赖 | `libgl1-mesa-dev`（官方命令行构建文档要求 libGL1，用于纹理压缩工具链） |
 | 磁盘 | 官方建议 16GB 内存 / 100GB 磁盘；`ubuntu-latest` 预装 Android SDK、.NET、CodeQL、Swift 后只剩约 14GB，workflow 先清预装大件再 `df -h` 自证 |
 | 工具链自证 | `java -version`、`node -v`、`hvigorw -v`、`ohpm -v`、`df -h` |
-| npm 镜像 | `npm config set registry https://repo.huaweicloud.com/repository/npm/` + `npm config set "@ohos:registry" https://repo.harmonyos.com/npm/`；`hvigor/hvigor-config.json5` 的 `@ohos/hvigor-ohos-plugin` 属 npm 三方库，按华为《Setting Up a Pipeline》必须配置 |
+| npm 镜像 | `npm config set registry https://repo.huaweicloud.com/repository/npm/` + `npm config set "@ohos:registry" https://repo.harmonyos.com/npm/`；一体化工程**不再**声明 `@ohos/hvigor-ohos-plugin`（插件随 hvigor 提供），这两条只在工程另加 npm 三方库时才必需，保留作兜底 |
 | ohpm 镜像 | `ohpm config set registry`（`vars.HARMONY_OHPM_REGISTRY` 默认 `https://ohpm.openharmony.cn/ohpm/`）+ `ohpm config get registry` 自证，`ohpm install --all`（工程根 + 各 module） |
 
 #### GitHub Actions：Command Line Tools 获取与供应链风险
@@ -498,12 +499,18 @@ GitHub Actions 侧的对应变量（Gitee 侧见路径二的变量表）：
 
 ### 跨路径通用：版本对齐风险（首次真实构建必查）
 
-仓库 `build-profile.json5` 是 `compileSdkVersion` / `compatibleSdkVersion` =
-`5.0.0(12)`；`oh-package.json5` 的 `@ohos/hvigor-ohos-plugin` 是 `5.0.0`，
-`hvigor/hvigor-config.json5` 的 `modelVersion` / `dependencies` 也是 `5.0.0`。
-`ErBWs/ohos-sdk` README 的 `latest` 已到 **`26.0.0.821` / API 26**，远高于工程
-API 12，**版本不匹配会直接编译失败**。三条路径都把 CLI 固定在同一代 `5.0.13.200`
-（HarmonyOS 5.0.x，与工程同代）：
+仓库里这组值是**整代绑定**，对应 CLI / DevEco `5.0.13.200`（HarmonyOS 5.0.5 SDK、
+hvigor 5.17.1、ohpm 5.0.16、API 17）：
+
+| 配置项 | 文件 | 值 |
+| --- | --- | --- |
+| `compileSdkVersion` | `build-profile.json5` | `5.0.5(17)`（与 CLI 自带 SDK 一致） |
+| `compatibleSdkVersion` | `build-profile.json5` | `5.0.0(12)`（最低兼容版本，升级时不跟着改） |
+| `modelVersion` | `oh-package.json5` + `hvigor/hvigor-config.json5` | `5.0.5`（两处必须一致） |
+| hvigor 插件 | — | **不声明**：`@ohos/hvigor-ohos-plugin` 是 npm 包，写进 oh 包依赖会让 `ohpm install` 在 ohpm 源上 NOTFOUND（见下方失败记录） |
+
+`ErBWs/ohos-sdk` README 的 `latest` 已到 **`26.0.0.821` / API 26**，远高于工程编译所用的
+API 17，**版本不匹配会直接编译失败**。三条路径都把 CLI 固定在同一代 `5.0.13.200`：
 
 - **自备主机**：`HARMONYOS_CLI_URL` 指向与工程同代的 5.0.x CLI 包。**注意脚本幂等的反向陷阱**——
   `$WORK_DIR` 里已有上一代解压好的 CLI 时，脚本会跳过下载直接拿它编译；换了 `HARMONYOS_CLI_URL`
@@ -522,14 +529,33 @@ API 12，**版本不匹配会直接编译失败**。三条路径都把 CLI 固�
    只在 CI workspace 内覆写 `compileSdkVersion` / `compatibleSdkVersion`
    （**不可改仓库提交值**），**不能替代跨大版本升级**——这个能力只有 GitHub 侧有，
    自备主机与 Gitee 侧都**不做** workspace 覆写；
-3. 若确需跨大版本（6.x / 26.x），必须**同时**升级工程侧 `oh-package.json5` 的
-   `@ohos/hvigor-ohos-plugin`、`hvigor/hvigor-config.json5` 的 `modelVersion` 与
-   `dependencies` 版本，并按 BUILD.md 的 U1–U3 重新生成 / 核对 hvigor 配套文件。
+3. 若确需跨大版本（6.x / 26.x），必须**同时**改三处：`compileSdkVersion` 换成新 SDK 的
+   `x.y.z(n)`、`oh-package.json5` 与 `hvigor/hvigor-config.json5` 的 `modelVersion` 一起提到
+   新代次，并按 BUILD.md 的 U1–U3 重新核对 hvigor 配套文件（仍然**不要**声明 hvigor 插件依赖）。
 
-本机是 Windows，没有 Linux 主机、没有 HarmonyOS SDK / DevEco，也拿不到 Gitee Go 的执行权限：
-**`tools/ci/build-hap-linux.sh` 没在任何真实 Linux 主机上执行过**，
-**GitHub Actions 与 Gitee Go 两条流水线也都没跑过**。上面的结论都是静态推导
-（YAML 真实解析 + 脚本 `bash -n` + 版本比较/解析逻辑的断言测试），
+#### 失败记录：`[6/9] ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@5.0.0'`
+
+首次在自备 Linux 主机上真跑就撞到这条：`[1/9]`–`[5/9]` 全部通过（CLI 下载/分片拼接/
+sha256/解压/JDK/SDK 自证都对），`[6/9] ohpm install --all` 直接退出 1。
+
+根因不是网络也不是镜像，而是**依赖写错了位置**：`@ohos/hvigor-ohos-plugin` 只发布在 npm 源
+（`repo.harmonyos.com/npm`，实测 HTTP 200、元数据 460KB），ohpm 源上**不存在**（实测
+`repo.harmonyos.com/ohpm/@ohos/hvigor-ohos-plugin` → 404）。而 `ohpm install` 会把工程级
+`oh-package.json5` 的 `devDependencies` 一并当 ohpm 包解析，于是必然 NOTFOUND。
+
+修法（已落地）：两处都改成一体化工程写法 —— `oh-package.json5` 去掉插件声明、补
+`modelVersion: "5.0.5"`；`hvigor/hvigor-config.json5` 的 `dependencies` 留空、`modelVersion`
+同为 `5.0.5`；`compileSdkVersion` 提到与 CLI 自带 SDK 同代的 `5.0.5(17)`。插件由 hvigor 自带，
+`hvigorfile.ts` 的 `appTasks` / `hapTasks` 照常解析。回归护栏：`tools/check_harmony.py` 的 A3
+组（6 条正向断言）+ 脚本 `[4/9]` 的 SDK 代次自证 + `[6/9]` 的 oh 包依赖前置拦截。
+
+本机是 Windows，没有 HarmonyOS SDK / DevEco，也拿不到 Gitee Go 的执行权限。
+真实执行进度：`tools/ci/build-hap-linux.sh` **已在自备 Linux 主机上跑过**，
+`[1/9]`–`[5/9]` 真实通过（CLI 分片下载 → 拼接 → sha256 → 解压 → JDK/SDK 自证），
+`[6/9]` 因上面那条依赖写法失败（已修）；**`[7/9]` 签名注入、`[8/9] assembleHap`、
+`[9/9]` 产物收集仍未真实跑通**，签名 schema 也仍需 DevEco 核对。
+**GitHub Actions 与 Gitee Go 两条流水线一次都没跑过**。
+其余结论是静态推导（YAML 真实解析 + 脚本 `bash -n` + 版本比较/解析逻辑的断言测试），
 不要把「静态自洽」当成「已验证可出包」。
 
 ### 跨路径通用：未配置签名时的行为

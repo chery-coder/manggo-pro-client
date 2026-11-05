@@ -6,9 +6,12 @@
     "products": [
       {
         "name": "default",
-        // 若本机 DevEco 的 build-profile schema 拒绝 compileSdkVersion，删除本行只保留
-        // compatibleSdkVersion 即可（见 BUILD.md U3）。版本值以 DevEco 生成物为准。
-        "compileSdkVersion": "5.0.0(12)",
+        // compileSdkVersion 必须与**本机安装的 SDK** 同代：
+        //   CLI / DevEco 5.0.13.200（ErBWs 的 ohos-sdk 5.0.13.200）→ HarmonyOS 5.0.5 SDK → 5.0.5(17)
+        // 华为对该版本的官方建议就是「compileSdkVersion 显式写配套 SDK 版本，
+        // compatibleSdkVersion 保持升级前的值」，所以这里 compile 用 17、compatible 仍是 12。
+        // 换 CLI 代次时必须同步改这一行（build-hap-linux.sh 的 [4/9] 会自证并提示）。
+        "compileSdkVersion": "5.0.5(17)",
         "compatibleSdkVersion": "5.0.0(12)",
         "runtimeOS": "HarmonyOS"
       }

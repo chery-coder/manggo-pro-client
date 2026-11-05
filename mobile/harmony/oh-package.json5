@@ -1,4 +1,7 @@
 {
+  // 开发态版本号（一体化工程必需）。必须与 hvigor/hvigor-config.json5 的 modelVersion 一致，
+  // 且与本机 hvigor 版本配套：DevEco / CLI 5.0.13.200 配 hvigor 5.17.1 → modelVersion 5.0.5。
+  "modelVersion": "5.0.5",
   "name": "manggo_pro",
   "version": "1.0.0",
   "description": "Manggo Pro HarmonyOS NEXT client (ArkTS/ArkUI)",
@@ -6,9 +9,12 @@
   "author": "manggo",
   "license": "Apache-2.0",
   "dependencies": {},
-  // hvigorfile.ts 的 appTasks、entry/hvigorfile.ts 的 hapTasks 均由本依赖提供。
-  // 版本值「以本机 DevEco 生成物为准」，首编译若与 IDE 模板不一致，以 IDE 生成值为准。
-  "devDependencies": {
-    "@ohos/hvigor-ohos-plugin": "5.0.0"
-  }
+  // 绝不能把 @ohos/hvigor-ohos-plugin 写进这里。
+  // 它是 npm 包（repo.harmonyos.com/npm 上有，ohpm 源上没有），而 ohpm install 会把
+  // devDependencies 也当 ohpm 包去 repo.harmonyos.com/ohpm 解析 —— 结果是
+  //   ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@5.0.0' ...
+  // 构建在 [6/9] 直接中断。一体化工程里 hvigor 插件由 CLI/DevEco 自带的 hvigor 提供，
+  // appTasks / hapTasks 照样能解析（见 hvigorfile.ts）。
+  // 出处：华为《一体化工程迁移》要求删除 dependencies 中的该字段并改用 modelVersion。
+  "devDependencies": {}
 }

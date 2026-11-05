@@ -369,24 +369,69 @@ def group_a(r: Report) -> None:
                 ("无法解析 " + ", ".join(bad_refs)) if bad_refs
                 else (f"共 {len(refs)} 处引用，均可解析" if refs else "无引用"))
 
-    # --- A3：oh-package 声明 hvigor-ohos-plugin 且版本具体 ---
+    # --- A3：一体化工程（modelVersion 模式）的 hvigor 依赖声明 ---
+    # 起因（2026-11-05 自备 Linux 主机实测）：@ohos/hvigor-ohos-plugin 只发布在 npm 源
+    # （repo.harmonyos.com/npm），ohpm 源上不存在；而 ohpm install 会把 oh-package.json5 的
+    # devDependencies 也当 ohpm 包去 repo.harmonyos.com/ohpm 解析，于是
+    #   ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@5.0.0' ...
+    # 构建在 [6/9] 直接中断。一体化工程改用 modelVersion，插件由 hvigor 自带，两处都不许声明。
     pkg, pkg_err = load_json5("mobile/harmony/oh-package.json5")
-    dev = pkg.get("devDependencies") if pkg and isinstance(pkg.get("devDependencies"), dict) else {}
-    key = "@ohos/hvigor-ohos-plugin"
-    ver = dev.get(key)
-    declared = isinstance(ver, str) and ver.strip() != ""
-    r.check(declared, f"A3-1 声明 devDependencies['{key}']",
-            (f"version={ver!r}" if declared else (pkg_err or "未声明 / 非字符串 / 空值")))
-    placeholder = (
-        not isinstance(ver, str)
-        or ver.strip() == ""
-        or ver.strip().lower() in {"latest", "*", "x", "x.x.x", "none", "null", "todo", "tbd",
-                                   "placeholder", "<version>", "^x", "~x", "?"}
-        or bool(re.search(r"todo|tbd|placeholder|xxx|<[^>]*>|待填|占位", ver, re.I))
-    )
-    r.check(not placeholder, "A3-2 hvigor-ohos-plugin 版本是具体可用版本（非 latest/*/占位符）",
-            f"version={ver!r}" if not declared else
-            ("占位/无效版本" if placeholder else f"version={ver!r}"))
+    hvc, hvc_err = load_json5("mobile/harmony/hvigor/hvigor-config.json5")
+    pkg = pkg if isinstance(pkg, dict) else {}
+    hvc = hvc if isinstance(hvc, dict) else {}
+
+    root_model = pkg.get("modelVersion")
+    hv_model = hvc.get("modelVersion")
+    root_ok = isinstance(root_model, str) and root_model.strip() != ""
+    hv_ok = isinstance(hv_model, str) and hv_model.strip() != ""
+
+    r.check(root_ok, "A3-1 工程级 oh-package.json5 声明 modelVersion",
+            f"modelVersion={root_model!r}" if root_ok
+            else (pkg_err or "缺失 / 非字符串 / 空值"))
+    r.check(hv_ok, "A3-2 hvigor/hvigor-config.json5 声明 modelVersion",
+            f"modelVersion={hv_model!r}" if hv_ok
+            else (hvc_err or "缺失 / 非字符串 / 空值"))
+    same = root_ok and hv_ok and root_model.strip() == hv_model.strip()
+    r.check(same, "A3-3 两处 modelVersion 一致",
+            (f"均为 {root_model!r}" if same else f"{root_model!r} != {hv_model!r}"))
+
+    def _forbidden(data: dict, field: str) -> str:
+        """返回该字段里违规声明的键名（空串表示合规）。"""
+        block = data.get(field)
+        if not isinstance(block, dict):
+            return ""
+        return ", ".join(sorted(str(k) for k in block if "hvigor" in str(k)))
+
+    bad_dev = _forbidden(pkg, "devDependencies")
+    r.check(not bad_dev,
+            "A3-4 oh-package.json5 的 devDependencies 不声明 hvigor 插件（ohpm 源没有它）",
+            f"违规键: {bad_dev}" if bad_dev
+            else "未声明 hvigor 相关依赖（插件由 hvigor 自带）")
+    bad_hv = _forbidden(hvc, "dependencies")
+    r.check(not bad_hv,
+            "A3-5 hvigor-config.json5 的 dependencies 不声明 hvigor 插件（一体化工程）",
+            f"违规键: {bad_hv}" if bad_hv
+            else "dependencies 为空（modelVersion 模式下插件随 hvigor 提供）")
+
+    # modelVersion 必须与被编译的 SDK 同代，否则 hvigor 会以「工程模型版本与工具链不匹配」失败。
+    # compileSdkVersion 允许缺省（华为口径：缺省即用配套 SDK），缺省时本条只作 INFO。
+    compile_sdk = ""
+    if isinstance(bp, dict):
+        _app = bp.get("app") if isinstance(bp.get("app"), dict) else {}
+        _prods = _app.get("products") if isinstance(_app.get("products"), list) else []
+        for _p in _prods:
+            if isinstance(_p, dict) and isinstance(_p.get("compileSdkVersion"), str):
+                compile_sdk = _p["compileSdkVersion"].strip()
+                break
+    if not compile_sdk:
+        r.info("A3-6 compileSdkVersion 与 modelVersion 同代",
+               "未显式声明 compileSdkVersion（hvigor 默认用配套 SDK），按华为口径允许")
+    else:
+        platform = compile_sdk.split("(", 1)[0].strip()
+        aligned = root_ok and platform == root_model.strip()
+        r.check(aligned,
+                "A3-6 compileSdkVersion 与 modelVersion 同代",
+                f"compileSdkVersion={compile_sdk!r} / modelVersion={root_model!r}")
 
     # --- A4：仓库不许手写伪造的 hvigor wrapper ---
     wrappers = [

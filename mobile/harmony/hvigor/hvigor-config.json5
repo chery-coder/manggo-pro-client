@@ -7,11 +7,13 @@
  * 若与 IDE 模板不一致，请直接用 IDE 生成结果覆盖（见 BUILD.md 的 U1）。
  */
 {
-  "modelVersion": "5.0.0",
-  "dependencies": {
-    // 版本值「以 DevEco 生成物为准」，须与 oh-package.json5 的 devDependencies 一致
-    "@ohos/hvigor-ohos-plugin": "5.0.0"
-  },
+  // 一体化工程的开发态版本号：hvigor 用它决定插件与构建行为，
+  // 必须与工程级 oh-package.json5 的 modelVersion 一致，并与 CLI 自带 hvigor 配套
+  // （CLI 5.0.13.200 → hvigor 5.17.1 → modelVersion 5.0.5）。
+  "modelVersion": "5.0.5",
+  // 必须留空：一体化工程不再通过 dependencies 指定 @ohos/hvigor-ohos-plugin，
+  // 插件由 hvigor 自身提供。写进去会被 ohpm 当 ohpm 包解析而必然 NOTFOUND。
+  "dependencies": {},
   "execution": {},
   "logging": {},
   "debugging": {},

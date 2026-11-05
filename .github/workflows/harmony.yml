@@ -206,8 +206,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgl1-mesa-dev
 
-      # 华为官方《Setting Up a Pipeline》：hvigor/hvigor-config.json5 的 dependencies
-      # 含 npm 三方库（本工程是 @ohos/hvigor-ohos-plugin）时必须设置 npm 镜像源。
+      # 一体化工程（modelVersion 模式）不声明 @ohos/hvigor-ohos-plugin，插件随 hvigor 提供，
+      # 正常路径不需要 npm 拉包；这套镜像配置只在工程另加 npm 三方库时才必需，留着兜底。
       # 托管 runner 在境外，不启用华为 FAQ 给国内网络的「关闭 SSL 校验」可选项
       # （默认关校验会无谓扩大攻击面）；若首跑遇证书问题，见 ci-matrix.md 排障提示。
       - name: Configure npm / ohpm registry
