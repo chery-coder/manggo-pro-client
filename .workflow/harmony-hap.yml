@@ -49,7 +49,7 @@
 # -----------------------------------------------------------------------------
 # 触发与产物
 # -----------------------------------------------------------------------------
-# 触发：push 到 master / feat/harmony-hap-build（精确匹配）。
+# 触发：push 到 main（精确匹配）。
 # 产物：mobile/harmony/dist/*.hap（脚本默认输出目录），由 artifacts 暂存 7 天后自动清除。
 #
 # 如实说明：本机无 HarmonyOS SDK / DevEco，也没有 Gitee Go 执行权限，本流水线只在本地
@@ -68,8 +68,7 @@ triggers:
       # 不加 triggers.schedule：免费额度 200 分钟/仓库，一次构建要下 ~2 GiB 的 CLI，
       # 定时跑纯烧额度；上游链接失效时 push 一次就能暴露。
       precise:
-        - master
-        - feat/harmony-hap-build
+        - main
 
 # 流水线级变量：只放「非敏感、可公开」的值，且**必须与 tools/ci/build-hap-linux.sh
 # 里的默认值逐字一致**（否则本地跑和云端跑会出现两套口径）。

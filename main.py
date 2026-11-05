@@ -169,9 +169,11 @@ class AppCoordinator(QObject):
         # onnxruntime + 建会话 + 首次推理图优化，实测可达热态
         # 单次的 2 倍以上）。启动 3 秒后在后台线程里付掉，用户
         # 真正截图时引擎已经是热的；失败只记日志（见 ocr.py）。
+        # 注：OCR 重写后接口是 preload_async()（幂等、内部自带
+        # 线程与异常兜底），旧的 warm_up() 已不存在。
         def _warm_ocr_later():
             time.sleep(3)
-            ocr_engine.warm_up()
+            ocr_engine.preload_async()
 
         threading.Thread(target=_warm_ocr_later, daemon=True).start()
 

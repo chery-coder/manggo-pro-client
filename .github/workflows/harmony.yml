@@ -21,7 +21,7 @@ on:
   push:
     branches:
       - main
-      - master
+      - main
     paths:
       - 'mobile/harmony/**'
       - '.github/workflows/harmony.yml'

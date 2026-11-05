@@ -26,7 +26,7 @@
 #
 # 触发与产物
 # -----------------------------------------------------------------------------
-# 触发：push 到 master / feat/harmony-hap-build（精确匹配）。
+# 触发：push 到 main（精确匹配）。
 # 产物：release-assets/linux/*.deb 与 *.tar.gz，由 artifacts 暂存 7 天后清除。
 # 上传到 Gitee 发行版仍由发版机执行（tools/release_gitee.py），流水线不碰发布，
 # 避免"云端只有自己这一份产物就去重建发行版、把别的平台附件删掉"。
@@ -40,8 +40,7 @@ triggers:
   push:
     branches:
       precise:
-        - master
-        - feat/harmony-hap-build
+        - main
 
 # 流水线级变量：只放「非敏感、可公开」的值，且必须与 tools/ci/build-deb-linux.sh
 # 里的默认值保持同义（否则本地跑和云端跑会出现两套口径）。

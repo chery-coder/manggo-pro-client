@@ -118,7 +118,7 @@ keytool -genkey -v -keystore upload-keystore.jks \
 # 1. 拉代码（Gitee 仓库，GitHub 账号当前被停用）
 git clone https://gitee.com/JingRuirui/manggo-pro-client.git
 cd manggo-pro-client
-git checkout feat/harmony-hap-build
+git checkout main
 
 # 2. 一条命令出包（默认走社区镜像 5.0.13.200，自带 sha256 校验）
 ./tools/ci/build-hap-linux.sh
@@ -283,7 +283,7 @@ GitHub Actions 在账号恢复前**无法触发**。代码已迁到 Gitee（`Jin
 
 #### 触发与产物
 
-- 触发：`push` 到 `master` 与 `feat/harmony-hap-build`（`triggers.push.branches.precise` 精确匹配）。
+- 触发：`push` 到 `main`（`triggers.push.branches.precise` 精确匹配）。
   本地推送、分支合并、PR 合并都会命中。
 - **与本脚本共用同一份构建逻辑**：Gitee Go 侧的 step 只做「变量透传 + 调用
   `tools/ci/build-hap-linux.sh`」，差异只在执行环境（云端 CentOS 8.3 节点 vs 你的主机），
@@ -380,7 +380,7 @@ commands:
 
 #### 触发与产物
 
-- 触发：`push` / `pull_request`（`main`、`master`；命中 `mobile/harmony/**`、
+- 触发：`push` / `pull_request`（`main`；命中 `mobile/harmony/**`、
   `.github/workflows/harmony.yml`、`tools/ci/**`、`mobile/docs/ci-matrix.md`）与
   `workflow_dispatch`（`build_mode` = release/debug、`sdk_source` = community/official、
   可选 `harmony_sdk_version` / `compatible_sdk_version`）。
