@@ -1,0 +1,267 @@
+classDiagram
+    direction LR
+
+    class ThemeService {
+        <<module ui/theme.py>>
+        +BRAND_GREEN: str
+        +BRAND_GREEN_DEEP: str
+        +BRAND_GREEN_SOFT: str
+        +BRAND_GREEN_BORDER: str
+        +WARM_ACCENT: str
+        +STAR: str
+        +ACCENT: str
+        +PALETTES: dict
+        +APP_STATE: dict
+        +WINDOW_STYLESHEET: str
+        +SETTINGS_STYLESHEET: str
+        +TRAY_MENU_STYLESHEET: str
+        +build_window_stylesheet(mode) str
+        +build_settings_stylesheet(mode) str
+        +build_tray_menu_stylesheet(mode) str
+        +apply_theme(mode) void
+        +register_theme_window(widget) void
+        +set_engine_label(label) void
+        +get_engine_label() str
+        +system_prefers_dark() bool
+        +badge_stylesheet(success) str
+        +combo_arrow_stylesheet() str
+        +small_action_stylesheet() str
+        +toast_stylesheet(status) str
+    }
+
+    class IconFactory {
+        <<module ui/icons.py>>
+        +create_line_icon(kind, color, size) QIcon
+        +create_swap_icon(color) QIcon
+        +create_mango_icon() QIcon
+        +get_app_icon() QIcon
+    }
+
+    class ComponentFactory {
+        <<module ui/components.py>>
+        +make_card(parent) QFrame
+        +make_section_bar(text, parent) QLabel
+        +make_pill_button(text, icon_kind, checked, parent) QPushButton
+        +make_kbd(text, parent) QLabel
+        +make_provider_card(title, subtitle, latency, parent) QFrame
+        +make_vocabulary_card(word, phonetic, pos, definition, parent) QFrame
+        +make_status_capsule(text, dark, parent) QLabel
+        +make_action_button(text, kind, parent) QPushButton
+    }
+
+    class CustomTitleBar {
+        <<ui/title_bar.py · 新建>>
+        +title: str
+        +status_text: str
+        +dark: bool
+        +_window: QWidget
+        +_drag_origin: QPoint
+        +minimized: Signal
+        +closed: Signal
+        +maximizeToggled: Signal
+        +__init__(parent, title, status_text, dark, show_app_icon, window)
+        +set_title(text) void
+        +set_status_text(text) void
+        +set_dark(dark) void
+        +refresh_status() void
+        +set_actions(actions) void
+        +mousePressEvent(e) void
+        +mouseMoveEvent(e) void
+        +mouseReleaseEvent(e) void
+        +mouseDoubleClickEvent(e) void
+    }
+
+    class MainWindow {
+        <<ui/main_window.py>>
+        +request_snipping: Signal
+        +request_history: Signal
+        +request_settings: Signal
+        +title_bar: CustomTitleBar
+        +cmb_src: QComboBox
+        +cmb_tgt: QComboBox
+        +btn_translate: QPushButton
+        +btn_snip: QPushButton
+        +txt_source: QTextEdit
+        +txt_target: QTextEdit
+        +__init__(translator_mgr, hotkeys, parent)
+        +_init_ui() void
+        +on_theme_changed(mode) void
+        +on_app_state_changed() void
+        +set_hotkeys(hotkeys) void
+        +do_translate() void
+        +_on_translate_done(payload) void
+        +keyPressEvent(e) void
+    }
+
+    class SettingsWindow {
+        <<ui/settings_window.py>>
+        +config_changed: Signal
+        +open_main_requested: Signal
+        +title_bar: CustomTitleBar
+        +nav_list: QListWidget
+        +stack: QStackedWidget
+        +cmb_engine: QComboBox
+        +cmb_preset: QComboBox
+        +chk_triple_space: QCheckBox
+        +slider_interval: QSlider
+        +_search: QLineEdit
+        +__init__(parent)
+        +_init_ui() void
+        +_build_general_tab() QWidget
+        +_build_engine_tab() QWidget
+        +_build_hotkeys_tab() QWidget
+        +_build_trigger_tab() QWidget
+        +_build_about_tab() QWidget
+        +_on_nav_changed(idx) void
+        +_apply_search(text) void
+        +_sync_provider_cards() void
+        +_connect_dirty_signals() void
+        +_load_values() void
+        +_gather_config() dict
+        +_save_and_apply() void
+    }
+
+    class NavItemWidget {
+        <<settings_window.py · 新增>>
+        +icon_kind: str
+        +title: str
+        +subtitle: str
+        +set_selected(on) void
+    }
+
+    class ProviderCard {
+        <<components.py · 新增>>
+        +preset_key: str
+        +selected: bool
+        +set_selected(on) void
+    }
+
+    class HistoryWindow {
+        <<ui/history_window.py>>
+        +title_bar: CustomTitleBar
+        +txt_search: QLineEdit
+        +chk_starred_only: QCheckBox
+        +btn_import: QPushButton
+        +btn_clear: QPushButton
+        +card_list: QScrollArea
+        +detail: HistoryDetailPanel
+        +_selected_card: HistoryCard
+        +__init__(parent)
+        +_init_ui() void
+        +refresh_data() void
+        +_render_cards(records) void
+        +_on_card_selected(record) void
+        +_on_star_clicked(rec_id) void
+        +_import_from_original() void
+        +_clear_unstarred() void
+        +showEvent(e) void
+    }
+
+    class HistoryCard {
+        <<history_window.py · 新增>>
+        +record: dict
+        +clicked: Signal
+        +star_clicked: Signal
+        +set_selected(on) void
+        +set_starred(on) void
+    }
+
+    class HistoryDetailPanel {
+        <<history_window.py · 新增>>
+        +set_record(record) void
+    }
+
+    class FloatResultWindow {
+        <<ui/float_window.py>>
+        +current_source_text: str
+        +current_target_text: str
+        +current_record_id: int
+        +txt_source: QTextEdit
+        +txt_target: QTextEdit
+        +btn_star: QPushButton
+        +display(title, source_text, target_text, source_type) void
+        +_on_speak(btn, text) void
+        +_on_copy(btn, text) void
+        +_toggle_star() void
+        +_refresh_star() void
+    }
+
+    class SnippingWidget {
+        <<ui/snipping.py>>
+        +screenshot_captured: Signal
+        +snipping_failed: Signal
+        +paintEvent(e) void
+        +_draw_hint_bar(painter) void
+        +_draw_selection(painter, rect) void
+        +_draw_size_chip(painter, rect) void
+        +_draw_action_bar(painter, rect) void
+        +mouseReleaseEvent(e) void
+        +keyPressEvent(e) void
+    }
+
+    class TrayManager {
+        <<ui/tray.py>>
+        +_menu: QMenu
+        +_build_menu() void
+        +_apply_hotkey_texts() void
+        +_refresh_status() void
+        +set_engine_label(label) void
+        +set_hotkeys(hotkeys) void
+        +set_enabled(enabled) void
+    }
+
+    class UpdateDialog {
+        <<ui/update_dialog.py>>
+        +btn_update: QPushButton
+        +btn_later: QPushButton
+        +__init__(parent, local_version, remote_version, notes, prepared)
+    }
+
+    class VoiceInputWindow {
+        <<ui/voice_window.py>>
+        +start_listening() void
+        +hideEvent(e) void
+        +_update_pulse() void
+        +_auto_hide_timer: QTimer
+    }
+
+    class PreviewFixture {
+        <<tools/preview_ui.py · 新建>>
+        +fixtures: dict
+        +FakeDB: FakeDB
+        +render_all(fixtures, out_dir) list
+    }
+
+    class StyleContract {
+        <<tools/check_style_contract.py · 新建>>
+        +assert_style_contract() list
+    }
+
+    ThemeService <|.. MainWindow : imports / apply_theme
+    ThemeService <|.. SettingsWindow : imports
+    ThemeService <|.. HistoryWindow : imports
+    ThemeService <|.. TrayManager : set_engine_label
+    IconFactory <.. ComponentFactory : uses
+    IconFactory <.. CustomTitleBar : uses
+    IconFactory <.. TrayManager : uses
+    ComponentFactory <.. MainWindow : uses
+    ComponentFactory <.. SettingsWindow : uses
+    ComponentFactory <.. HistoryWindow : uses
+
+    CustomTitleBar --* MainWindow : title_bar (1)
+    CustomTitleBar --* SettingsWindow : title_bar (1)
+    CustomTitleBar --* HistoryWindow : title_bar (1)
+    SettingsWindow *-- NavItemWidget : 6 items
+    SettingsWindow *-- ProviderCard : 3 cards
+    HistoryWindow *-- HistoryCard : N cards
+    HistoryWindow *-- HistoryDetailPanel : detail (1)
+    HistoryCard ..> HistoryDetailPanel : clicked(dict) -> set_record
+    HistoryCard ..> HistoryWindow : star_clicked(int) -> db.toggle_star
+    MainWindow ..> ThemeService : register_theme_window
+    SettingsWindow ..> ThemeService : apply_theme(mode)
+    TrayManager ..> ThemeService : set_engine_label(label)
+    PreviewFixture ..> MainWindow : constructs (offscreen)
+    PreviewFixture ..> SettingsWindow : constructs (offscreen)
+    PreviewFixture ..> HistoryWindow : constructs + FakeDB
+    PreviewFixture ..> SnippingWidget : constructs + fake pixmap
+    StyleContract ..> ThemeService : reads tokens/stylesheets

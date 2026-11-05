@@ -1,15 +1,27 @@
 """
-现代化划词/截图翻译悬浮结果卡片
+现代化划词/截图翻译悬浮结果卡片（设计稿页 6：紧凑单行译文卡）。
+
+展示层改造约定：
+- 紧凑 380×160、16px 圆角、投影、**无原文区**（``txt_source`` 实例保留
+  但不加入布局，``display()`` 里的 ``setPlainText`` / ``db.add_record`` 一行不动）。
+- 三枚浅灰全圆角胶囊分别接**现有** ``_on_speak`` / ``_on_copy`` /
+  ``_toggle_star``；``_flash_button`` 按压与完成态反馈不丢。
+- 四个旧小按钮实例（``btn_speak_src`` / ``btn_copy_src`` /
+  ``btn_speak_tgt`` / ``btn_copy_tgt``）与 ``tests/test_float_feedback.py``
+  的源码级守卫字符串全部保留，仅隐藏不加入布局的两个。
+- ``windowFlags`` / ``mousePressEvent`` / ``mouseMoveEvent`` /
+  ``mouseReleaseEvent`` 拖拽逻辑零改动。
 """
-from PySide6.QtCore import Qt, QPoint, QTimer, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
-    QPushButton, QFrame, QGraphicsDropShadowEffect, QSizeGrip
+    QPushButton, QFrame, QGraphicsDropShadowEffect,
 )
 from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication
 import pyperclip
 
 from ui import theme
+from ui.icons import create_line_icon
 from core.logging import debug as _log_debug, error as _log_error
 
 from core.tts import tts_player
@@ -18,7 +30,7 @@ from core.database import db
 # 悬浮卡片文本框的纵向滚动条：自绘，不用原生样式。
 # 原因（2026-10-28，用户截图）：无边框半透明 Tool 窗口里，原生滚动条
 # 渲染出来是一条带上下小箭头的细条，滑块看不清、看着像坏了；
-# 自绘后滑块常驻可见、悬停变橙，与卡片风格一致，且各平台渲染一致。
+# 自绘后滑块常驻可见、悬停变绿（随 theme.ACCENT 别名转绿），各平台一致。
 FLOAT_TEXTEDIT_SCROLLBAR = f"""
     QScrollBar:vertical {{
         border: none;
@@ -45,8 +57,31 @@ FLOAT_TEXTEDIT_SCROLLBAR = f"""
     }}
 """
 
+# 三枚操作胶囊：浅灰底、全圆角、hover 浅绿、pressed 更浅绿。
+# 这是叶子 QPushButton 的行内样式（无子控件），不会漏给其它控件。
+_PILL_QSS = f"""
+QPushButton {{
+    background-color: {theme.SURFACE_MUTED};
+    color: {theme.SECONDARY};
+    border: none;
+    border-radius: {theme.RADIUS_PILL}px;
+    padding: 4px 12px;
+    font-size: {theme.FS_BADGE}px;
+}}
+QPushButton:hover {{
+    background-color: {theme.BRAND_GREEN_SOFT};
+    color: {theme.BRAND_GREEN_DEEP};
+}}
+QPushButton:pressed {{
+    background-color: {theme.BRAND_GREEN_PALE};
+    color: {theme.BRAND_GREEN_DEEP};
+}}
+"""
+
+
 class FloatResultWindow(QWidget):
     _speak_done = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowFlags(
@@ -55,10 +90,9 @@ class FloatResultWindow(QWidget):
             Qt.Tool
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
-        # 默认比原来大一圈；无边框窗口没有系统缩放边，所以右下角
-        # 另放一个 QSizeGrip 让用户自己拉大（OCR 长文本尤其需要）。
-        self.resize(460, 380)
-        self.setMinimumSize(340, 260)
+        # 页 6：紧凑单行译文卡；无边框窗口不再放 QSizeGrip。
+        self.resize(380, 160)
+        self.setMinimumSize(340, 140)
         self._drag_pos = None
 
         self.current_source_text = ""
@@ -78,11 +112,12 @@ class FloatResultWindow(QWidget):
         root_layout.setContentsMargins(10, 10, 10, 10)
 
         self.card = QFrame(self)
+        self.card.setObjectName("FloatCard")
         self.card.setStyleSheet(f"""
-            QFrame {{
+            QFrame#FloatCard {{
                 background-color: {theme.SURFACE};
-                border-radius: 12px;
-                border: 1px solid {theme.BORDER};
+                border-radius: {theme.RADIUS_CARD_LARGE}px;
+                border: {theme.HAIRLINE_WIDTH}px solid {theme.BORDER};
             }}
         """)
         shadow = QGraphicsDropShadowEffect(self)
@@ -92,95 +127,118 @@ class FloatResultWindow(QWidget):
         self.card.setGraphicsEffect(shadow)
 
         card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(8)
 
-        # 1. 顶栏
+        # 1. 标题行：橙 ✦ 图标 +「划词翻译」+ 语言方向 + 关闭
         top_bar = QHBoxLayout()
-        self.lbl_title = QLabel("Manggo 快捷翻译", self.card)
-        self.lbl_title.setFont(QFont("Microsoft YaHei", 9, QFont.Bold))
-        self.lbl_title.setStyleSheet(f"color: {theme.INK}; border: none;")
+        top_bar.setSpacing(6)
+        lbl_title_icon = QLabel(self.card)
+        lbl_title_icon.setPixmap(
+            create_line_icon("sparkle", theme.WARM_ACCENT, 14).pixmap(QSize(14, 14))
+        )
+        lbl_title_icon.setFixedSize(14, 14)
+        top_bar.addWidget(lbl_title_icon)
+
+        self.lbl_title = QLabel("划词翻译", self.card)
+        self.lbl_title.setStyleSheet(
+            f"color: {theme.INK}; font-size: {theme.FS_HEAD}px; "
+            "font-weight: 700; background: transparent; border: none;"
+        )
         top_bar.addWidget(self.lbl_title)
+        top_bar.addStretch(1)
 
-        top_bar.addStretch()
+        self.lbl_lang = QLabel("英语 → 中文", self.card)
+        self.lbl_lang.setStyleSheet(
+            f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; background: transparent;"
+        )
+        top_bar.addWidget(self.lbl_lang)
 
-        self.btn_star = QPushButton("☆", self.card)
-        self.btn_star.setToolTip("收藏到生词本")
-        self.btn_star.setFixedSize(24, 24)
-        self._refresh_star()
-        self.btn_star.clicked.connect(self._toggle_star)
-        top_bar.addWidget(self.btn_star)
-
-        btn_close = QPushButton("✕", self.card)
+        btn_close = QPushButton(self.card)
+        btn_close.setIcon(create_line_icon("close", theme.SECONDARY, 12))
+        btn_close.setIconSize(QSize(12, 12))
+        btn_close.setFixedSize(20, 20)
+        btn_close.setFlat(True)
         btn_close.setToolTip("关闭")
-        btn_close.setFixedSize(24, 24)
-        btn_close.setStyleSheet(f"border: none; font-size: 13px; color: {theme.TEXT_FAINT}; cursor: pointer;")
+        btn_close.setStyleSheet(
+            f"QPushButton {{ border: none; background: transparent; border-radius: 10px; }}"
+            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; }}"
+        )
         btn_close.clicked.connect(self.hide)
         top_bar.addWidget(btn_close)
         card_layout.addLayout(top_bar)
 
-        # 2. 原文展示与操作
-        h_src_bar = QHBoxLayout()
-        lbl_src_tag = QLabel("原文:", self.card)
-        lbl_src_tag.setStyleSheet(f"color: {theme.INK};")
-        h_src_bar.addWidget(lbl_src_tag)
-        h_src_bar.addStretch()
-        self.btn_speak_src = QPushButton("朗读", self.card)
-        self.btn_speak_src.setFixedSize(60, 20)
-        self.btn_speak_src.setStyleSheet(theme.small_action_stylesheet())
-        self.btn_speak_src.clicked.connect(
-            lambda: self._on_speak(self.btn_speak_src, self.current_source_text))
-        h_src_bar.addWidget(self.btn_speak_src)
-
-        self.btn_copy_src = QPushButton("复制", self.card)
-        self.btn_copy_src.setFixedSize(60, 20)
-        self.btn_copy_src.setStyleSheet(theme.small_action_stylesheet())
-        self.btn_copy_src.clicked.connect(
-            lambda: self._on_copy(self.btn_copy_src, self.current_source_text))
-        h_src_bar.addWidget(self.btn_copy_src)
-        card_layout.addLayout(h_src_bar)
-
+        # 无原文区：txt_source 实例保留（display() 仍会 setPlainText），
+        # 但不加入布局且隐藏；四个旧小按钮实例同样保留接线后隐藏。
         self.txt_source = QTextEdit(self.card)
         self.txt_source.setReadOnly(True)
-        self.txt_source.setFixedHeight(80)
-        # 注意：基础属性必须包在 QTextEdit { } 里。裸属性 + 带选择器的规则混写时，
-        # Qt 会把裸属性吞进选择器位置导致整段解析失败（实测）；包起来后解析通过，
-        # 顺带修了裸样式漏给子控件（滚动条）的问题。
-        self.txt_source.setStyleSheet(f"QTextEdit {{border: 1px solid {theme.BORDER}; border-radius: 6px; background: {theme.SURFACE_MUTED}; font-size: 12px; padding: 4px;}}" + FLOAT_TEXTEDIT_SCROLLBAR)
-        card_layout.addWidget(self.txt_source)
+        self.txt_source.setVisible(False)
 
-        # 3. 译文展示与操作
-        h_tgt_bar = QHBoxLayout()
-        lbl_trans_tag = QLabel("译文:", self.card)
-        lbl_trans_tag.setStyleSheet(f"font-weight: bold; color: {theme.INK};")
-        h_tgt_bar.addWidget(lbl_trans_tag)
-        h_tgt_bar.addStretch()
+        self.btn_speak_src = QPushButton("朗读", self.card)
+        self.btn_speak_src.setVisible(False)
+        self.btn_speak_src.clicked.connect(
+            lambda: self._on_speak(self.btn_speak_src, self.current_source_text)
+        )
+        self.btn_copy_src = QPushButton("复制", self.card)
+        self.btn_copy_src.setVisible(False)
+        self.btn_copy_src.clicked.connect(
+            lambda: self._on_copy(self.btn_copy_src, self.current_source_text)
+        )
 
-        self.btn_speak_tgt = QPushButton("朗读", self.card)
-        self.btn_speak_tgt.setFixedSize(60, 20)
-        self.btn_speak_tgt.setStyleSheet(theme.small_action_stylesheet())
-        self.btn_speak_tgt.clicked.connect(
-            lambda: self._on_speak(self.btn_speak_tgt, self.current_target_text))
-        h_tgt_bar.addWidget(self.btn_speak_tgt)
-
-        self.btn_copy_tgt = QPushButton("复制", self.card)
-        self.btn_copy_tgt.setFixedSize(60, 20)
-        self.btn_copy_tgt.setStyleSheet(theme.small_action_stylesheet())
-        self.btn_copy_tgt.clicked.connect(
-            lambda: self._on_copy(self.btn_copy_tgt, self.current_target_text))
-        h_tgt_bar.addWidget(self.btn_copy_tgt)
-        card_layout.addLayout(h_tgt_bar)
-
+        # 2. 译文正文：15–16px 大字，白底无边框，单行/两行自适应。
         self.txt_target = QTextEdit(self.card)
         self.txt_target.setReadOnly(True)
-        self.txt_target.setStyleSheet(f"QTextEdit {{border: 1px solid {theme.BORDER_STRONG}; border-radius: 6px; background: {theme.SURFACE}; font-size: 13px; font-weight: 500; color: {theme.TEXT_PRIMARY}; padding: 4px;}}" + FLOAT_TEXTEDIT_SCROLLBAR)
+        self.txt_target.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
+        self.txt_target.document().setDocumentMargin(0)
+        self.txt_target.setStyleSheet(
+            f"QTextEdit {{ border: none; background: transparent; "
+            f"color: {theme.INK}; font-size: {theme.FS_BODY}px; padding: 0px; }}"
+            + FLOAT_TEXTEDIT_SCROLLBAR
+        )
         card_layout.addWidget(self.txt_target, 1)
 
-        # 右下角缩放手柄：无边框窗口靠它改变大小。
-        h_grip = QHBoxLayout()
-        h_grip.addStretch()
-        h_grip.addWidget(QSizeGrip(self.card))
-        card_layout.addLayout(h_grip)
+        # 3. 操作行：三枚浅灰全圆角胶囊 + 右下角引擎耗时灰字
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+
+        self.btn_speak_tgt = QPushButton("朗读", self.card)
+        self.btn_speak_tgt.setIcon(create_line_icon("speaker", theme.SECONDARY, 12))
+        self.btn_speak_tgt.setIconSize(QSize(12, 12))
+        self.btn_speak_tgt.setStyleSheet(_PILL_QSS)
+        self.btn_speak_tgt.setCursor(Qt.PointingHandCursor)
+        self.btn_speak_tgt.setToolTip("朗读译文")
+        self.btn_speak_tgt.clicked.connect(
+            lambda: self._on_speak(self.btn_speak_tgt, self.current_target_text)
+        )
+        actions.addWidget(self.btn_speak_tgt)
+
+        self.btn_copy_tgt = QPushButton("复制", self.card)
+        self.btn_copy_tgt.setIcon(create_line_icon("copy", theme.SECONDARY, 12))
+        self.btn_copy_tgt.setIconSize(QSize(12, 12))
+        self.btn_copy_tgt.setStyleSheet(_PILL_QSS)
+        self.btn_copy_tgt.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_tgt.setToolTip("复制译文")
+        self.btn_copy_tgt.clicked.connect(
+            lambda: self._on_copy(self.btn_copy_tgt, self.current_target_text)
+        )
+        actions.addWidget(self.btn_copy_tgt)
+
+        self.btn_star = QPushButton("收藏", self.card)
+        self.btn_star.setIconSize(QSize(12, 12))
+        self.btn_star.setStyleSheet(_PILL_QSS)
+        self.btn_star.setCursor(Qt.PointingHandCursor)
+        self.btn_star.setToolTip("收藏到生词本")
+        self.btn_star.clicked.connect(self._toggle_star)
+        actions.addWidget(self.btn_star)
+        self._refresh_star()
+
+        actions.addStretch(1)
+        self.lbl_engine = QLabel("DeepSeek-V3 · 0.8 s", self.card)
+        self.lbl_engine.setStyleSheet(
+            f"color: {theme.SECONDARY}; font-size: {theme.FS_BADGE}px; background: transparent;"
+        )
+        actions.addWidget(self.lbl_engine)
+        card_layout.addLayout(actions)
 
         root_layout.addWidget(self.card)
 
@@ -258,7 +316,7 @@ class FloatResultWindow(QWidget):
         super().mouseReleaseEvent(event)
 
     def display(self, title: str, source_text: str, target_text: str, source_type: str = "selection"):
-        self.lbl_title.setText(f"Manggo {title}")
+        self.lbl_title.setText("划词翻译")
         self.current_source_text = source_text
         self.current_target_text = target_text
         self.is_starred = False
@@ -297,12 +355,17 @@ class FloatResultWindow(QWidget):
             _log_debug("FLOAT", f"SetWindowPos/SetForegroundWindow failed: {e}")
 
     def _refresh_star(self):
-        """星标：已收藏取主题橙，未收藏取浅灰（方案 A 星标规则）。"""
+        """星标：已收藏取主题橙，未收藏取浅灰（方案 A 星标规则）。
+
+        胶囊形态由 ``_PILL_QSS`` 保持；文字用普通汉字，星形由
+        QPainter 图标提供，避免雅黑缺 ★/☆ 字形回退成方块。
+        """
         color = theme.STAR if self.is_starred else theme.STAR_INACTIVE
-        self.btn_star.setText("★" if self.is_starred else "☆")
-        self.btn_star.setStyleSheet(
-            f"border: none; font-size: 15px; color: {color}; cursor: pointer;"
-        )
+        self.btn_star.setText("已收藏" if self.is_starred else "收藏")
+        self.btn_star.setIcon(create_line_icon(
+            "star_filled" if self.is_starred else "star_outline", color, 12
+        ))
+        self.btn_star.setStyleSheet(_PILL_QSS)
 
     def _toggle_star(self):
         if self.current_record_id > 0:

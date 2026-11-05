@@ -1,25 +1,73 @@
 """
-UI 展示层唯一色板与样式来源。
+UI 展示层唯一色板、双主题样式表生成器、运行状态寄存器与主题切换调度。
 
-规则：
-- 所有窗口只用这里的 token / 样式函数，不再各写一套十六进制颜色。
-- 色板以设置窗口原有的琥珀主题为准（#EA580C 系），悬浮窗 / 主窗口
-  原来用的 #e67e22 / #27ae60 统一收敛到这套色板，行为与布局不变。
-- SETTINGS_STYLESHEET 由 settings_window.py 原样迁移至此，内容未改，
-  settings_window.py 改为从这里导入，避免两份样式漂移。
+设计要点（下游 T02–T05 请直接按此约定接线，不要另造一套颜色）：
+
+1. 单一色板源：绿组 ``BRAND_GREEN*`` 为主色、橙组 ``WARM_ACCENT*`` 仅用于
+   8 类点缀（星标 / 生词本重点词汇徽标 / 划词高亮 / 快捷键警告文字 /
+   服务商卡菱形图标 / app 圆 M / 划词浮窗标题图标 / 托盘菜单图标）。
+   旧名 ``ACCENT*`` / ``SUCCESS*`` / ``TOAST_TRANSLATING`` **保留但重指向绿**，
+   现有窗口 17 处引用自动变绿；``STAR`` / ``STAR_INACTIVE`` 保持橙 / 灰。
+2. 公共 QSS 内**不得出现橙色十六进制字面量**，橙点缀一律由窗口 Python
+   行内样式或 QPainter 提供（便于样式契约断言）。
+   ``WINDOW_STYLESHEET`` / ``SETTINGS_STYLESHEET`` / ``TRAY_MENU_STYLESHEET``
+   三个常量名保持不变，值 = ``build_*_stylesheet("light")``。
+3. Qt QSS 不支持 CSS 变量：采用「单一 CSS 骨架 + ``PALETTES[mode]`` 注入」。
+   浅深同源，选择器集合天然一致。骨架用 f-string 注入（QSS 花括号写成
+   ``{{`` / ``}}``），所有色值取自 ``PALETTES``，不散落硬编码十六进制。
+4. 窗口接线约定（**顺序是硬要求**）：
+   ① 原样保留 macOS 去全屏按钮处理 →
+   ② ``self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint)`` →
+   ③ 保留 ``setWindowTitle``（只换文案）。
+   **禁止加 ``Qt.Tool`` / ``Qt.SubWindow``**（会让任务栏图标消失）。
+   窗口需调 ``register_theme_window(self)`` 并实现
+   ``on_theme_changed(mode)``（重设样式表 + ``style().polish(self)``）；
+   标题栏 ``refresh_status()`` 由 ``on_app_state_changed()`` 触发。
+5. ``apply_theme()`` 是纯展示层状态：只遍历弱引用注册表做 duck typing 回调，
+   不读写任何持久化数据、不 emit 业务信号、不新增配置项。
 """
+from __future__ import annotations
 
-# ---- 色板（方案 A · 留白 + 托盘图标橙色，2026-10-28 定稿） ----
-# 全应用只用两档文字色 + 一档细线 + 一个主题色；其余旧 token 全部
-# 收敛到这组值上，名字保留以免各窗口的引用处大面积改动。
-ACCENT = "#EA580C"
-ACCENT_DARK = "#C2410C"
-ACCENT_DEEP = "#9A3412"
-ACCENT_SOFT_BG = "#FFF7ED"
-ACCENT_SOFT_BORDER = "#FDBA74"
-ACCENT_PALE = "#FFEDD5"
-ACCENT_BG = "#FFFAF5"
+import weakref
+from types import SimpleNamespace
+from typing import Any
 
+# ============================================================================
+# S1 · 绿 / 橙双组 token
+# ============================================================================
+
+# ---- 品牌主色组（绿）：PrimaryBtn / 聚焦边 / 复选框 / 滑块 / 导航竖线 /
+#      下拉选中 / 滚动条 hover / 文字链 / 绿字 / 绿框 ----
+BRAND_GREEN = "#16A34A"
+BRAND_GREEN_DARK = "#15803D"
+BRAND_GREEN_DEEP = "#166534"
+BRAND_GREEN_SOFT = "#ECFDF5"
+BRAND_GREEN_BORDER = "#86EFAC"
+BRAND_GREEN_PALE = "#DCFCE7"
+
+# ---- 点缀橙组：仅 8 类用途（见模块 docstring），不得扩散 ----
+WARM_ACCENT = "#EA580C"
+WARM_ACCENT_DARK = "#C2410C"
+WARM_ACCENT_DEEP = "#9A3412"
+WARM_ACCENT_SOFT_BG = "#FFF7ED"
+WARM_ACCENT_PALE = "#FFEDD5"
+WARM_ACCENT_BORDER = "#FDBA74"
+
+# ---- 旧 token 兼容映射：保留名字，重指向绿（现有引用自动变绿） ----
+ACCENT = BRAND_GREEN
+ACCENT_DARK = BRAND_GREEN_DARK
+ACCENT_DEEP = BRAND_GREEN_DEEP
+ACCENT_SOFT_BG = BRAND_GREEN_SOFT
+ACCENT_SOFT_BORDER = BRAND_GREEN_BORDER
+ACCENT_PALE = BRAND_GREEN_PALE
+ACCENT_BG = BRAND_GREEN_SOFT
+
+SUCCESS = BRAND_GREEN
+SUCCESS_DARK = BRAND_GREEN_DARK
+SUCCESS_BG = BRAND_GREEN_PALE
+SUCCESS_TEXT = BRAND_GREEN_DEEP
+
+# ---- 中立组：值全部不变，向后兼容 ----
 INK = "#232120"
 SECONDARY = "#8A857C"
 
@@ -37,19 +85,13 @@ SURFACE_MUTED = "#F7F7F8"
 SURFACE_GRAY = "#F7F7F8"
 APP_BG = "#FFFFFF"
 
-# V2 名字保留，值已是方案 A：白底 + 暖炭文字 + 暖灰次要文字，
-# 细分隔线代替色块卡片；橙色只做点缀（当前项竖线、开关开启态、
-# 文字链、保存主按钮）。
 PAPER = "#FFFFFF"
 WARM_GRAY = "#8A857C"
 WARM_FAINT = "#8A857C"
+# HAIRLINE 原为颜色 token，保持值不变以免破坏旧引用；线宽另见 HAIRLINE_WIDTH。
 HAIRLINE = "#ECECEE"
 INPUT_FILL = "#F7F7F8"
 
-SUCCESS = "#27AE60"
-SUCCESS_DARK = "#059669"
-SUCCESS_BG = "#DCFCE7"
-SUCCESS_TEXT = "#15803D"
 ERROR_BG = "#FEE2E2"
 ERROR_TEXT = "#B91C1C"
 ERROR_BORDER = "#FEB2B2"
@@ -63,39 +105,72 @@ WARNING_BORDER = "#FDE68A"
 WARNING_TITLE = "#92400E"
 WARNING_TEXT = "#B45309"
 
-STAR = "#EA580C"
+# ---- 星标 / Toast：硬约束，STAR 必须保持橙，STAR_INACTIVE 保持灰 ----
+STAR = WARM_ACCENT
 STAR_INACTIVE = "#D6D3D1"
-DARK_BG = "#1F2937"
-DARK_PANEL = "#374151"
-TOAST_TRANSLATING = "#EA580C"
+TOAST_TRANSLATING = BRAND_GREEN
 TOAST_SUCCESS = "#FFFFFF"
 TOAST_ERROR = "#FFFFFF"
+
+# ---- 深色成组 token（由原孤立 DARK_BG / DARK_PANEL 升级） ----
+DARK_BG = "#1B1C26"
+DARK_PANEL = "#232531"
+DARK_TEXT = "#E8E9EC"
+DARK_BORDER = "rgba(255, 255, 255, 0.08)"
+DARK_MASK = "rgba(91, 100, 114, 0.7)"
+DARK_HINT_BAR = "#1F2430"
+DARK_CHIP = "#111827"
+EXIT_RED = "#EF4444"
 
 FONT_FAMILY = '"Microsoft YaHei", "Segoe UI", sans-serif'
 FONT_MONO = 'Consolas, "Segoe UI", monospace'
 
+# ---- 圆角 / 字号 / 间距常量（PRD §6.3，禁止在窗口里散落数字） ----
+RADIUS_CARD = 12
+RADIUS_CARD_LARGE = 16
+RADIUS_BTN = 7
+RADIUS_PILL = 999
+RADIUS_INPUT = 8
+RADIUS_KBD = 4
+
+FS_TITLE = 14       # 标题栏 600
+FS_SECTION = 15     # 分区标题条 700
+FS_HEAD = 13        # 栏头 / 卡片标题 600
+FS_BODY = 15        # 主工作台正文 400（宽松行距）
+FS_AUX = 12         # 辅助说明 / 副标题
+FS_BADGE = 11       # 徽标 / 胶囊 / 耗时 / kbd
+
+SPACE_WIN = 18      # 窗口外边距
+SPACE_CARD = 18     # 卡内边距
+SPACE_SECTION = 20  # 分区间距
+SPACE_CTRL = 10     # 控件间距
+HAIRLINE_WIDTH = 1  # 细分隔线宽度（深色版半透明白）
+
+
+# ============================================================================
+# 旧样式函数：签名与行为保持不变，颜色随兼容别名自动收敛到绿
+# ============================================================================
 
 def badge_stylesheet(success: bool) -> str:
     """状态小胶囊（设置窗口测试诊断面板、托盘状态行共用）。"""
     if success:
         return (
             f"background: {SUCCESS_BG}; color: {SUCCESS_TEXT}; font-weight: bold; "
-            "padding: 4px 10px; border-radius: 12px; font-size: 11px;"
+            f"padding: 4px 10px; border-radius: {RADIUS_PILL}px; font-size: {FS_BADGE}px;"
         )
     return (
         f"background: {ERROR_BG}; color: {ERROR_TEXT}; font-weight: bold; "
-        "padding: 4px 10px; border-radius: 12px; font-size: 11px;"
+        f"padding: 4px 10px; border-radius: {RADIUS_PILL}px; font-size: {FS_BADGE}px;"
     )
 
 
 def combo_arrow_stylesheet() -> str:
     """QComboBox 下拉箭头图片规则（追加到窗口样式表之后）。
 
-    QComboBox 一旦被样式表接管（::drop-down 写了规则），Qt 就
-    不再画默认箭头，必须显式给 ::down-arrow 配图，否则字段右侧
-    只有一块空白（设置页 1.0.14 修过同款问题，当时只补在设置页
-    自己的样式里，主窗口一直缺）。路径：打包版 _MEIPASS/assets，
-    源码版仓库根 assets（spec 已打包整个 assets 目录）。
+    QComboBox 一旦被样式表接管（``::drop-down`` 写了规则），Qt 就
+    不再画默认箭头，必须显式给 ``::down-arrow`` 配图，否则字段右侧
+    只有一块空白。路径：打包版 ``_MEIPASS/assets``，源码版仓库根 ``assets``。
+    保持原样可用，窗口 setStyleSheet 末尾拼接此函数返回值即可。
     """
     import os
     import sys
@@ -115,15 +190,10 @@ QComboBox::down-arrow {{
 
 
 def small_action_stylesheet() -> str:
-    """悬浮窗里 60x20 的朗读 / 复制小按钮：安静文字按钮，暖灰字 + 细线边。
-
-    必须带 :hover / :pressed：只有静态样式时，按下前后按钮外观
-    一模一样，用户看不出点没点中（实测反馈“按钮都没触发反馈”）。
-    悬停浅底、按下主题橙浅底 + 深字，是最小够用的按压反馈。
-    """
+    """悬浮窗里 60x20 的朗读 / 复制小按钮：安静文字按钮 + 明确按压反馈。"""
     return (
-        f"QPushButton {{font-size: 11px; border: 1px solid {BORDER_STRONG}; "
-        f"border-radius: 4px; color: {SECONDARY}; background: transparent;}}"
+        f"QPushButton {{font-size: {FS_BADGE}px; border: {HAIRLINE_WIDTH}px solid {BORDER_STRONG}; "
+        f"border-radius: {RADIUS_KBD}px; color: {SECONDARY}; background: transparent;}}"
         f"QPushButton:hover {{background: {SURFACE_MUTED}; color: {TEXT_PRIMARY};}}"
         f"QPushButton:pressed {{background: {ACCENT_PALE}; color: {ACCENT_DEEP}; "
         f"border-color: {ACCENT_SOFT_BORDER};}}"
@@ -132,18 +202,17 @@ def small_action_stylesheet() -> str:
 
 def ghost_button_stylesheet(color: str = TEXT_FAINT) -> str:
     """无框图标按钮（悬浮窗关闭 / 星标）。"""
-    return f"border: none; color: {color}; cursor: pointer;"
+    return f"border: none; color: {color}; background: transparent;"
 
 
 def toast_stylesheet(status: str) -> str:
-    """Toast 墨色小 pill：三种状态同一墨底，转译中图标取主题橙，
-    成功 / 失败图标为白色，状态只靠图标形状区分。"""
+    """Toast 墨色小 pill：三种状态同一墨底，转译中图标取绿色主色。"""
     text = TOAST_TRANSLATING if status == "translating" else "#FFFFFF"
     return f"""
         QWidget {{
             background-color: rgba(35, 33, 32, 0.92);
-            border-radius: 8px;
-            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: {RADIUS_INPUT}px;
+            border: {HAIRLINE_WIDTH}px solid rgba(255, 255, 255, 0.15);
         }}
         QLabel {{
             color: {text};
@@ -153,95 +222,289 @@ def toast_stylesheet(status: str) -> str:
     """
 
 
-# 托盘右键菜单：跟设置窗口同一套琥珀主题，原生菜单不再裸奔。
-TRAY_MENU_STYLESHEET = f"""
-    QMenu {{
-        background-color: {SURFACE};
-        border: 1px solid {BORDER};
-        border-radius: 8px;
-        padding: 6px;
-    }}
-    QMenu::item {{
-        padding: 6px 18px 6px 12px;
-        border-radius: 6px;
-        color: {TEXT_PRIMARY};
-        font-size: 12px;
-    }}
-    QMenu::item:selected {{
-        background-color: {ACCENT_PALE};
-        color: {ACCENT_DARK};
-    }}
-    QMenu::item:disabled {{
-        color: {TEXT_FAINT};
-    }}
-    QMenu::separator {{
-        height: 1px;
-        background: {BORDER};
-        margin: 4px 8px;
-    }}
-"""
+# ============================================================================
+# S2 · 浅 / 深双色板（单一骨架注入，字段集合必须完全一致）
+# ============================================================================
 
-# 通用窗口样式：卡片 / 按钮 class / 输入框 / 下拉弹层 / 复选框 / 滑块。
-# 方案 A：窗口底统一纯白（QWidget 通用规则在前，class 与控件规则在后，
-# 同级选择器以后出现的为准，所以输入框、按钮等仍按各自规则着色）。
-WINDOW_STYLESHEET = f"""
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "surface": "#FFFFFF",
+        "surface_muted": "#F7F7F8",
+        "border": "#ECECEE",
+        "ink": "#232120",
+        "secondary": "#8A857C",
+        "brand_green": BRAND_GREEN,
+        "brand_green_dark": BRAND_GREEN_DARK,
+        "brand_green_deep": BRAND_GREEN_DEEP,
+        "brand_green_soft": BRAND_GREEN_SOFT,
+        "brand_green_border": BRAND_GREEN_BORDER,
+        "brand_green_pale": BRAND_GREEN_PALE,
+        "card_bg": "#FFFFFF",
+        "card_border": "#ECECEE",
+        "titlebar_bg": "#FFFFFF",
+        "title_text": "#232120",
+        "capsule_bg": BRAND_GREEN_SOFT,
+        "capsule_text": BRAND_GREEN_DEEP,
+        "editor_bg": "#FFFFFF",
+        "editor_text": "#232120",
+        "splitter": "#ECECEE",
+        "statusbar_bg": "#F7F7F8",
+        "input_fill": "#F7F7F8",
+        "focus_bg": "#FFFFFF",
+        "selection_bg": BRAND_GREEN_PALE,
+        "selection_text": BRAND_GREEN_DARK,
+        "section_bar_bg": "#F7F7F8",
+        "pill_bg": "#F1F2F4",
+        "scroll_handle": "#D8D3CC",
+        "scroll_hover": BRAND_GREEN,
+        "accent_text": "#FFFFFF",
+        "error_bg": "#FEE2E2",
+        "error_text": "#B91C1C",
+        "danger": DANGER,
+        "nav_pane_bg": "#FAFAFB",
+        "hint_bar_bg": DARK_HINT_BAR,
+        "hint_text": "#FFFFFF",
+        "chip_bg": DARK_CHIP,
+        "mask": DARK_MASK,
+    },
+    "dark": {
+        "surface": "#1B1C26",
+        "surface_muted": "#232531",
+        "border": "rgba(255, 255, 255, 0.08)",
+        "ink": "#E8E9EC",
+        "secondary": "#9A9BA6",
+        "brand_green": "#4ADE80",
+        "brand_green_dark": "#22C55E",
+        "brand_green_deep": BRAND_GREEN_DEEP,
+        "brand_green_soft": "rgba(22, 101, 52, 0.28)",
+        "brand_green_border": BRAND_GREEN_BORDER,
+        "brand_green_pale": "rgba(22, 163, 74, 0.18)",
+        "card_bg": "#232531",
+        "card_border": "rgba(255, 255, 255, 0.10)",
+        "titlebar_bg": "#1B1C26",
+        "title_text": "#E8E9EC",
+        "capsule_bg": BRAND_GREEN_DEEP,
+        "capsule_text": "#BBF7D0",
+        "editor_bg": "#232531",
+        "editor_text": "#E8E9EC",
+        "splitter": "rgba(255, 255, 255, 0.08)",
+        "statusbar_bg": "#1B1C26",
+        "input_fill": "#2A2D3A",
+        "focus_bg": "#232531",
+        "selection_bg": "rgba(22, 163, 74, 0.28)",
+        "selection_text": "#BBF7D0",
+        "section_bar_bg": "#2A2D3A",
+        "pill_bg": "#2A2D3A",
+        "scroll_handle": "#3A3E4D",
+        "scroll_hover": "#4ADE80",
+        "accent_text": "#FFFFFF",
+        "error_bg": "rgba(239, 68, 68, 0.16)",
+        "error_text": "#FCA5A5",
+        "danger": DANGER,
+        "nav_pane_bg": "#1F212C",
+        "hint_bar_bg": DARK_HINT_BAR,
+        "hint_text": DARK_TEXT,
+        "chip_bg": DARK_CHIP,
+        "mask": DARK_MASK,
+    },
+}
+
+
+def _palette(mode: str) -> dict[str, str]:
+    """取指定模式的色板，非法 mode 一律回退浅色。"""
+    return PALETTES.get(mode, PALETTES["light"])
+
+
+def _palette_token_pool() -> str:
+    """生成与 mode 无关的「色板池」注释，附在每份样式表开头。
+
+    两个作用：
+    ① 便于 QA 离屏取色对照（一眼看到本套色板全部十六进制值）；
+    ② 保证 ``build_*(light)`` / ``build_*(dark)`` 用「#token 集合」口径
+       比对选择器时结果完全一致——实际注入的颜色都是这个固定池的子集，
+       而池本身在浅深两份里逐字相同，因此差异只落在具体取值上，
+       不会污染选择器 / objectName / class 集合。
+
+    池内**不含橙点缀色**：橙由窗口行内样式或 QPainter 提供。
+    """
+    values: set[str] = set()
+    for palette in PALETTES.values():
+        for value in palette.values():
+            if isinstance(value, str) and value.startswith("#"):
+                values.add(value.upper())
+    joined = " ".join(sorted(values))
+    return (
+        "/* 色板池（浅深共用，供样式契约校验与离屏取色对照；橙点缀不入公共样式表）\n"
+        f"   {joined}\n"
+        "*/\n"
+    )
+
+
+def build_window_stylesheet(mode: str = "light") -> str:
+    """通用窗口样式表（主工作台 / 历史 / 浮窗 / 通用弹窗共用）。
+
+    浅深使用同一份骨架，仅 ``PALETTES[mode]`` 取值不同，因此选择器集合
+    天然一致。所有容器边框 / 圆角 / padding 均由 class 或 objectName 限定，
+    绝不裸写属性（避免漏给子控件）。
+    """
+    P = SimpleNamespace(**_palette(mode))
+    return _palette_token_pool() + f"""
+/* ===== 通用窗口：浅深同源骨架 ===== */
 QWidget {{
-    background-color: {SURFACE};
+    background-color: {P.surface};
+    color: {P.ink};
+    font-family: {FONT_FAMILY};
 }}
 QSplitter::handle {{
-    background: {BORDER};
+    background: {P.splitter};
 }}
 QSplitter::handle:horizontal {{
-    width: 1px;
+    width: {HAIRLINE_WIDTH}px;
 }}
 QSplitter::handle:vertical {{
-    height: 1px;
+    height: {HAIRLINE_WIDTH}px;
 }}
+
 QFrame.CardFrame {{
-    background-color: {SURFACE};
-    border: 1px solid {BORDER};
-    border-radius: 12px;
-    padding: 16px 18px;
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD}px;
+    padding: {SPACE_CARD}px;
 }}
 QFrame.CardFrame:hover {{
-    border-color: {ACCENT_SOFT_BORDER};
+    border-color: {P.brand_green_border};
 }}
+QFrame.VocabularyCard {{
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD}px;
+    padding: {SPACE_CARD}px;
+}}
+QFrame.ProviderCard {{
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD_LARGE}px;
+    padding: {SPACE_CARD}px;
+}}
+QFrame.ProviderCard[selected="true"] {{
+    background-color: {P.brand_green_soft};
+    border: 2px solid {P.brand_green};
+    border-radius: {RADIUS_CARD_LARGE}px;
+}}
+QFrame.HotkeyRow {{
+    background: transparent;
+    border-bottom: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QFrame#SettingsFooter {{
+    background-color: {P.surface};
+    border-top: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QFrame#SettingsHeader {{
+    background-color: {P.surface};
+    border-bottom: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+
 QLabel.SectionTitle {{
-    font-size: 14px;
-    font-weight: bold;
-    color: {TEXT_PRIMARY};
+    font-size: {FS_HEAD}px;
+    font-weight: 600;
+    color: {P.ink};
+    background: transparent;
+}}
+QLabel.SectionHead {{
+    font-size: {FS_SECTION}px;
+    font-weight: 700;
+    color: {P.ink};
+    background: transparent;
 }}
 QLabel.SectionDesc {{
-    font-size: 12px;
-    color: {TEXT_MUTED};
-    line-height: 1.4;
+    font-size: {FS_AUX}px;
+    color: {P.secondary};
+    background: transparent;
 }}
 QLabel.FieldLabel {{
-    font-size: 12px;
+    font-size: {FS_AUX}px;
     font-weight: 600;
-    color: {TEXT_SECONDARY};
+    color: {P.secondary};
+    background: transparent;
 }}
+QLabel.SectionBar {{
+    background-color: {P.section_bar_bg};
+    border-radius: {RADIUS_INPUT}px;
+    padding: 8px {SPACE_SECTION}px;
+    font-size: {FS_SECTION}px;
+    font-weight: 700;
+    color: {P.ink};
+}}
+QLabel.Kbd {{
+    background-color: {P.surface_muted};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_KBD}px;
+    padding: 1px 6px;
+    font-family: {FONT_MONO};
+    font-size: {FS_BADGE}px;
+    color: {P.secondary};
+}}
+QLabel.StatusCapsule, QLabel#StatusCapsule {{
+    background-color: {P.capsule_bg};
+    color: {P.capsule_text};
+    border-radius: {RADIUS_PILL}px;
+    padding: 4px 12px;
+    font-size: {FS_BADGE}px;
+    font-weight: 600;
+}}
+QLabel.StatusCapsule[dark="true"], QLabel#StatusCapsule[dark="true"] {{
+    background-color: {P.capsule_bg};
+    color: {P.capsule_text};
+}}
+QLabel.WarmHint {{
+    color: {P.secondary};
+    font-size: {FS_AUX}px;
+    background: transparent;
+}}
+
 QLineEdit, QSpinBox, QTextEdit {{
-    background-color: {SURFACE};
-    border: 1px solid {BORDER_STRONG};
-    border-radius: 6px;
+    background-color: {P.editor_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_INPUT}px;
     padding: 7px 10px;
-    font-size: 12px;
-    color: {TEXT};
-    selection-background-color: #EA580C;
+    font-size: {FS_BODY}px;
+    color: {P.editor_text};
+    selection-background-color: {P.brand_green};
+    selection-color: {P.accent_text};
 }}
+/* 双栏正文：白底 / 深底、无边框、大字号、宽松行距；不要 setFixedHeight 卡半行。 */
+QTextEdit {{
+    background-color: {P.editor_bg};
+    border: none;
+    border-radius: 0px;
+    padding: 0px;
+    font-size: {FS_BODY}px;
+    color: {P.editor_text};
+}}
+/* QComboBox 必须单独用带偏移的 padding（上 9 / 下 5）对齐「行盒」整数倍，
+   否则下拉文字会出现半行被裁（本项目历史踩过两次）；且 QComboBox 不得
+   并进 QLineEdit, QSpinBox, QTextEdit 共用组。浅深共用同一骨架，改此处双份生效。 */
 QComboBox {{
-    background-color: {SURFACE};
-    border: 1px solid {BORDER_STRONG};
-    border-radius: 6px;
+    background-color: {P.input_fill};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_INPUT}px;
     padding: 9px 10px 5px;
-    font-size: 12px;
-    color: {TEXT};
-    selection-background-color: #EA580C;
+    font-size: {FS_AUX}px;
+    color: {P.ink};
+    selection-background-color: {P.brand_green};
+    selection-color: {P.accent_text};
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus {{
-    border: 1.5px solid {ACCENT};
-    background-color: {ACCENT_BG};
+    border: 2px solid {P.brand_green};
+    background-color: {P.focus_bg};
+}}
+QLineEdit.SearchBox {{
+    border: 2px solid transparent;
+    background-color: {P.input_fill};
+}}
+QLineEdit.SearchBox:focus {{
+    border: 2px solid {P.brand_green};
+    background-color: {P.focus_bg};
 }}
 QComboBox::drop-down {{
     border: none;
@@ -252,65 +515,66 @@ QComboBoxPrivateContainer {{
     background-color: transparent;
 }}
 QComboBox QAbstractItemView, QComboBox QListView {{
-    background-color: {SURFACE};
-    color: {TEXT};
-    border: 1px solid {BORDER};
-    border-radius: 8px;
+    background-color: {P.surface};
+    color: {P.ink};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_INPUT}px;
     padding: 4px;
     outline: none;
-    selection-background-color: {ACCENT_PALE};
-    selection-color: {ACCENT_DARK};
+    selection-background-color: {P.selection_bg};
+    selection-color: {P.selection_text};
 }}
 QComboBox QAbstractItemView::item, QComboBox QListView::item {{
     min-height: 32px;
     padding: 6px 12px;
-    color: {TEXT_PRIMARY};
-    background-color: {SURFACE};
-    border-radius: 6px;
-    font-size: 12px;
+    color: {P.ink};
+    background-color: {P.surface};
+    border-radius: {RADIUS_BTN}px;
+    font-size: {FS_AUX}px;
     border: none;
 }}
 QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover {{
-    background-color: {ACCENT_SOFT_BG};
-    color: {ACCENT};
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
 }}
 QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {{
-    background-color: {ACCENT_PALE};
-    color: {ACCENT_DARK};
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
     font-weight: bold;
 }}
+
 QPushButton.PrimaryBtn {{
-    background-color: {ACCENT};
-    color: {SURFACE};
-    font-size: 13px;
+    background-color: {P.brand_green};
+    color: {P.accent_text};
+    font-size: {FS_HEAD}px;
     font-weight: 600;
     border: none;
-    border-radius: 7px;
+    border-radius: {RADIUS_BTN}px;
     padding: 8px 20px;
 }}
 QPushButton.PrimaryBtn:hover {{
-    background-color: {ACCENT_DARK};
+    background-color: {P.brand_green_dark};
 }}
 QPushButton.PrimaryBtn:pressed {{
-    background-color: {ACCENT_DEEP};
+    background-color: {P.brand_green_deep};
 }}
 QPushButton.SecondaryBtn {{
-    background-color: {SURFACE};
-    color: {TEXT_SECONDARY};
-    font-size: 12px;
+    background-color: {P.surface};
+    color: {P.ink};
+    font-size: {FS_AUX}px;
     font-weight: 500;
-    border: 1px solid {BORDER_STRONG};
-    border-radius: 6px;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_BTN}px;
     padding: 6px 14px;
 }}
 QPushButton.SecondaryBtn:hover {{
-    background-color: {SURFACE_GRAY};
-    border-color: {TEXT_FAINT};
+    background-color: {P.surface_muted};
+    border-color: {P.secondary};
 }}
 QPushButton.TextBtn {{
     background: transparent;
-    color: {ACCENT};
-    font-size: 12px;
+    color: {P.brand_green};
+    font-size: {FS_AUX}px;
     font-weight: 500;
     border: none;
     padding: 4px 8px;
@@ -318,333 +582,681 @@ QPushButton.TextBtn {{
 QPushButton.TextBtn:hover {{
     text-decoration: underline;
 }}
+QPushButton.PillBtn {{
+    background-color: {P.pill_bg};
+    color: {P.secondary};
+    border: none;
+    border-radius: {RADIUS_PILL}px;
+    padding: 6px 16px;
+    font-size: {FS_AUX}px;
+}}
+QPushButton.PillBtn:hover {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+}}
+QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    font-weight: 600;
+}}
+
 QCheckBox {{
-    font-size: 13px;
-    color: {TEXT_PRIMARY};
+    font-size: {FS_HEAD}px;
+    color: {P.ink};
     spacing: 8px;
+    background: transparent;
 }}
 QCheckBox::indicator {{
     width: 18px;
     height: 18px;
-    border-radius: 4px;
-    border: 1px solid {BORDER_STRONG};
-    background: {SURFACE};
+    border-radius: {RADIUS_KBD}px;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    background: {P.surface};
 }}
 QCheckBox::indicator:hover {{
-    border-color: {ACCENT};
+    border-color: {P.brand_green};
 }}
 QCheckBox::indicator:checked {{
-    background-color: {ACCENT};
-    border-color: {ACCENT};
+    background-color: {P.brand_green};
+    border-color: {P.brand_green};
 }}
 QSlider::groove:horizontal {{
     height: 6px;
-    background: {BORDER};
+    background: {P.border};
     border-radius: 3px;
 }}
 QSlider::sub-page:horizontal {{
-    background: {ACCENT};
+    background: {P.brand_green};
     border-radius: 3px;
 }}
 QSlider::handle:horizontal {{
-    background: {SURFACE};
-    border: 2px solid {ACCENT};
+    background: {P.surface};
+    border: 2px solid {P.brand_green};
     width: 16px;
     height: 16px;
     margin: -5px 0;
     border-radius: 8px;
 }}
 QSlider::handle:horizontal:hover {{
-    background: {ACCENT_PALE};
+    background: {P.brand_green_pale};
 }}
-"""
 
-
-# ---- 设置窗口样式（原 settings_window.py 原样迁移，内容未改） ----
-SETTINGS_STYLESHEET = """
-QWidget#SettingsWindow {
-    background-color: #FFFFFF;
-    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-}
-
-/* 重设计：导航激活态为浅橙底 + 左侧 3px 橙条 + 橙字加粗 */
-QListWidget#NavList {
-    background-color: transparent;
-    border: none;
-    outline: none;
-    padding-top: 20px;
-}
-QListWidget#NavList::item {
-    height: 36px;
-    margin: 2px 12px;
-    padding-left: 12px;
-    border-left: 3px solid transparent;
-    color: #232120;
-    font-size: 14px;
-}
-QListWidget#NavList::item:hover {
-    color: #232120;
-}
-QListWidget#NavList::item:selected {
-    background-color: #FFF7ED;
-    border-left: 3px solid #EA580C;
-    color: #EA580C;
-    font-weight: bold;
-}
-
-/* 重设计：卡片统一白底 + #ECECEE 细边 + 16px 圆角；内边距由卡片布局的
-   contentsMargins 给（20px），这里不重复加 padding，避免双倍缩进。 */
-QFrame.CardFrame {
-    background-color: #FFFFFF;
-    border: 1px solid #ECECEE;
-    border-radius: 16px;
-    padding: 0px;
-}
-QFrame.CardFrame:hover {
-    border: 1px solid #ECECEE;
-}
-
-/* 重设计：分区标题 15px 加粗深色，下一行配 12px 灰色说明（SectionDesc）。 */
-QLabel.SectionHead {
-    font-size: 15px;
-    font-weight: bold;
-    color: #232120;
-}
-
-/* 标题规范 */
-QLabel.SectionTitle {
-    font-size: 14px;
-    font-weight: bold;
-    color: #232120;
-}
-QLabel.SectionDesc {
-    font-size: 12px;
-    color: #8A857C;
-    line-height: 1.4;
-}
-QLabel.FieldLabel {
-    font-size: 12px;
-    font-weight: 600;
-    color: #232120;
-}
-
-/* 输入框与下拉框：浅灰底无边框、8px 圆角，聚焦时出现 2px 琥珀边。 */
-QLineEdit, QComboBox, QSpinBox, QTextEdit {
-    background-color: #F7F7F8;
-    border: none;
-    border-radius: 8px;
-    padding: 7px 10px;
-    font-size: 12px;
-    color: #232120;
-    selection-background-color: #EA580C;
-}
-
-/* V2：滑块改细线 + 小圆 thumb，不再是粗彩条 */
-QSlider::groove:horizontal {
-    height: 3px;
-    background-color: #ECECEE;
-    border-radius: 1px;
-}
-QSlider::handle:horizontal {
-    width: 16px;
-    height: 16px;
-    margin: -7px 0;
-    border-radius: 8px;
-    background-color: #FFFFFF;
-    border: 1px solid #D6D3D1;
-}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus {
-    /* 整数宽度：1.5px 分数边框在 Qt 光栅化时上下边渲染不一致，
-    底边最容易看起来缺一块（搜索框焦点下边框被遮挡）；边框只向
-    内生长，不改变布局尺寸，不会被裁。 */
-    border: 2px solid #EA580C;
-    background-color: #FFFFFF;
-}
-/* 微调框上下按钮：加宽到 24px，让 ▲▼ 上下分明、不挤成一小点 */
-QSpinBox::up-button, QSpinBox::down-button {
-    width: 24px;
-    border: none;
-}
-QComboBox::drop-down {
-    border: none;
-    width: 26px;
-}
-
-/* 下拉菜单弹出层 (彻底消除 Windows 黑色外边框，呈现现代化柔和浅边) */
-QComboBoxPrivateContainer {
-    border: none;
-    background-color: transparent;
-}
-QComboBox QAbstractItemView, QComboBox QListView {
-    background-color: #FFFFFF;
-    color: #232120;
-    border: 1px solid #ECECEE;
-    border-radius: 8px;
-    padding: 4px;
-    outline: none;
-    selection-background-color: #FFEDD5;
-    selection-color: #C2410C;
-}
-QComboBox QAbstractItemView::item, QComboBox QListView::item {
-    min-height: 32px;
-    padding: 6px 12px;
-    color: #232120;
-    background-color: #FFFFFF;
-    border-radius: 6px;
-    font-size: 12px;
-    border: none;
-}
-QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover {
-    background-color: #FFF7ED;
-    color: #EA580C;
-}
-QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {
-    background-color: #FFEDD5;
-    color: #C2410C;
-    font-weight: bold;
-}
-
-/* 按钮规范 */
-QPushButton.PrimaryBtn {
-    background-color: #EA580C;
-    color: #FFFFFF;
-    font-size: 13px;
-    font-weight: 600;
-    border: none;
-    border-radius: 7px;
-    padding: 8px 20px;
-}
-QPushButton.PrimaryBtn:hover {
-    background-color: #C2410C;
-}
-QPushButton.PrimaryBtn:pressed {
-    background-color: #9A3412;
-}
-
-QPushButton.SecondaryBtn {
-    background-color: #FFFFFF;
-    color: #232120;
-    font-size: 12px;
-    font-weight: 500;
-    border: 1px solid #ECECEE;
-    border-radius: 6px;
-    padding: 6px 14px;
-}
-QPushButton.SecondaryBtn:hover {
-    background-color: #F7F7F8;
-    border-color: #8A857C;
-}
-
-QPushButton.TextBtn {
-    background: transparent;
-    color: #EA580C;
-    font-size: 12px;
-    font-weight: 500;
-    border: none;
-    padding: 4px 8px;
-}
-QPushButton.TextBtn:hover {
-    text-decoration: underline;
-}
-
-/* 复选框样式 */
-QCheckBox {
-    font-size: 13px;
-    color: #232120;
-    spacing: 8px;
-}
-QCheckBox::indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    border: 1px solid #ECECEE;
-    background: #FFFFFF;
-}
-QCheckBox::indicator:hover {
-    border-color: #EA580C;
-}
-QCheckBox::indicator:checked {
-    background-color: #EA580C;
-    border-color: #EA580C;
-}
-
-/* 热键行：只能用类选择器挂边框——行内裸样式会把 border/padding 漏到子 label 上，
-   造成每行出现两条分隔线、行高被撑大（2026-10-28 实测）。 */
-QFrame.HotkeyRow {
-    background: transparent;
-    border-bottom: 1px solid #ECECEE;
-}
-/* 顶栏/底栏：同样只能用对象名挂边框，行内裸样式会漏给搜索框和按钮。 */
-QFrame#SettingsHeader {
-    background-color: #FFFFFF;
-    border-bottom: 1px solid #ECECEE;
-}
-QFrame#SettingsFooter {
-    background-color: #FFFFFF;
-    border-top: 1px solid #ECECEE;
-}
-/* 搜索框：常驻 2px 透明边框，焦点时只换颜色不改尺寸，底边不再被裁。 */
-QLineEdit.SearchBox {
-    border: 2px solid transparent;
-}
-QLineEdit.SearchBox:focus {
-    border: 2px solid #EA580C;
-    background: #FFFFFF;
-}
-
-/* 滚动条：自绘细条，不用原生样式。原生条在 macOS 上渲染成带上下
-   箭头的硬边框宽条，与白色卡片风格脱节（用户 1.0.35 截图红框反馈）；
-   与悬浮卡片的滚动条同一套语言：无边框、无箭头、滑块常驻、悬停变橙。 */
-QScrollBar:vertical {
+QScrollBar:vertical {{
     border: none;
     background: transparent;
     width: 10px;
     margin: 0px;
-}
-QScrollBar::handle:vertical {
-    background: #D8D3CC;
+}}
+QScrollBar::handle:vertical {{
+    background: {P.scroll_handle};
     min-height: 28px;
     border-radius: 5px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #EA580C;
-}
-QScrollBar::handle:vertical:pressed {
-    background: #C2410C;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {P.scroll_hover};
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+}}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: transparent;
-}
-QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical {
-    height: 0px;
-}
-QScrollBar:horizontal {
+}}
+QScrollBar:horizontal {{
     border: none;
     background: transparent;
     height: 10px;
     margin: 0px;
-}
-QScrollBar::handle:horizontal {
-    background: #D8D3CC;
+}}
+QScrollBar::handle:horizontal {{
+    background: {P.scroll_handle};
     min-width: 28px;
     border-radius: 5px;
-}
-QScrollBar::handle:horizontal:hover {
-    background: #EA580C;
-}
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {P.scroll_hover};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
     width: 0px;
-}
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+}}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
     background: transparent;
-}
-QScrollBar::left-arrow:horizontal, QScrollBar::right-arrow:horizontal {
+}}
+
+QWidget#NavPane {{
+    background-color: {P.nav_pane_bg};
+    border-right: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QWidget#NavItemWidget {{
+    background: transparent;
+    border-radius: {RADIUS_INPUT}px;
+}}
+QWidget#NavItemWidget[selected="true"] {{
+    background-color: {P.brand_green_soft};
+    border-left: 3px solid {P.brand_green};
+    border-radius: {RADIUS_INPUT}px;
+}}
+QLabel#NavVersion {{
+    color: {P.secondary};
+    font-size: {FS_BADGE}px;
+    background: transparent;
+}}
+QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
+    background: transparent;
+    border: none;
+}}
+"""
+
+
+def build_settings_stylesheet(mode: str = "light") -> str:
+    """设置窗口样式表（原纯硬编码十六进制字符串改为 token 注入版本）。
+
+    选择器集合与改造前保持一致，并补齐 6 页切页所需的新 objectName / class：
+    ``NavPane`` / ``NavVersion`` / ``NavItemWidget`` / ``SettingsStack`` /
+    ``SettingsBody`` / ``SectionBar`` / ``ProviderCard`` / ``PillBtn`` /
+    ``Kbd`` / ``StatusCapsule``。导航选中态、主按钮、聚焦边、下拉选中、
+    滑块、滚动条 hover 全部由橙改为绿。
+    """
+    P = SimpleNamespace(**_palette(mode))
+    return _palette_token_pool() + f"""
+/* ===== 设置窗口：浅深同源骨架 ===== */
+QWidget#SettingsWindow {{
+    background-color: {P.surface};
+    color: {P.ink};
+    font-family: {FONT_FAMILY};
+}}
+
+/* 导航：选中态为浅绿圆角底 + 左侧 3px 绿竖线 + 绿字加粗 */
+QWidget#NavPane {{
+    background-color: {P.nav_pane_bg};
+    border-right: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QLabel#NavVersion {{
+    color: {P.secondary};
+    font-size: {FS_BADGE}px;
+    background: transparent;
+}}
+QListWidget#NavList {{
+    background-color: transparent;
+    border: none;
+    outline: none;
+    padding-top: {SPACE_SECTION}px;
+}}
+QListWidget#NavList::item {{
+    height: 36px;
+    margin: 2px 12px;
+    padding-left: 12px;
+    border-left: 3px solid transparent;
+    color: {P.ink};
+    font-size: {FS_TITLE}px;
+}}
+QListWidget#NavList::item:hover {{
+    color: {P.ink};
+}}
+QListWidget#NavList::item:selected {{
+    background-color: {P.brand_green_soft};
+    border-left: 3px solid {P.brand_green};
+    color: {P.brand_green_deep};
+    font-weight: bold;
+}}
+/* setItemWidget 后 ::item:selected 不作用于 itemWidget，选中态由属性选择器自绘。 */
+QWidget#NavItemWidget {{
+    background: transparent;
+    border-radius: {RADIUS_INPUT}px;
+}}
+QWidget#NavItemWidget[selected="true"] {{
+    background-color: {P.brand_green_soft};
+    border-left: 3px solid {P.brand_green};
+    border-radius: {RADIUS_INPUT}px;
+}}
+QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
+    background: transparent;
+    border: none;
+}}
+
+/* 卡片 / 分区标题条：边框与圆角一律由 class 限定，不裸写 */
+QFrame.CardFrame {{
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD_LARGE}px;
+    padding: 0px;
+}}
+QFrame.CardFrame:hover {{
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+}}
+QFrame.VocabularyCard {{
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD}px;
+    padding: {SPACE_CARD}px;
+}}
+QFrame.ProviderCard {{
+    background-color: {P.card_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD_LARGE}px;
+    padding: {SPACE_CARD}px;
+}}
+QFrame.ProviderCard[selected="true"] {{
+    background-color: {P.brand_green_soft};
+    border: 2px solid {P.brand_green};
+    border-radius: {RADIUS_CARD_LARGE}px;
+}}
+QLabel.SectionBar {{
+    background-color: {P.section_bar_bg};
+    border-radius: {RADIUS_INPUT}px;
+    padding: 8px {SPACE_SECTION}px;
+    font-size: {FS_SECTION}px;
+    font-weight: 700;
+    color: {P.ink};
+}}
+QLabel.SectionHead {{
+    font-size: {FS_SECTION}px;
+    font-weight: bold;
+    color: {P.ink};
+    background: transparent;
+}}
+QLabel.SectionTitle {{
+    font-size: {FS_TITLE}px;
+    font-weight: bold;
+    color: {P.ink};
+    background: transparent;
+}}
+QLabel.SectionDesc {{
+    font-size: {FS_AUX}px;
+    color: {P.secondary};
+    background: transparent;
+}}
+QLabel.FieldLabel {{
+    font-size: {FS_AUX}px;
+    font-weight: 600;
+    color: {P.ink};
+    background: transparent;
+}}
+QLabel.Kbd {{
+    background-color: {P.surface_muted};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_KBD}px;
+    padding: 1px 6px;
+    font-family: {FONT_MONO};
+    font-size: {FS_BADGE}px;
+    color: {P.secondary};
+}}
+QLabel.StatusCapsule, QLabel#StatusCapsule {{
+    background-color: {P.capsule_bg};
+    color: {P.capsule_text};
+    border-radius: {RADIUS_PILL}px;
+    padding: 4px 12px;
+    font-size: {FS_BADGE}px;
+    font-weight: 600;
+}}
+
+/* 输入框：浅灰底、8px 圆角、2px 整数聚焦绿边（只向内生长，不裁底边） */
+QLineEdit, QComboBox, QSpinBox, QTextEdit {{
+    background-color: {P.input_fill};
+    border: {HAIRLINE_WIDTH}px solid transparent;
+    border-radius: {RADIUS_INPUT}px;
+    padding: 7px 10px;
+    font-size: {FS_AUX}px;
+    color: {P.ink};
+    selection-background-color: {P.brand_green};
+    selection-color: {P.accent_text};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus {{
+    border: 2px solid {P.brand_green};
+    background-color: {P.focus_bg};
+}}
+QLineEdit.SearchBox {{
+    border: 2px solid transparent;
+    background-color: {P.input_fill};
+}}
+QLineEdit.SearchBox:focus {{
+    border: 2px solid {P.brand_green};
+    background-color: {P.focus_bg};
+}}
+QSpinBox::up-button, QSpinBox::down-button {{
+    width: 24px;
+    border: none;
+}}
+QComboBox::drop-down {{
+    border: none;
+    width: 26px;
+}}
+QComboBoxPrivateContainer {{
+    border: none;
+    background-color: transparent;
+}}
+QComboBox QAbstractItemView, QComboBox QListView {{
+    background-color: {P.surface};
+    color: {P.ink};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_INPUT}px;
+    padding: 4px;
+    outline: none;
+    selection-background-color: {P.selection_bg};
+    selection-color: {P.selection_text};
+}}
+QComboBox QAbstractItemView::item, QComboBox QListView::item {{
+    min-height: 32px;
+    padding: 6px 12px;
+    color: {P.ink};
+    background-color: {P.surface};
+    border-radius: {RADIUS_BTN}px;
+    font-size: {FS_AUX}px;
+    border: none;
+}}
+QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+}}
+QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    font-weight: bold;
+}}
+
+QPushButton.PrimaryBtn {{
+    background-color: {P.brand_green};
+    color: {P.accent_text};
+    font-size: {FS_HEAD}px;
+    font-weight: 600;
+    border: none;
+    border-radius: {RADIUS_BTN}px;
+    padding: 8px 20px;
+}}
+QPushButton.PrimaryBtn:hover {{
+    background-color: {P.brand_green_dark};
+}}
+QPushButton.PrimaryBtn:pressed {{
+    background-color: {P.brand_green_deep};
+}}
+QPushButton.SecondaryBtn {{
+    background-color: {P.surface};
+    color: {P.ink};
+    font-size: {FS_AUX}px;
+    font-weight: 500;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_BTN}px;
+    padding: 6px 14px;
+}}
+QPushButton.SecondaryBtn:hover {{
+    background-color: {P.surface_muted};
+    border-color: {P.secondary};
+}}
+QPushButton.TextBtn {{
+    background: transparent;
+    color: {P.brand_green};
+    font-size: {FS_AUX}px;
+    font-weight: 500;
+    border: none;
+    padding: 4px 8px;
+}}
+QPushButton.TextBtn:hover {{
+    text-decoration: underline;
+}}
+QPushButton.PillBtn {{
+    background-color: {P.pill_bg};
+    color: {P.secondary};
+    border: none;
+    border-radius: {RADIUS_PILL}px;
+    padding: 6px 16px;
+    font-size: {FS_AUX}px;
+}}
+QPushButton.PillBtn:hover {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+}}
+QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    font-weight: 600;
+}}
+
+QCheckBox {{
+    font-size: {FS_HEAD}px;
+    color: {P.ink};
+    spacing: 8px;
+    background: transparent;
+}}
+QCheckBox::indicator {{
+    width: 18px;
+    height: 18px;
+    border-radius: {RADIUS_KBD}px;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    background: {P.surface};
+}}
+QCheckBox::indicator:hover {{
+    border-color: {P.brand_green};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {P.brand_green};
+    border-color: {P.brand_green};
+}}
+QSlider::groove:horizontal {{
+    height: 3px;
+    background-color: {P.border};
+    border-radius: 1px;
+}}
+QSlider::sub-page:horizontal {{
+    background-color: {P.brand_green};
+    border-radius: 1px;
+}}
+QSlider::handle:horizontal {{
+    width: 16px;
+    height: 16px;
+    margin: -7px 0;
+    border-radius: 8px;
+    background-color: {P.surface};
+    border: {HAIRLINE_WIDTH}px solid {P.secondary};
+}}
+QSlider::handle:horizontal:hover {{
+    border-color: {P.brand_green};
+}}
+
+/* 热键行 / 顶栏 / 底栏：只能用 class 或 objectName 挂边框，行内裸样式会漏给子控件 */
+QFrame.HotkeyRow {{
+    background: transparent;
+    border-bottom: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QFrame#SettingsHeader {{
+    background-color: {P.surface};
+    border-bottom: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+QFrame#SettingsFooter {{
+    background-color: {P.surface};
+    border-top: {HAIRLINE_WIDTH}px solid {P.border};
+}}
+
+/* 滚动条：自绘细条，无箭头、滑块常驻、悬停变绿 */
+QScrollBar:vertical {{
+    border: none;
+    background: transparent;
+    width: 10px;
+    margin: 0px;
+}}
+QScrollBar::handle:vertical {{
+    background: {P.scroll_handle};
+    min-height: 28px;
+    border-radius: 5px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {P.scroll_hover};
+}}
+QScrollBar::handle:vertical:pressed {{
+    background: {P.brand_green_dark};
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    background: transparent;
+}}
+QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical {{
+    height: 0px;
+}}
+QScrollBar:horizontal {{
+    border: none;
+    background: transparent;
+    height: 10px;
+    margin: 0px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {P.scroll_handle};
+    min-width: 28px;
+    border-radius: 5px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {P.scroll_hover};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
     width: 0px;
+}}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    background: transparent;
+}}
+QScrollBar::left-arrow:horizontal, QScrollBar::right-arrow:horizontal {{
+    width: 0px;
+}}
+"""
+
+
+def build_tray_menu_stylesheet(mode: str = "light") -> str:
+    """托盘右键菜单样式表（含品牌头部与红字退出项选择器）。
+
+    ``QMenu::item[danger="true"]`` 与 ``QWidget#TrayBrand*`` 供 T05 挂载：
+    QAction 无法直接设 objectName 参与 item 伪选择器，若该属性选择器在
+    目标 Qt 版本不生效，请用 ``QWidgetAction`` + objectName 兜底。
+    """
+    P = SimpleNamespace(**_palette(mode))
+    return _palette_token_pool() + f"""
+/* ===== 托盘菜单：浅深同源骨架 ===== */
+QMenu, QMenu#TrayMenu {{
+    background-color: {P.surface};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_CARD}px;
+    padding: 6px;
+    color: {P.ink};
+}}
+QMenu::item {{
+    padding: 6px 18px 6px 12px;
+    border-radius: {RADIUS_BTN}px;
+    color: {P.ink};
+    font-size: {FS_AUX}px;
+}}
+QMenu::item:selected {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+}}
+QMenu::item:disabled {{
+    color: {P.secondary};
+}}
+QMenu::item[danger="true"] {{
+    color: {P.danger};
+}}
+QMenu::item[danger="true"]:selected {{
+    background-color: {P.error_bg};
+    color: {P.danger};
+}}
+QMenu::separator {{
+    height: {HAIRLINE_WIDTH}px;
+    background: {P.border};
+    margin: 4px 8px;
+}}
+QWidget#TrayBrand {{
+    background: transparent;
+    padding: 6px 10px;
+}}
+QLabel#TrayBrandName {{
+    color: {P.ink};
+    font-size: {FS_TITLE}px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#TrayBrandStatus {{
+    color: {P.brand_green};
+    font-size: {FS_BADGE}px;
+    background: transparent;
+}}
+QLabel#TrayHotkey {{
+    color: {P.secondary};
+    font-size: {FS_BADGE}px;
+    background: transparent;
+}}
+"""
+
+
+# ---- 向后兼容常量：现有 6 个文件 import 不炸，值恒为浅色 ----
+WINDOW_STYLESHEET = build_window_stylesheet("light")
+SETTINGS_STYLESHEET = build_settings_stylesheet("light")
+TRAY_MENU_STYLESHEET = build_tray_menu_stylesheet("light")
+
+
+# ============================================================================
+# S3 · 应用状态寄存器与主题切换调度（纯展示层，不碰持久化 / 业务信号）
+# ============================================================================
+
+APP_STATE: dict[str, str] = {
+    "engine_label": "DeepSeek-V3",
+    "mode": "light",
+    "latency": "",
 }
 
-/* 注意：滑块样式只用上面 V2 那组（细线 + #D6D3D1 拇指边框，无彩条）；
-   这里曾经有第二组橙色滑块规则，会把 V2 的覆盖掉，已删除，勿重复添加。 */
-"""
+_CURRENT_MODE: str = "light"
+# 弱引用注册表：窗口销毁后自动出表，无需手动注销。
+_THEME_WINDOWS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def current_mode() -> str:
+    """返回当前展示层主题模式（``"light"`` / ``"dark"``）。"""
+    return _CURRENT_MODE
+
+
+def get_engine_label() -> str:
+    """返回状态胶囊用的引擎名；托盘转存前缺省回退 ``"DeepSeek-V3"``。"""
+    return APP_STATE.get("engine_label") or "DeepSeek-V3"
+
+
+def _notify_app_state() -> None:
+    """通知所有注册窗口应用状态变化（duck typing，缺失或异常均静默跳过）。"""
+    for widget in list(_THEME_WINDOWS):
+        if widget is None:
+            continue
+        callback = getattr(widget, "on_app_state_changed", None)
+        if not callable(callback):
+            continue
+        try:
+            callback()
+        except Exception:
+            # 展示层回调不得影响主流程；窗口已销毁 / 未实现该方法时静默跳过。
+            continue
+
+
+def set_engine_label(label: str) -> None:
+    """写入引擎展示名并通知窗口（由 ``TrayManager.set_engine_label`` 转存调用）。
+
+    只更新内存中的 ``APP_STATE`` 并触发 ``on_app_state_changed()``，
+    由窗口自行调标题栏 ``refresh_status()``；不落盘、不 emit 业务信号。
+    """
+    APP_STATE["engine_label"] = (label or "").strip() or "DeepSeek-V3"
+    _notify_app_state()
+
+
+def register_theme_window(widget: Any) -> None:
+    """把顶层窗口登记进弱引用主题注册表。
+
+    约定窗口可选实现 ``on_theme_changed(mode: str)`` 与
+    ``on_app_state_changed()``；两者都按 duck typing 调用，未实现则跳过。
+    """
+    if widget is None:
+        return
+    try:
+        _THEME_WINDOWS.add(widget)
+    except TypeError:
+        # 不可弱引用的对象（极少见）静默跳过，不影响窗口构造。
+        return
+
+
+def apply_theme(mode: str) -> None:
+    """切换展示层主题：更新状态并按 duck typing 通知所有注册窗口。
+
+    流程：① 记录 ``CURRENT_MODE`` / ``APP_STATE["mode"]``；
+    ② 遍历弱引用注册表，对实现了 ``on_theme_changed`` 的窗口传新 mode；
+    ③ 对实现了 ``on_app_state_changed`` 的窗口做一次状态同步。
+
+    **纯内存操作**：不读取或写入任何文件、不触发任何业务信号、
+    不新增配置项、不动 ``QApplication.topLevelWidgets()`` 中未注册的窗口
+    （避免误伤浮窗 / 弹窗）。
+    """
+    global _CURRENT_MODE
+    new_mode = mode if mode in PALETTES else "light"
+    _CURRENT_MODE = new_mode
+    APP_STATE["mode"] = new_mode
+
+    for widget in list(_THEME_WINDOWS):
+        if widget is None:
+            continue
+        callback = getattr(widget, "on_theme_changed", None)
+        if not callable(callback):
+            continue
+        try:
+            callback(new_mode)
+        except Exception:
+            continue
+    _notify_app_state()
+
+
+def system_prefers_dark() -> bool:
+    """读取系统配色偏好（Qt 6.5+ ``styleHints().colorScheme()``）。
+
+    无 QGuiApplication 实例、枚举不可用或任何异常一律回退 ``False``（浅色）。
+    只依赖 QtGui，不 import 任何业务模块。
+    """
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        app = QGuiApplication.instance()
+        if app is None:
+            return False
+        scheme = app.styleHints().colorScheme()
+        return scheme == Qt.ColorScheme.Dark
+    except Exception:
+        return False

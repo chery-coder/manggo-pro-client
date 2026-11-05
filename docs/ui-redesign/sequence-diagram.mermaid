@@ -1,0 +1,80 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant S as SettingsWindow
+    participant T as theme.py
+    participant R as 主题注册表
+    participant M as MainWindow
+    participant TB as CustomTitleBar
+    participant W as 顶层窗口
+    participant HW as HistoryWindow
+    participant DB as core.database.db (只读)
+    participant C as HistoryCard
+    participant D as HistoryDetailPanel
+
+    rect rgb(236, 253, 245)
+    Note over U,D: 链路一 · 主题切换（浅 ↔ 深）
+    U->>S: 点选「深色」单选按钮
+    S->>S: _on_theme_selected("dark")
+    Note over S: 不写 config / 不 emit config_changed / 不调 _mark_dirty
+    S->>T: apply_theme("dark")
+    T->>T: CURRENT_MODE = "dark"
+    T->>R: 遍历弱引用注册表
+    R-->>T: MainWindow
+    T->>M: on_theme_changed("dark")
+    M->>T: build_window_stylesheet("dark")
+    T-->>M: 深色 QSS（与浅色同源骨架）
+    M->>M: setStyleSheet(深色QSS + combo_arrow_stylesheet())
+    M->>TB: set_dark(True)
+    TB->>TB: 胶囊深绿底浅绿字 / 标题白字 / 左橙圆 M
+    M->>M: 双栏·词汇卡·润色徽标·底栏按 PALETTES["dark"] 重设
+    M->>M: style().polish() 重绘
+    M-->>U: 页 2 深色工作台（与页 1 布局同构）
+    Note over T,M: 离屏夹具可直接调 apply_theme("dark")；main.py 全程零参与
+    end
+
+    rect rgb(247, 247, 248)
+    Note over U,W: 链路二 · 自绘标题栏 拖拽 / 最小化 / 关闭
+    U->>TB: 标题栏空白处按下左键
+    TB->>TB: mousePressEvent 记录 _drag_origin
+    U->>TB: 移动鼠标
+    TB->>W: move(globalPos - _drag_origin)
+    U->>TB: 松开左键
+    TB->>TB: mouseReleaseEvent 清零
+    U->>TB: 双击标题栏空白处
+    TB->>W: _toggle_maximize() showMaximized / showNormal
+    U->>TB: 点黄圆点 TitleDotMin
+    TB->>W: showMinimized()
+    U->>TB: 点绿圆点 TitleDotMax
+    TB->>W: _toggle_maximize()
+    U->>TB: 点红圆点 TitleDotClose
+    TB->>W: close() 仅隐藏，不调 QApplication.quit()
+    Note over TB,W: flags 在各窗口 __init__ 内设置：macOS 去全屏 → Frameless → setWindowTitle；禁止 Qt.Tool/SubWindow
+    end
+
+    rect rgb(255, 247, 237)
+    Note over U,DB: 链路三 · 历史卡片选中 → 详情刷新（含星标）
+    U->>HW: 打开窗口 / 搜索 / 切筛选胶囊
+    HW->>HW: _on_filter_changed → chk_starred_only.setChecked
+    HW->>DB: list_records(keyword, only_starred)
+    DB-->>HW: List[Dict] id/source_text/target_text/source_type/is_starred/created_at
+    opt 「截图」胶囊
+        HW->>HW: 展示层本地过滤 source_type == "ocr"（不动 core）
+    end
+    HW->>C: _render_cards 逐条 new HistoryCard(record)
+    U->>C: 点击卡片
+    C->>HW: clicked(record)
+    HW->>C: set_selected(True) → 2px 绿边 + 极浅绿底
+    HW->>D: set_record(record)
+    D->>D: 渲染 生词本徽标 / 创建时间 / 英文原文 / AI 润色卡 / 艾宾浩斯条
+    D-->>U: 右栏详情（长文本换行不截断）
+    U->>C: 点右上星标
+    C->>HW: star_clicked(rec_id)
+    HW->>DB: toggle_star(rec_id)（与现状同一调用）
+    DB-->>HW: bool 新状态
+    HW->>C: set_starred(new) → 橙实心 / 灰空心
+    opt 详情正显示该条
+        HW->>D: set_record(更新后的 record)
+    end
+    Note over HW,DB: 清空 / 导入 / showEvent 仍调既有方法；core 与 main.py 零改动
+    end

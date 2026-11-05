@@ -1,6 +1,18 @@
 """
 现代化偏好设置中心 (Manggo Pro Preferences)
-采用现代卡片式与侧边导航布局，具备精致的芒果琥珀主题视觉、服务商一键预设与状态监控。
+采用 6 页切页 + 自绘标题栏 + 卡片化导航布局，具备绿主色 / 橙点缀视觉、
+服务商卡片一键预设与状态监控。
+
+设计要点（T03，下游 T04/T05 请按此约定接线）：
+- ``QStackedWidget`` 6 页替换单页滚动；导航选中态由 ``NavItemWidget``
+  自绘（``setItemWidget`` 后 ``::item:selected`` QSS 失效）。
+- 所有业务方法与既有控件属性名保持不变：``_load_values`` /
+  ``_gather_config`` / ``_connect_dirty_signals`` / ``_save_and_apply`` /
+  在线更新方法组 / 热键编辑方法组全部零改动或仅视觉改写。
+- 主题三选是纯展示层：只调 ``theme.apply_theme()``，不写 config、
+  不 emit ``config_changed``、不接 ``_connect_dirty_signals``。
+- 公共 QSS 内不出现橙色十六进制字面量，橙点缀一律走
+  ``theme.WARM_ACCENT`` 常量（行内样式）或 QPainter。
 """
 import os
 import sys
@@ -15,7 +27,8 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QComboBox, QSpinBox, QSlider, QPushButton, QCheckBox, QFrame,
     QTextEdit, QStackedWidget, QListWidget, QListWidgetItem,
-    QGraphicsDropShadowEffect, QScrollArea, QSizePolicy, QListView
+    QGraphicsDropShadowEffect, QScrollArea, QSizePolicy, QListView,
+    QButtonGroup, QRadioButton, QTextBrowser,
 )
 from PySide6.QtGui import QFont, QIcon, QColor, QPainter, QPixmap
 import pyperclip
@@ -30,7 +43,10 @@ from core.hotkeys import (
 from core.platform import IS_WINDOWS, IS_MAC, IS_LINUX
 from ui import theme
 from ui import themed_dialog
+from ui import icons
 from ui.theme import SETTINGS_STYLESHEET
+from ui.title_bar import CustomTitleBar
+from ui.components import make_section_bar, make_provider_card
 from ui.update_dialog import UpdateDialog
 from core.logging import error as _log_error, debug as _log_debug
 from core.version import get_version, get_channel
@@ -200,6 +216,7 @@ def save_config(cfg: dict) -> bool:
             _log_debug("CONFIG", f"tmp cleanup failed: {e}")
         return False
 
+
 class TranslationTestDialog(QDialog):
     """
     对标原版 Manggo 软件视觉规范的翻译通道测试与诊断面板
@@ -360,11 +377,13 @@ class TranslationTestDialog(QDialog):
         footer.addWidget(btn_confirm)
         root.addLayout(footer)
 
+
 def _create_label(text: str, css_class: str = "", parent=None) -> QLabel:
     lbl = QLabel(text, parent)
     if css_class:
         lbl.setProperty("class", css_class)
     return lbl
+
 
 def setup_modern_combobox(combo: QComboBox):
     """消除 QComboBox 在 Windows 上的黑色边框与暗黑容器背景，呈现柔和纯白现代弹层"""
@@ -376,6 +395,7 @@ def setup_modern_combobox(combo: QComboBox):
     if popup:
         popup.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
         popup.setAttribute(Qt.WA_TranslucentBackground)
+
 
 def _qt_key_name(key: int):
     """把 Qt 按键码转成热键主键名；不支持的键返回 None。"""
@@ -494,6 +514,122 @@ QComboBox::down-arrow {{
 """
 
 
+# ============================================================================
+# T03 · 6 页切页常量与导航组件
+# ============================================================================
+
+_WINDOW_TITLE = "偏好设置 · Manggo Pro Preferences"
+
+# 6 页 → 原 4 个 section key 的 OR 映射（沿用 core/settings_search.py，不改 core）。
+PAGE_SEARCH_KEYS: list[list[str]] = [
+    ["about"],                 # 0 常规偏好
+    ["hotkeys", "trigger"],    # 1 快捷键管理（含触发特性）
+    ["engine"],                # 2 AI 翻译通道
+    ["about", "hotkeys"],      # 3 截图 & OCR
+    ["hotkeys", "about"],      # 4 语音听写输入
+    ["about", "engine"],       # 5 关于与在线更新
+]
+
+# 导航图标色（按设计稿：灰 / 橙 / 绿 / 蓝 / 紫 / 蓝；橙走 theme.WARM_ACCENT 常量）。
+_NAV_BLUE = "#3B82F6"
+_NAV_PURPLE = "#8B5CF6"
+
+_NAV_ITEMS: list[tuple[str, str, str, str]] = [
+    ("sliders", "常规偏好", "开机启动 · 外观主题", theme.SECONDARY),
+    ("keyboard", "快捷键管理", "3 连空格 · 全局热键", theme.WARM_ACCENT),
+    ("sparkle", "AI 翻译通道", "DeepSeek · 通义 · 本地", theme.BRAND_GREEN),
+    ("frame", "截图 & OCR", "RapidOCR 本地离线引擎", _NAV_BLUE),
+    ("mic", "语音听写输入", "Alt+Space 实时灵动收音", _NAV_PURPLE),
+    ("info", "关于与在线更新", "SHA256 安全校验 · 自动更新", _NAV_BLUE),
+]
+
+# 3 张服务商卡：preset_key 必须与 PRESETS 的 key 精确一致，
+# 供 _on_provider_selected() 反查 cmb_preset.setCurrentIndex() → 既有 _apply_preset()。
+_PROVIDERS: list[tuple[str, str, str, str, str]] = [
+    ("DeepSeek V3 / R1", "极高性价比与卓越的中文润色质量", "186ms",
+     "bolt", "DeepSeek (官方)"),
+    ("阿里通义千问 (Qwen-Max)", "国内稳定直连，无网络墙限制", "145ms",
+     "diamond", "通义千问 (DashScope)"),
+    ("Ollama 本地", "本地离线运行，数据不出设备，零 API 成本", "—",
+     "terminal", "本地 Ollama (Qwen2.5)"),
+]
+
+
+class NavItemWidget(QWidget):
+    """左侧导航的双行项：彩色线性图标 + 主标题 + 灰色副标题。
+
+    ``QListWidget.setItemWidget()`` 后 ``::item:selected`` 的 QSS 不作用于
+    itemWidget，选中态必须由本类 ``set_selected()`` 用属性选择器 + polish
+    自绘（QSS 见 ``theme.build_settings_stylesheet`` 的
+    ``QWidget#NavItemWidget[selected="true"]``）。
+    """
+
+    def __init__(self, icon_kind: str, title: str, subtitle: str,
+                 icon_color: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("NavItemWidget")
+        self.setProperty("selected", "false")
+        self._icon_kind = icon_kind
+        self._icon_color = icon_color
+        self._selected = False
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(10, 6, 8, 6)
+        root.setSpacing(10)
+
+        self._icon = QLabel(self)
+        self._icon.setObjectName("NavItemIcon")
+        self._icon.setFixedSize(18, 18)
+        self._icon.setScaledContents(True)
+        root.addWidget(self._icon, 0, Qt.AlignVCenter)
+
+        text_box = QWidget(self)
+        text_box.setObjectName("NavItemText")
+        t_layout = QVBoxLayout(text_box)
+        t_layout.setContentsMargins(0, 0, 0, 0)
+        t_layout.setSpacing(1)
+
+        self._title = QLabel(title, text_box)
+        self._title.setObjectName("NavItemTitle")
+        t_layout.addWidget(self._title)
+
+        self._subtitle = QLabel(subtitle, text_box)
+        self._subtitle.setObjectName("NavItemSubtitle")
+        t_layout.addWidget(self._subtitle)
+
+        root.addWidget(text_box, 1)
+        self.apply_mode(theme.current_mode())
+
+    # ------------------------------------------------------------------
+    # 选中态 / 主题
+    # ------------------------------------------------------------------
+    def set_selected(self, on: bool) -> None:
+        """设置选中态：属性选择器 + polish；同时把主标题切成绿字加粗。"""
+        self._selected = bool(on)
+        self.setProperty("selected", "true" if self._selected else "false")
+        P = theme.PALETTES.get(theme.current_mode(), theme.PALETTES["light"])
+        color = P["brand_green_deep"] if self._selected else P["ink"]
+        weight = 700 if self._selected else 600
+        self._title.setStyleSheet(
+            f"color: {color}; font-size: {theme.FS_HEAD}px; "
+            f"font-weight: {weight}; background: transparent;"
+        )
+        self.style().polish(self)
+
+    def apply_mode(self, mode: str) -> None:
+        """主题切换时刷新行内字色与图标（行内样式不随 QSS 自动变）。"""
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        self._subtitle.setStyleSheet(
+            f"color: {P['secondary']}; font-size: {theme.FS_BADGE}px; "
+            "background: transparent;"
+        )
+        self._icon.setPixmap(
+            icons.create_line_icon(self._icon_kind, self._icon_color, 18)
+            .pixmap(QSize(18, 18))
+        )
+        self.set_selected(self._selected)
+
+
 class SettingsWindow(QWidget):
     config_changed = Signal(dict)
     open_main_requested = Signal()
@@ -504,11 +640,13 @@ class SettingsWindow(QWidget):
             # macOS：工具窗不需要全屏；全屏后原生标题栏隐藏，用户会觉得
             # “关不掉”（须悬停顶部或 Ctrl+Cmd+F 退出），故直接去掉全屏按钮。
             self.setWindowFlags(self.windowFlags() & ~Qt.WindowFullscreenButtonHint)
+        self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint)
+        self.setWindowTitle(_WINDOW_TITLE)
         self.setObjectName("SettingsWindow")
-        self.setWindowTitle("Manggo Pro - 偏好设置")
-        self.resize(860, 640)
-        self.setMinimumSize(760, 600)
-        self.setStyleSheet(SETTINGS_STYLESHEET + _checked_indicator_stylesheet() + _combo_arrow_stylesheet())
+        self.resize(1120, 780)
+        self.setMinimumWidth(900)
+        self._mode = theme.current_mode()
+        self.setStyleSheet(self._build_stylesheet(self._mode))
 
         self.config = load_config()
         # 后台翻译线程持有列表（见 ui/translate_worker.start_translate）。
@@ -516,9 +654,24 @@ class SettingsWindow(QWidget):
         # _load_values 期间的控件赋值不算“未保存更改”。
         self._loading = True
 
+        # 展示层状态（不进 config、不 emit config_changed）。
+        self._theme_ui_ready = False
+        self._provider_cards: list[QFrame] = []
+        self._nav_item_widgets: list[NavItemWidget] = []
+
+        self.title_bar = CustomTitleBar(
+            self, _WINDOW_TITLE,
+            status_text="",
+            dark=(self._mode == "dark"),
+            window=self,
+        )
+
         self._init_ui()
         self._load_values()
         self._loading = False
+        self._theme_ui_ready = True
+
+        theme.register_theme_window(self)
 
         # 在线更新状态（静默备包流程，见 _handle_release 起的方法组）。
         self._update_worker = None
@@ -529,110 +682,202 @@ class SettingsWindow(QWidget):
         if get_channel() != "源码运行":
             QTimer.singleShot(6000, self._auto_check_update)
 
+    # ------------------------------------------------------------------
+    # 样式：公共骨架 + 本窗口独有 objectName 规则（浅深同源）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _extra_stylesheet(mode: str) -> str:
+        """设置窗口独有的 objectName 限定规则。
+
+        所有容器 border / padding 都由 objectName 选择器限定，绝不裸写，
+        避免漏给子控件（施工图 §6.6）。浅深用同一骨架 + PALETTES 注入。
+        """
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        return f"""
+QWidget#NavPaneHeader {{ background: transparent; border: none; }}
+QFrame#NavHeaderDivider {{
+    background-color: {P['border']};
+    min-height: {theme.HAIRLINE_WIDTH}px;
+    max-height: {theme.HAIRLINE_WIDTH}px;
+}}
+QWidget#NavItemText {{ background: transparent; border: none; }}
+QLabel#NavItemIcon {{ background: transparent; border: none; }}
+QFrame#GeneralCard, QFrame#ConnCard, QFrame#AboutCard,
+QFrame#PlaceholderCard, QFrame#HotkeyCard, QFrame#TriggerCard,
+QFrame#ProviderRow, QWidget#AdvancedPane {{
+    background-color: transparent;
+    border: none;
+}}
+QFrame#GeneralCard, QFrame#ConnCard, QFrame#AboutCard,
+QFrame#PlaceholderCard, QFrame#HotkeyCard, QFrame#TriggerCard {{
+    background-color: {P['card_bg']};
+    border: {theme.HAIRLINE_WIDTH}px solid {P['card_border']};
+    border-radius: {theme.RADIUS_CARD}px;
+}}
+QScrollArea#CardList {{ background: transparent; border: none; }}
+QFrame#NotesBlock {{
+    background-color: {P['surface_muted']};
+    border-radius: {theme.RADIUS_INPUT}px;
+}}
+QLabel#WarnHint {{
+    background-color: {P['brand_green_soft']};
+    color: {theme.WARM_ACCENT};
+    border-radius: {theme.RADIUS_BTN}px;
+    padding: 4px {theme.SPACE_CTRL}px;
+    font-size: {theme.FS_BADGE}px;
+    font-weight: 600;
+}}
+QPushButton#AdvancedToggle {{
+    background: transparent;
+    border: none;
+    color: {P['secondary']};
+    font-size: {theme.FS_AUX}px;
+    text-align: left;
+    padding: 4px 0px;
+}}
+QPushButton#AdvancedToggle:hover {{ color: {P['brand_green_deep']}; }}
+QLabel#VersionLine {{
+    color: {P['secondary']};
+    font-size: {theme.FS_AUX}px;
+    background: transparent;
+}}
+QLabel#ShaHint {{
+    color: {P['secondary']};
+    font-size: {theme.FS_BADGE}px;
+    background: transparent;
+}}
+QLabel#UpdateTitle {{
+    color: {P['ink']};
+    font-size: {theme.FS_TITLE}px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#FieldTitle {{
+    color: {P['ink']};
+    font-size: {theme.FS_HEAD}px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#FieldDesc, QLabel#RowDesc {{
+    color: {P['secondary']};
+    font-size: {theme.FS_AUX}px;
+    background: transparent;
+}}
+QLabel#HotkeyName {{
+    color: {P['ink']};
+    font-size: {theme.FS_HEAD}px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#HotkeyBadge {{
+    background-color: {P['surface_muted']};
+    color: {P['ink']};
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: {theme.FS_BADGE}px;
+    font-family: {theme.FONT_MONO};
+}}
+QLabel#HotkeyHint {{
+    color: {P['brand_green']};
+    font-size: {theme.FS_AUX}px;
+    background: transparent;
+}}
+QLabel#AboutNote, QLabel#StatusKey {{
+    color: {P['secondary']};
+    font-size: {theme.FS_AUX}px;
+    background: transparent;
+}}
+QLabel#StatusVal {{
+    color: {P['brand_green_deep']};
+    font-size: {theme.FS_AUX}px;
+    font-weight: 700;
+    background: transparent;
+}}
+QLabel#AppName {{
+    color: {P['brand_green']};
+    font-size: {theme.FS_TITLE}px;
+    font-weight: 700;
+    background: transparent;
+}}
+"""
+
+    def _build_stylesheet(self, mode: str) -> str:
+        """设置窗口样式表：公共骨架 + 独有规则 + 勾选框/下拉箭头 + 箭头兜底。"""
+        return (
+            theme.build_settings_stylesheet(mode)
+            + self._extra_stylesheet(mode)
+            + _checked_indicator_stylesheet()
+            + _combo_arrow_stylesheet()
+            + theme.combo_arrow_stylesheet()
+        )
+
+    # ------------------------------------------------------------------
+    # 布局：CustomTitleBar + NavPane + QStackedWidget(6 页) + Footer
+    # ------------------------------------------------------------------
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
+        # 第 0 行：自绘标题栏（无边框窗口的拖拽 / 最小化 / 关闭）。
+        root_layout.addWidget(self.title_bar, 0)
 
-        # 1. 顶部 Header 栏（V2：标题 + 搜索 + 打开主工作台；运行中状态
-        # 不放这里——暂停状态在托盘手里，设置页拿不到，接它要改主程序
-        # 状态管线，不属于纯布局范围；通道信息在引擎分区第一行可见。）
-        header = QFrame(self)
-        header.setFixedHeight(64)
-        header.setObjectName("SettingsHeader")
-        h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(28, 0, 28, 0)
-
-        lbl_title = QLabel("偏好设置", header)
-        lbl_title.setFont(QFont("Microsoft YaHei", 16, QFont.Bold))
-        lbl_title.setStyleSheet(f"color: {theme.INK};")
-        h_layout.addWidget(lbl_title)
-
-        lbl_wordmark = QLabel("Manggo Pro", header)
-        lbl_wordmark.setStyleSheet(f"color: {theme.WARM_GRAY}; font-size: 13px; margin-left: 6px;")
-        h_layout.addWidget(lbl_wordmark)
-
-        h_layout.addStretch()
-
-        self._search = QLineEdit(header)
-        self._search.setProperty("class", "SearchBox")
-        self._search.setPlaceholderText("搜索设置")
-        self._search.setFixedWidth(200)
-        self._search.textChanged.connect(self._apply_search)
-        h_layout.addWidget(self._search)
-
-        self.btn_go_main = QPushButton("打开主工作台 (Alt+M)", header)
-        self.btn_go_main.setProperty("class", "SecondaryBtn")
-        self.btn_go_main.clicked.connect(self.open_main_requested.emit)
-        h_layout.addWidget(self.btn_go_main)
-
-        root_layout.addWidget(header)
-
-        # 2. 中间主体区（V2：左侧分区导航 + 右侧单页滚动，不再切页）
         body = QWidget(self)
+        body.setObjectName("SettingsBody")
         b_layout = QHBoxLayout(body)
         b_layout.setContentsMargins(0, 0, 0, 0)
         b_layout.setSpacing(0)
 
-        # 侧边栏：只剩标题文字，不要下面那行小字。
-        self.nav_list = QListWidget(body)
-        self.nav_list.setObjectName("NavList")
-        self.nav_list.setFixedWidth(168)
-        self._nav_keys = ["engine", "trigger", "hotkeys", "about"]
-        for title in ["翻译通道", "触发方式", "全局热键", "关于与状态"]:
-            self.nav_list.addItem(QListWidgetItem(title))
-        self.nav_list.setCurrentRow(0)
-        self.nav_list.currentRowChanged.connect(self._on_nav_changed)
-        b_layout.addWidget(self.nav_list)
+        nav_pane = self._build_nav_pane(body)
+        b_layout.addWidget(nav_pane)
 
-        # 单页滚动区：四个分区按使用频率排，一页看完。
-        self._scroll = QScrollArea(body)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.NoFrame)
-        self._scroll.setStyleSheet("background: transparent;")
-        content = QWidget()
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(4, 20, 28, 20)
-        content_layout.setSpacing(30)
+        self.stack = QStackedWidget(body)
+        self.stack.setObjectName("SettingsStack")
+        b_layout.addWidget(self.stack, 1)
 
-        self._sections = []
+        # 6 页：每页用 QScrollArea 包裹一个内容 QWidget。
         builders = [
-            ("engine", "翻译通道", "选择翻译通道，配置大模型 API 参数；内置通道开箱即用，无需 Key。", self._build_engine_tab),
-            ("trigger", "触发方式", "连击空格就地转译的开关与灵敏度。", self._build_trigger_tab),
-            ("hotkeys", "全局热键", "点组合键可直接修改，保存后立即生效。", self._build_hotkeys_tab),
-            ("about", "关于与状态", "版本、更新、开机自启与各模块运行状态。", self._build_about_tab),
+            ("general", self._build_general_tab),
+            ("hotkeys", self._build_hotkeys_page),
+            ("engine", self._build_engine_tab),
+            ("ocr", self._build_ocr_tab),
+            ("voice", self._build_voice_tab),
+            ("about", self._build_about_tab),
         ]
-        for key, title, desc, builder in builders:
-            section = QWidget()
-            s_layout = QVBoxLayout(section)
-            s_layout.setContentsMargins(0, 0, 0, 0)
-            s_layout.setSpacing(8)
-            lbl_head = QLabel(title)
-            lbl_head.setProperty("class", "SectionHead")
-            lbl_head.setStyleSheet("padding-left: 24px;")
-            s_layout.addWidget(lbl_head)
-            lbl_desc = QLabel(desc)
-            lbl_desc.setProperty("class", "SectionDesc")
-            lbl_desc.setStyleSheet("padding-left: 24px;")
-            lbl_desc.setWordWrap(True)
-            s_layout.addWidget(lbl_desc)
-            s_layout.addWidget(builder())
-            content_layout.addWidget(section)
-            self._sections.append((key, section))
-        content_layout.addStretch()
+        self._sections = []
+        for index, (page_key, builder) in enumerate(builders):
+            scroll = QScrollArea()
+            scroll.setObjectName("CardList")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            content = builder()
+            scroll.setWidget(content)
+            self.stack.addWidget(scroll)
+            keys = PAGE_SEARCH_KEYS[index]
+            nav_item = self._nav_item_widgets[index]
+            self._sections.append((page_key, keys, scroll, nav_item))
 
         self._no_result = QLabel("没有找到相关设置，换个词试试。")
-        self._no_result.setStyleSheet(f"color: {theme.WARM_GRAY}; font-size: 13px; padding-left: 24px;")
+        self._no_result.setObjectName("NoResultHint")
+        self._no_result.setStyleSheet(
+            f"color: {theme.WARM_GRAY}; font-size: {theme.FS_BADGE}px; "
+            "background: transparent; padding: 8px 12px;"
+        )
+        self._no_result.setWordWrap(True)
         self._no_result.setVisible(False)
-        content_layout.addWidget(self._no_result)
+        nav_pane.layout().addWidget(self._no_result)
 
-        self._scroll.setWidget(content)
-        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        self.nav_list.currentRowChanged.connect(self._on_nav_changed)
+        # QStackedWidget 切页后不再需要「滚动锚点反向高亮」：连接已删除，
+        # _on_scroll_changed 保留空壳以免历史接线误接。
         self._navigating = False
-        b_layout.addWidget(self._scroll, 1)
+        self.nav_list.setCurrentRow(0)
+        self.stack.setCurrentIndex(0)
+        self._sync_nav_selection(0)
+
         root_layout.addWidget(body, 1)
 
-        # 3. 底部操作栏（主按钮按用户定保持琥珀色 PrimaryBtn）
+        # 底部操作栏：主按钮 PrimaryBtn 已随 token 自动变绿。
         footer = QFrame(self)
         footer.setFixedHeight(62)
         footer.setObjectName("SettingsFooter")
@@ -663,52 +908,81 @@ class SettingsWindow(QWidget):
         root_layout.addWidget(footer)
         self._connect_dirty_signals()
 
+    def _build_nav_pane(self, parent: QWidget) -> QWidget:
+        """左侧导航：头部「系统偏好配置 / V1.2」+ 6 项 NavItemWidget。"""
+        nav_pane = QWidget(parent)
+        nav_pane.setObjectName("NavPane")
+        nav_pane.setFixedWidth(230)
+        layout = QVBoxLayout(nav_pane)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(nav_pane)
+        header.setObjectName("NavPaneHeader")
+        header.setFixedHeight(52)
+        h_layout = QHBoxLayout(header)
+        h_layout.setContentsMargins(20, 0, 20, 0)
+        lbl_head = QLabel("系统偏好配置", header)
+        lbl_head.setProperty("class", "SectionHead")
+        h_layout.addWidget(lbl_head)
+        h_layout.addStretch(1)
+        lbl_ver = QLabel("V1.2", header)
+        lbl_ver.setObjectName("NavVersion")
+        h_layout.addWidget(lbl_ver)
+        layout.addWidget(header)
+
+        divider = QFrame(nav_pane)
+        divider.setObjectName("NavHeaderDivider")
+        divider.setFixedHeight(theme.HAIRLINE_WIDTH)
+        layout.addWidget(divider)
+
+        self.nav_list = QListWidget(nav_pane)
+        self.nav_list.setObjectName("NavList")
+        self.nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for icon_kind, title, subtitle, color in _NAV_ITEMS:
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(206, 56))
+            self.nav_list.addItem(item)
+            widget = NavItemWidget(icon_kind, title, subtitle, color)
+            self.nav_list.setItemWidget(item, widget)
+            self._nav_item_widgets.append(widget)
+        layout.addWidget(self.nav_list, 1)
+        return nav_pane
+
     def _on_nav_changed(self, idx: int):
-        """点左侧分区：滚到对应分区（锚点，不是切页）。"""
-        # 导航在分区建好之前就会触发一次初始选中，先放行。
-        if not hasattr(self, "_sections"):
+        """点左侧导航：切换 QStackedWidget 页 + 同步选中态。"""
+        # 6 页和导航项都建好后才会触发；构造期的提前触发先放行。
+        if not hasattr(self, "stack") or not hasattr(self, "_nav_item_widgets"):
             return
-        if idx < 0 or idx >= len(self._sections):
+        if idx < 0 or idx >= self.stack.count():
             return
-        section = self._sections[idx][1]
-        if not section.isVisible():
-            return
-        bar = self._scroll.verticalScrollBar()
-        self._navigating = True
-        try:
-            if section.y() > 0:
-                bar.setValue(section.y())
-            else:
-                self._scroll.ensureWidgetVisible(section)
-        finally:
-            self._navigating = False
+        self.stack.setCurrentIndex(idx)
+        self._sync_nav_selection(idx)
 
     def _on_scroll_changed(self, value: int):
-        """手动滚动时反向高亮左侧分区；锚点跳转触发的滚动不参与。"""
-        if self._navigating:
-            return
-        current = 0
-        for i, (_, section) in enumerate(self._sections):
-            if section.isVisible() and section.y() <= value + 10:
-                current = i
-        if self.nav_list.currentRow() != current:
-            self.nav_list.blockSignals(True)
-            try:
-                self.nav_list.setCurrentRow(current)
-            finally:
-                self.nav_list.blockSignals(False)
+        """6 页切页模型下不再需要滚动锚点反向高亮；保留空壳。"""
+        return
+
+    def _sync_nav_selection(self, idx: int) -> None:
+        """遍历 6 个 itemWidget，用 set_selected() 自绘选中态。"""
+        for i, widget in enumerate(getattr(self, "_nav_item_widgets", [])):
+            widget.set_selected(i == idx)
 
     def _apply_search(self, text: str):
-        """搜索框过滤分区；搜不到时显示一行提示，不留白页。"""
+        """6 页各映射到原 4 个 section key，命中取 OR；过滤导航项并切到首个命中页。"""
         visible_count = 0
-        for i, (key, section) in enumerate(self._sections):
-            visible = section_matches(key, text)
-            section.setVisible(visible)
+        first_hit = -1
+        for i, (_page_key, keys, _page, _nav_item) in enumerate(self._sections):
+            visible = any(section_matches(k, text) for k in keys)
             self.nav_list.item(i).setHidden(not visible)
             if visible:
                 visible_count += 1
+                if first_hit < 0:
+                    first_hit = i
         self._no_result.setVisible(bool(text.strip()) and visible_count == 0)
-        self._scroll.verticalScrollBar().setValue(0)
+        if first_hit >= 0 and text.strip():
+            self.nav_list.setCurrentRow(first_hit)
 
     def _mark_dirty(self):
         if not getattr(self, "_loading", False):
@@ -732,7 +1006,7 @@ class SettingsWindow(QWidget):
     def _set_update_dot(self, visible: bool):
         """关于项右上角的琥珀小圆点：只在检查到新版后出现，
         平时不亮——不做开机自动检查时，不知道有没有新版就不能无故亮点。"""
-        item = self.nav_list.item(3)
+        item = self.nav_list.item(5)
         if visible:
             pixmap = QPixmap(16, 16)
             pixmap.fill(Qt.GlobalColor.transparent)
@@ -746,213 +1020,236 @@ class SettingsWindow(QWidget):
         else:
             item.setIcon(QIcon())
 
-    # ---------------- 分区：触发方式 ----------------
-    def _build_trigger_tab(self) -> QWidget:
-        container = QWidget()
-        l = QVBoxLayout(container)
-        l.setContentsMargins(24, 20, 24, 20)
-        l.setSpacing(16)
+    # ------------------------------------------------------------------
+    # 主题 / 应用状态回调（由 theme.apply_theme 遍历注册表触发）
+    # ------------------------------------------------------------------
+    def on_theme_changed(self, mode: str) -> None:
+        """重设样式表 + 标题栏 + 导航项行内字色/图标 + polish。"""
+        resolved = mode if mode in theme.PALETTES else "light"
+        self._mode = resolved
+        self.setStyleSheet(self._build_stylesheet(resolved))
+        self.title_bar.set_dark(resolved == "dark")
+        for widget in getattr(self, "_nav_item_widgets", []):
+            widget.apply_mode(resolved)
+        self._apply_inline_theme(resolved)
+        self.style().polish(self)
 
-        # 主卡片: 三击空格就地转译
-        card = QFrame()
-        card.setProperty("class", "CardFrame")
-        c_layout = QVBoxLayout(card)
-        c_layout.setContentsMargins(20, 20, 20, 20)
-        c_layout.setSpacing(12)
+    def _apply_inline_theme(self, mode: str) -> None:
+        """刷新窗口内少量行内样式的文字颜色（浅深都要可读）。"""
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        for label in getattr(self, "_inline_desc_labels", []):
+            label.setStyleSheet(
+                f"color: {P['secondary']}; font-size: {theme.FS_AUX}px; "
+                "background: transparent;"
+            )
+        for label in getattr(self, "_inline_title_labels", []):
+            label.setStyleSheet(
+                f"color: {P['ink']}; font-size: {theme.FS_HEAD}px; "
+                "font-weight: 600; background: transparent;"
+            )
 
-        self.chk_triple_space = QCheckBox("启用【连续三次空格】输入框就地转译")
-        self.chk_triple_space.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
-        c_layout.addWidget(self.chk_triple_space)
+    def on_app_state_changed(self) -> None:
+        """应用状态变化回调：引擎名由托盘转存后刷新标题栏状态胶囊。"""
+        self.title_bar.refresh_status()
 
-        if not IS_WINDOWS and not IS_MAC and not IS_LINUX:
-            lbl_platform = QLabel("当前平台暂不支持全局热键与三次空格转译（开发中）；这里的开关是你的偏好，功能上线后即按此生效，托盘因此显示“热键暂不可用”而非“已暂停”。")
-            lbl_platform.setProperty("class", "SectionDesc")
-            lbl_platform.setWordWrap(True)
-            c_layout.addWidget(lbl_platform)
+    def _on_theme_selected(self, mode: str) -> None:
+        """主题三选：纯展示层，只调 apply_theme。不写 config、不 emit 业务信号。"""
+        if not self._theme_ui_ready:
+            return
+        if mode == "system":
+            resolved = "dark" if theme.system_prefers_dark() else "light"
+        else:
+            resolved = mode if mode in theme.PALETTES else "light"
+        theme.apply_theme(resolved)
 
-        lbl_desc = QLabel("在任意软件（微信、Word、浏览器、终端等）中打完中文后，只需连击 3 次空格，即可自动消除空格并将光标前中文直接替换为英文。")
-        lbl_desc.setProperty("class", "SectionDesc")
-        lbl_desc.setWordWrap(True)
-        c_layout.addWidget(lbl_desc)
+    # ------------------------------------------------------------------
+    # 服务商卡 ↔ 既有取值链路（不破坏 _gather_config / _load_values）
+    # ------------------------------------------------------------------
+    def eventFilter(self, obj, event):
+        """服务商卡的点击：Qt 无 QFrame.clicked，用事件过滤器接。"""
+        if event.type() == QEvent.Type.MouseButtonRelease:
+            key = str(obj.property("preset_key") or "")
+            if key:
+                self._on_provider_selected(key)
+                return True
+        return super().eventFilter(obj, event)
 
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet(f"color: {theme.SURFACE_GRAY};")
-        c_layout.addWidget(line)
+    def _on_provider_selected(self, preset_key: str) -> None:
+        """点卡片 → 反查 cmb_preset 索引 → 触发既有 _apply_preset() 填字段。"""
+        idx = self.cmb_preset.findText(preset_key)
+        if idx >= 0:
+            self.cmb_preset.setCurrentIndex(idx)
+            # 已是当前项时 setCurrentIndex 不发信号，手动补一次填值（幂等）。
+            self._apply_preset(idx)
+        self._sync_provider_cards(preset_key)
 
-        # 灵敏度时间调节
-        lbl_interval_title = QLabel("连击灵敏度（相邻空格击键容忍间隔）:")
-        lbl_interval_title.setProperty("class", "FieldLabel")
-        c_layout.addWidget(lbl_interval_title)
+    def _sync_provider_cards(self, forced_key: str = "") -> None:
+        """只读反推选中卡：默认按稿面选中第一张 DeepSeek 卡。"""
+        key = forced_key or self.cmb_preset.currentText()
+        if key not in PRESETS:
+            key = "DeepSeek (官方)"
+        for card in getattr(self, "_provider_cards", []):
+            on = (str(card.property("preset_key") or "") == key)
+            card.setProperty("selected", "true" if on else "false")
+            card.style().polish(card)
 
-        h_slider = QHBoxLayout()
-        self.slider_interval = QSlider(Qt.Horizontal)
-        self.slider_interval.setRange(300, 900)
-        self.slider_interval.setSingleStep(20)
-        # 滑块本体离屏实测只有 15px 高，thumb 实绘 18px（16px + 1px 边框 x2），
-        # 底边被裁；26px 高给 thumb 留足上下边距。
-        self.slider_interval.setMinimumHeight(26)
-
-        self.spn_interval = QSpinBox()
-        self.spn_interval.setRange(300, 900)
-        self.spn_interval.setSingleStep(20)
-        self.spn_interval.setSuffix(" ms")
-        self.spn_interval.setFixedWidth(110)
-
-        # 联动
-        self.slider_interval.valueChanged.connect(self.spn_interval.setValue)
-        self.spn_interval.valueChanged.connect(self.slider_interval.setValue)
-
-        h_slider.addWidget(self.slider_interval, 1)
-        h_slider.addWidget(self.spn_interval)
-        c_layout.addLayout(h_slider)
-
-        lbl_tip = QLabel("推荐值：500 ~ 650 ms。如打字节奏较慢可适当调大，如常误触可适当调小。")
-        lbl_tip.setStyleSheet(f"font-size: 11px; color: {theme.TEXT_FAINT};")
-        c_layout.addWidget(lbl_tip)
-
-        l.addWidget(card)
-
-        # 机制提示：V2 不再是黄色卡片，改成一行素色脚注。
-        # 机制提示：重设计里不再是卡片，是一行素色脚注。
-        tip_card = QFrame()
-        tip_card.setStyleSheet("background: transparent; border: none;")
-        t_l = QVBoxLayout(tip_card)
-        t_l.setContentsMargins(0, 0, 0, 0)
-        lbl_tip_title = QLabel("贴心使用提示")
-        lbl_tip_title.setStyleSheet(f"font-weight: 600; color: {theme.WARM_GRAY}; font-size: 12px;")
-        t_l.addWidget(lbl_tip_title)
-
-        lbl_tip_content = QLabel("1. 支持两种触发模式：已手动划选文本时，连按 3 次空格直接转译选中文本；光标在行尾时，自动捕捉并替换光标前的中文片段。\n2. 转译过程中右下角伴有呼吸气泡通知，不抢占当前焦点，不打断您的打字心流。")
-        lbl_tip_content.setStyleSheet(f"color: {theme.WARM_GRAY}; font-size: 12px; line-height: 1.6;")
-        lbl_tip_content.setWordWrap(True)
-        t_l.addWidget(lbl_tip_content)
-
-        l.addWidget(tip_card)
-        l.addStretch()
-        return container
-
-    # ---------------- 分区：翻译引擎 ----------------
-    # V2：不再包一层自己的 QScrollArea（外层已经是单页滚动，嵌套滚动
-    # 会抢滚轮、压高度），直接返回内容容器；分区标题由外层统一加，
-    # 这里不再重复放一个“选择转译通道模式”标题。
-    def _build_engine_tab(self) -> QWidget:
+    # ------------------------------------------------------------------
+    # page[0] 常规偏好（新增）：搜索 / 主工作台 / 主题三选 / 开机自启 / 更新 / 关于片段
+    # ------------------------------------------------------------------
+    def _build_general_tab(self) -> QWidget:
         container = QWidget()
         l = QVBoxLayout(container)
         l.setContentsMargins(24, 20, 24, 20)
         l.setSpacing(14)
 
-        # 引擎选择卡片
-        card_sel = QFrame()
-        card_sel.setProperty("class", "CardFrame")
-        cs_l = QVBoxLayout(card_sel)
-        cs_l.setContentsMargins(20, 20, 20, 20)
-        cs_l.setSpacing(10)
+        # 顶部搜索框与主工作台按钮：从 64px SettingsHeader 移入本页，
+        # 实例与信号接线一字不改（PRD Q2 / 页 3 验收）。
+        top_row = QHBoxLayout()
+        self._search = QLineEdit(container)
+        self._search.setProperty("class", "SearchBox")
+        self._search.setPlaceholderText("搜索设置")
+        self._search.textChanged.connect(self._apply_search)
+        top_row.addWidget(self._search, 1)
 
-        self.cmb_engine = QComboBox()
-        setup_modern_combobox(self.cmb_engine)
-        self.cmb_engine.addItems([
-            "内置极速通道 (免 API Key，国内毫秒级响应，开箱即用)",
-            "🧠 自定义大模型 Pro 通道 (DeepSeek / 通义千问 / OpenAI / 本地 Ollama)"
-        ])
-        self.cmb_engine.currentIndexChanged.connect(self._on_engine_mode_changed)
-        cs_l.addWidget(self.cmb_engine)
-        l.addWidget(card_sel)
+        self.btn_go_main = QPushButton("打开主工作台 (Alt+M)", container)
+        self.btn_go_main.setProperty("class", "SecondaryBtn")
+        self.btn_go_main.clicked.connect(self.open_main_requested.emit)
+        top_row.addWidget(self.btn_go_main)
+        l.addLayout(top_row)
 
-        # LLM 配置卡片
-        self.card_llm = QFrame()
-        self.card_llm.setProperty("class", "CardFrame")
-        cl_layout = QVBoxLayout(self.card_llm)
-        cl_layout.setContentsMargins(20, 20, 20, 20)
-        cl_layout.setSpacing(12)
+        # 主题三选
+        l.addWidget(make_section_bar("外观主题"))
+        theme_card = QFrame(container)
+        theme_card.setObjectName("GeneralCard")
+        tc_layout = QVBoxLayout(theme_card)
+        tc_layout.setContentsMargins(20, 16, 20, 16)
+        tc_layout.setSpacing(10)
 
-        # 服务商快捷预设
-        h_preset = QHBoxLayout()
-        lbl_preset = QLabel("常用服务商快速填入:")
-        lbl_preset.setProperty("class", "FieldLabel")
-        h_preset.addWidget(lbl_preset)
+        lbl_theme_title = QLabel("界面配色", theme_card)
+        lbl_theme_title.setProperty("class", "FieldLabel")
+        tc_layout.addWidget(lbl_theme_title)
 
-        self.cmb_preset = QComboBox()
-        setup_modern_combobox(self.cmb_preset)
-        self.cmb_preset.addItem("—— 请选择预设模板 ——")
-        for name in PRESETS.keys():
-            self.cmb_preset.addItem(name)
-        self.cmb_preset.currentIndexChanged.connect(self._apply_preset)
-        h_preset.addWidget(self.cmb_preset, 1)
-        cl_layout.addLayout(h_preset)
+        radio_row = QHBoxLayout()
+        radio_row.setSpacing(18)
+        self._theme_group = QButtonGroup(self)
+        self._theme_group.setExclusive(True)
+        for index, (label, mode) in enumerate(
+            (("浅色", "light"), ("深色", "dark"), ("跟随系统", "system"))
+        ):
+            radio = QRadioButton(label, theme_card)
+            radio.toggled.connect(
+                lambda checked, m=mode: self._on_theme_selected(m) if checked else None
+            )
+            self._theme_group.addButton(radio, index)
+            radio_row.addWidget(radio)
+        radio_row.addStretch(1)
+        tc_layout.addLayout(radio_row)
 
-        # API Base URL
-        cl_layout.addWidget(_create_label("API Base URL:", "FieldLabel"))
-        self.txt_url = QLineEdit()
-        self.txt_url.setPlaceholderText("https://api.deepseek.com/v1")
-        cl_layout.addWidget(self.txt_url)
-
-        # API Key
-        h_key_title = QHBoxLayout()
-        # Windows 上 Key 落盘是 DPAPI 密文（见 core/keystore），非 Windows
-        # 是明文；标签按平台说实话，以前无条件写“安全加密存储”是假话。
-        h_key_title.addWidget(_create_label(
-            "API Key (DPAPI 加密存储):" if IS_WINDOWS else "API Key:",
-            "FieldLabel",
-        ))
-        h_key_title.addStretch()
-
-        self.btn_toggle_key = QPushButton("👁️ 显示密钥")
-        self.btn_toggle_key.setProperty("class", "TextBtn")
-        self.btn_toggle_key.clicked.connect(self._toggle_key_visibility)
-        h_key_title.addWidget(self.btn_toggle_key)
-        cl_layout.addLayout(h_key_title)
-
-        self.txt_key = QLineEdit()
-        self.txt_key.setEchoMode(QLineEdit.Password)
-        self.txt_key.setPlaceholderText("sk-...")
-        cl_layout.addWidget(self.txt_key)
-
-        # 模型名称
-        cl_layout.addWidget(_create_label("Model 名称:", "FieldLabel"))
-        self.txt_model = QLineEdit()
-        self.txt_model.setPlaceholderText("deepseek-chat")
-        cl_layout.addWidget(self.txt_model)
-
-        # Prompt 提示词与风格选择
-        h_prompt_hdr = QHBoxLayout()
-        h_prompt_hdr.addWidget(_create_label("翻译 Prompt (风格定制):", "FieldLabel"))
-        h_prompt_hdr.addStretch()
-
-        self.cmb_prompt_tpl = QComboBox()
-        setup_modern_combobox(self.cmb_prompt_tpl)
-        self.cmb_prompt_tpl.addItem("—— 选用表达风格模板 ——")
-        for tpl_name in PROMPT_TEMPLATES.keys():
-            self.cmb_prompt_tpl.addItem(tpl_name)
-        self.cmb_prompt_tpl.currentIndexChanged.connect(self._apply_prompt_template)
-        h_prompt_hdr.addWidget(self.cmb_prompt_tpl)
-        cl_layout.addLayout(h_prompt_hdr)
-
-        self.txt_prompt = QTextEdit()
-        self.txt_prompt.setFixedHeight(65)
-        cl_layout.addWidget(self.txt_prompt)
-
-        self.chk_public_fallback = QCheckBox(
-            "大模型失败时回退到内置免费通道（默认关闭；开启后文本会发给公共翻译接口）"
+        lbl_theme_hint = QLabel(
+            "切换仅在当前会话生效，重启后回到「跟随系统」。此设置不写入配置文件。",
+            theme_card,
         )
-        cl_layout.addWidget(self.chk_public_fallback)
+        lbl_theme_hint.setObjectName("FieldDesc")
+        lbl_theme_hint.setWordWrap(True)
+        tc_layout.addWidget(lbl_theme_hint)
+        self._inline_desc_labels = [lbl_theme_hint]
+        self._inline_title_labels = []
+        l.addWidget(theme_card)
 
-        l.addWidget(self.card_llm)
-        l.addStretch()
+        # 默认「跟随系统」：构造期不触发 apply_theme（_theme_ui_ready 守卫）。
+        system_radio = self._theme_group.button(2)
+        if system_radio is not None:
+            system_radio.blockSignals(True)
+            system_radio.setChecked(True)
+            system_radio.blockSignals(False)
 
+        # 开机启动与在线更新
+        l.addWidget(make_section_bar("开机启动与在线更新"))
+        sys_card = QFrame(container)
+        sys_card.setObjectName("GeneralCard")
+        sc_layout = QVBoxLayout(sys_card)
+        sc_layout.setContentsMargins(20, 16, 20, 16)
+        sc_layout.setSpacing(12)
+
+        # 开机自启：Windows 任务计划（登录时静默提权，不走注册表 Run——
+        # 打包版带 manifest，Run 会在每次开机时弹 UAC）；macOS 用
+        # LaunchAgent、Linux 用 XDG 自启（都是用户级，不提权）。
+        # 初始勾选状态由 _load_values 按实际状态回填，这里只建控件。
+        from core.platform import IS_MAC as _IS_MAC, IS_WINDOWS as _IS_WIN
+        if _IS_WIN:
+            _auto_desc = "登录时通过任务计划静默启动（最高权限，不弹 UAC）"
+        elif _IS_MAC:
+            _auto_desc = "登录时自动启动（LaunchAgent，用户级，无需管理员权限）"
+        else:
+            _auto_desc = "登录时自动启动（XDG 自启，用户级）"
+        auto_row = QHBoxLayout()
+        self.chk_auto_start = QCheckBox("开机自启", sys_card)
+        auto_row.addWidget(self.chk_auto_start)
+        lbl_auto_desc = QLabel(_auto_desc, sys_card)
+        lbl_auto_desc.setObjectName("FieldDesc")
+        lbl_auto_desc.setWordWrap(True)
+        auto_row.addWidget(lbl_auto_desc, 1)
+        sc_layout.addLayout(auto_row)
+        self._inline_desc_labels.append(lbl_auto_desc)
+
+        update_row = QHBoxLayout()
+        self.btn_check_update = QPushButton("检查更新")
+        # 挂主题的带边框次按钮 class：macOS 原生按钮只剩一行裸文字，
+        # 用户看不出能点（实测反馈），三平台统一用 SecondaryBtn。
+        self.btn_check_update.setProperty("class", "SecondaryBtn")
+        self.btn_check_update.clicked.connect(self._on_check_update)
+        update_row.addWidget(self.btn_check_update)
+        self.lbl_update_status = QLabel("点击检查更新，查看是否有新版本。")
+        self.lbl_update_status.setObjectName("FieldDesc")
+        self.lbl_update_status.setWordWrap(True)
+        update_row.addWidget(self.lbl_update_status, 1)
+        sc_layout.addLayout(update_row)
+        self._inline_desc_labels.append(self.lbl_update_status)
+        l.addWidget(sys_card)
+
+        # 关于片段（纯展示，业务控件已在上方创建，此处不重复建实例）
+        l.addWidget(make_section_bar("关于 Manggo Pro"))
+        about_card = QFrame(container)
+        about_card.setObjectName("GeneralCard")
+        ac_layout = QVBoxLayout(about_card)
+        ac_layout.setContentsMargins(20, 16, 20, 16)
+        ac_layout.setSpacing(6)
+        lbl_app = QLabel("Manggo Pro Client 桌面客户端", about_card)
+        lbl_app.setProperty("class", "SectionTitle")
+        ac_layout.addWidget(lbl_app)
+        lbl_ver = QLabel(
+            f"版本号：{get_version()}（{get_channel()}）| 纯本地运行", about_card
+        )
+        lbl_ver.setObjectName("VersionLine")
+        ac_layout.addWidget(lbl_ver)
+        l.addWidget(about_card)
+
+        l.addStretch(1)
         return container
 
-    # ---------------- 分区：全局热键 ----------------
-    # 同引擎分区，不再包自己的 QScrollArea；行内标题不重复放，
-    # 修改方法说明放在卡片底部；徽章点按变输入框，Enter 确认。
+    # ------------------------------------------------------------------
+    # page[1] 快捷键管理：_build_hotkeys_tab + _build_trigger_tab
+    # （触发方式整组归入本页，一份实例只有一个 parent）
+    # ------------------------------------------------------------------
+    def _build_hotkeys_page(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(0)
+        l.addWidget(self._build_hotkeys_tab())
+        l.addWidget(self._build_trigger_tab())
+        l.addStretch(1)
+        return container
+
     def _build_hotkeys_tab(self) -> QWidget:
         container = QWidget()
         l = QVBoxLayout(container)
         l.setContentsMargins(24, 20, 24, 20)
         l.setSpacing(14)
 
-        card = QFrame()
-        card.setProperty("class", "CardFrame")
+        l.addWidget(make_section_bar("全局热键"))
+        card = QFrame(container)
+        card.setObjectName("HotkeyCard")
         c_layout = QVBoxLayout(card)
         c_layout.setContentsMargins(20, 20, 20, 20)
         c_layout.setSpacing(12)
@@ -970,15 +1267,12 @@ class SettingsWindow(QWidget):
         self._hotkey_hints = {}
         self._editing_action = None
 
-        # (动作 key 或 None, 徽章文字, 功能名, 说明)；动作为 None 的是固定项，不可改。
+        # (动作 key, 徽章文字, 功能名, 说明)；4 行按设计稿逐字。
         rows = [
-            ("selection", None, ACTION_NAMES["selection"], "鼠标高亮划选任意屏幕文本后按下，呼出多功能悬浮翻译卡片，支持朗读、复制、存入生词本。"),
-            ("screenshot", None, ACTION_NAMES["screenshot"], "全屏十字光标框选任意区域，提取图像中的中英文文字并自动进行翻译对照。"),
-            ("workbench", None, ACTION_NAMES["workbench"], "沉浸式双栏对照翻译工作台，支持中英双向互译、生词本检索与长文本排版翻译。"),
-            ("voice", None, ACTION_NAMES["voice"], "唤起麦克风拾音指示气泡，语音转文字直接打字上屏。"),
-            (None, "连续 3 次空格 (Space)", "输入框就地转译", "在任意应用输入中文后连击 3 次空格，自动消除空格并将文字就地替换为英文。开关与灵敏度在【快捷转译】页设置。"),
-            (None, "双击系统托盘图标", "打开偏好设置中心", "随时快速呼出本设置面板，调节连击灵敏度与切换翻译通道。"),
-            (None, "Ctrl + Enter", "工作台立即翻译", "在主翻译工作台原文编辑框内一键提交翻译请求。"),
+            ("selection", None, "划选文本翻译", "选中文字后按下，弹出悬浮翻译卡片"),
+            ("screenshot", None, "截图 OCR 翻译", "框选屏幕区域，本地识别后翻译 · Enter 确认，Esc 取消"),
+            ("workbench", None, "呼出翻译工作台", "仅 Windows；macOS / Linux 从托盘菜单打开"),
+            ("voice", None, "语音听写", "仅 Windows，调用系统听写（Win + H）"),
         ]
 
         editable_actions = set()
@@ -988,7 +1282,7 @@ class SettingsWindow(QWidget):
             editable_actions = {"selection", "screenshot"}
 
         for action, key_text, name, desc in rows:
-            # V2：行不再是浅灰小卡片，改成透明行 + 底部一根细分隔线。
+            # 行：透明底 + 底部一根细分隔线（QSS 由 QFrame.HotkeyRow 限定）。
             row = QFrame()
             row.setProperty("class", "HotkeyRow")
             r_l = QVBoxLayout(row)
@@ -1035,11 +1329,19 @@ class SettingsWindow(QWidget):
                 h_top.addWidget(btn_cancel)
             r_l.addLayout(h_top)
 
-            # 次行：完整说明文本（开启自适应折行，彻底杜绝文字截断）
+            # 次行：说明文本（自适应折行，杜绝截断）
             lbl_d = QLabel(desc)
-            lbl_d.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 12px; line-height: 1.4;")
+            lbl_d.setObjectName("RowDesc")
             lbl_d.setWordWrap(True)
             r_l.addWidget(lbl_d)
+            self._inline_desc_labels.append(lbl_d)
+
+            # 截图 OCR 行内：浅绿底橙字警告块（HotkeyEdit.invalid 联动仍生效）。
+            if action == "screenshot":
+                warn = QLabel("需要至少一个修饰键，且不能与其他动作重复")
+                warn.setObjectName("WarnHint")
+                warn.setWordWrap(True)
+                r_l.addWidget(warn)
 
             if action in editable_actions:
                 lbl_hint = QLabel("正在监听按键… Enter 确认，Esc 取消。")
@@ -1059,9 +1361,10 @@ class SettingsWindow(QWidget):
             _hk_text = "当前平台暂不支持全局热键；这里只展示默认组合键。"
         self.lbl_hotkey_status = QLabel(_hk_text)
         self._hotkey_method_text = self.lbl_hotkey_status.text()
-        self.lbl_hotkey_status.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 12px;")
+        self.lbl_hotkey_status.setObjectName("RowDesc")
         self.lbl_hotkey_status.setWordWrap(True)
         c_layout.addWidget(self.lbl_hotkey_status)
+        self._inline_desc_labels.append(self.lbl_hotkey_status)
 
         h_restore = QHBoxLayout()
         h_restore.addStretch()
@@ -1073,8 +1376,402 @@ class SettingsWindow(QWidget):
         c_layout.addLayout(h_restore)
 
         l.addWidget(card)
-        l.addStretch()
+        l.addStretch(1)
+        return container
 
+    # ---------------- 分区：输入法就地转译触发特性 ----------------
+    def _build_trigger_tab(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(24, 20, 24, 20)
+        l.setSpacing(16)
+
+        l.addWidget(make_section_bar("输入法就地转译触发特性"))
+        card = QFrame()
+        card.setObjectName("TriggerCard")
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(20, 20, 20, 20)
+        c_layout.setSpacing(12)
+
+        # 行 1：三连空格开关（属性名 / 联动不改，仅文案与层级按稿）
+        r1 = QFrame()
+        r1.setProperty("class", "HotkeyRow")
+        r1_l = QVBoxLayout(r1)
+        r1_l.setContentsMargins(2, 8, 2, 12)
+        r1_l.setSpacing(4)
+        h1 = QHBoxLayout()
+        self.chk_triple_space = QCheckBox("连接 3 次空格就地翻译")
+        self.chk_triple_space.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
+        h1.addWidget(self.chk_triple_space)
+        h1.addStretch(1)
+        r1_l.addLayout(h1)
+        lbl_r1_desc = QLabel(
+            "在微信、Word 或任意输入框连击 3 次空格，自动退格并原地翻译为目标语言",
+            r1,
+        )
+        lbl_r1_desc.setObjectName("RowDesc")
+        lbl_r1_desc.setWordWrap(True)
+        r1_l.addWidget(lbl_r1_desc)
+        self._inline_desc_labels.append(lbl_r1_desc)
+        if not IS_WINDOWS and not IS_MAC and not IS_LINUX:
+            lbl_platform = QLabel("当前平台暂不支持全局热键与三次空格转译（开发中）；这里的开关是你的偏好，功能上线后即按此生效，托盘因此显示“热键暂不可用”而非“已暂停”。")
+            lbl_platform.setProperty("class", "SectionDesc")
+            lbl_platform.setWordWrap(True)
+            r1_l.addWidget(lbl_platform)
+        c_layout.addWidget(r1)
+
+        # 行 2：灵敏度（slider_interval / spn_interval 联动一字不改，
+        # 「450 毫秒」只是稿面展示文案，不改真实 300–900ms 范围）
+        r2 = QFrame()
+        r2.setProperty("class", "HotkeyRow")
+        r2_l = QVBoxLayout(r2)
+        r2_l.setContentsMargins(2, 12, 2, 8)
+        r2_l.setSpacing(6)
+        lbl_r2_title = QLabel("连击灵敏度响应阈值", r2)
+        lbl_r2_title.setObjectName("FieldTitle")
+        r2_l.addWidget(lbl_r2_title)
+        lbl_r2_desc = QLabel("判定时间窗口为 450 毫秒，防止打字误触", r2)
+        lbl_r2_desc.setObjectName("RowDesc")
+        lbl_r2_desc.setWordWrap(True)
+        r2_l.addWidget(lbl_r2_desc)
+        self._inline_desc_labels.append(lbl_r2_desc)
+
+        h_slider = QHBoxLayout()
+        self.slider_interval = QSlider(Qt.Horizontal)
+        self.slider_interval.setRange(300, 900)
+        self.slider_interval.setSingleStep(20)
+        # 滑块本体离屏实测只有 15px 高，thumb 实绘 18px（16px + 1px 边框 x2），
+        # 底边被裁；26px 高给 thumb 留足上下边距。
+        self.slider_interval.setMinimumHeight(26)
+
+        self.spn_interval = QSpinBox()
+        self.spn_interval.setRange(300, 900)
+        self.spn_interval.setSingleStep(20)
+        self.spn_interval.setSuffix(" ms")
+        self.spn_interval.setFixedWidth(110)
+
+        # 联动
+        self.slider_interval.valueChanged.connect(self.spn_interval.setValue)
+        self.spn_interval.valueChanged.connect(self.slider_interval.setValue)
+
+        h_slider.addWidget(self.slider_interval, 1)
+        h_slider.addWidget(self.spn_interval)
+        r2_l.addLayout(h_slider)
+        c_layout.addWidget(r2)
+
+        l.addWidget(card)
+        l.addStretch(1)
+        return container
+
+    # ---------------- 分区：AI 翻译通道 ----------------
+    def _build_engine_tab(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(24, 20, 24, 20)
+        l.setSpacing(14)
+
+        # 服务商卡片区
+        l.addWidget(make_section_bar("预设 AI 翻译通道服务商"))
+        provider_row = QFrame(container)
+        provider_row.setObjectName("ProviderRow")
+        pr_layout = QHBoxLayout(provider_row)
+        pr_layout.setContentsMargins(0, 0, 0, 0)
+        pr_layout.setSpacing(12)
+
+        self._provider_cards = []
+        for title, subtitle, latency, icon_kind, preset_key in _PROVIDERS:
+            card = make_provider_card(
+                title, subtitle, latency,
+                icon_kind=icon_kind, preset_key=preset_key, parent=provider_row,
+            )
+            card.setCursor(Qt.PointingHandCursor)
+            # 卡片内的 QLabel 对鼠标透明，让点击事件落到 card 上，
+            # 再由 SettingsWindow.eventFilter 接住（QFrame 无 clicked 信号）。
+            for child in card.findChildren(QWidget):
+                child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            card.installEventFilter(self)
+            pr_layout.addWidget(card, 1)
+            self._provider_cards.append(card)
+        l.addWidget(provider_row)
+
+        # cmb_engine / cmb_preset：实例与 addItems 内容一字不改，仅隐藏。
+        # _load_values / _gather_config / _apply_preset 仍靠它们取值、填值。
+        self.cmb_engine = QComboBox()
+        setup_modern_combobox(self.cmb_engine)
+        self.cmb_engine.addItems([
+            "内置极速通道 (免 API Key，国内毫秒级响应，开箱即用)",
+            "🧠 自定义大模型 Pro 通道 (DeepSeek / 通义千问 / OpenAI / 本地 Ollama)"
+        ])
+        self.cmb_engine.currentIndexChanged.connect(self._on_engine_mode_changed)
+        self.cmb_engine.setVisible(False)
+        l.addWidget(self.cmb_engine)
+
+        self.cmb_preset = QComboBox()
+        setup_modern_combobox(self.cmb_preset)
+        self.cmb_preset.addItem("—— 请选择预设模板 ——")
+        for name in PRESETS.keys():
+            self.cmb_preset.addItem(name)
+        self.cmb_preset.currentIndexChanged.connect(self._apply_preset)
+        self.cmb_preset.setVisible(False)
+        l.addWidget(self.cmb_preset)
+
+        # card_llm：契约要求保留实例（_load_values / _on_engine_mode_changed
+        # 会 setVisible）；本版连接参数独立成卡，故它作零高度隐藏占位。
+        self.card_llm = QFrame(container)
+        self.card_llm.setProperty("class", "CardFrame")
+        self.card_llm.setFixedHeight(0)
+        self.card_llm.setVisible(False)
+
+        # 连接参数卡
+        l.addWidget(make_section_bar("连接参数 · DeepSeek"))
+        conn_card = QFrame(container)
+        conn_card.setObjectName("ConnCard")
+        cl_layout = QVBoxLayout(conn_card)
+        cl_layout.setContentsMargins(20, 20, 20, 20)
+        cl_layout.setSpacing(10)
+
+        cl_layout.addWidget(_create_label("API 地址", "FieldLabel"))
+        self.txt_url = QLineEdit()
+        self.txt_url.setPlaceholderText("https://api.deepseek.com/v1")
+        cl_layout.addWidget(self.txt_url)
+
+        h_key_title = QHBoxLayout()
+        # Windows 上 Key 落盘是 DPAPI 密文（见 core/keystore），非 Windows
+        # 是明文；标签按平台说实话，以前无条件写“安全加密存储”是假话。
+        h_key_title.addWidget(_create_label(
+            "API Key (DPAPI 加密存储)" if IS_WINDOWS else "API Key",
+            "FieldLabel",
+        ))
+        h_key_title.addStretch()
+        self.btn_toggle_key = QPushButton("👁️ 显示密钥")
+        self.btn_toggle_key.setProperty("class", "TextBtn")
+        self.btn_toggle_key.clicked.connect(self._toggle_key_visibility)
+        h_key_title.addWidget(self.btn_toggle_key)
+        cl_layout.addLayout(h_key_title)
+
+        self.txt_key = QLineEdit()
+        self.txt_key.setEchoMode(QLineEdit.Password)
+        self.txt_key.setPlaceholderText("sk-...")
+        cl_layout.addWidget(self.txt_key)
+
+        lbl_fallback = QLabel("大模型失败时回退到免费通道", conn_card)
+        lbl_fallback.setObjectName("FieldTitle")
+        cl_layout.addWidget(lbl_fallback)
+        lbl_fallback_desc = QLabel("开启后失败的文本会发给公共接口，默认关闭", conn_card)
+        lbl_fallback_desc.setObjectName("FieldDesc")
+        lbl_fallback_desc.setWordWrap(True)
+        cl_layout.addWidget(lbl_fallback_desc)
+        self._inline_desc_labels.append(lbl_fallback_desc)
+        self._inline_title_labels.append(lbl_fallback)
+
+        self.chk_public_fallback = QCheckBox("启用回退（默认关闭）")
+        cl_layout.addWidget(self.chk_public_fallback)
+        l.addWidget(conn_card)
+
+        # 高级折叠区：txt_model / txt_prompt / cmb_prompt_tpl 不删功能，收纳于此。
+        btn_advanced = QPushButton("▸ 高级（模型名称 · 提示词 · 风格模板）", container)
+        btn_advanced.setObjectName("AdvancedToggle")
+        btn_advanced.setCheckable(True)
+        btn_advanced.setChecked(False)
+        l.addWidget(btn_advanced)
+
+        advanced = QWidget(container)
+        advanced.setObjectName("AdvancedPane")
+        adv_layout = QVBoxLayout(advanced)
+        adv_layout.setContentsMargins(0, 0, 0, 0)
+        adv_layout.setSpacing(10)
+
+        adv_layout.addWidget(_create_label("Model 名称:", "FieldLabel"))
+        self.txt_model = QLineEdit()
+        self.txt_model.setPlaceholderText("deepseek-chat")
+        adv_layout.addWidget(self.txt_model)
+
+        h_prompt_hdr = QHBoxLayout()
+        h_prompt_hdr.addWidget(_create_label("翻译 Prompt (风格定制):", "FieldLabel"))
+        h_prompt_hdr.addStretch()
+        self.cmb_prompt_tpl = QComboBox()
+        setup_modern_combobox(self.cmb_prompt_tpl)
+        self.cmb_prompt_tpl.addItem("—— 选用表达风格模板 ——")
+        for tpl_name in PROMPT_TEMPLATES.keys():
+            self.cmb_prompt_tpl.addItem(tpl_name)
+        self.cmb_prompt_tpl.currentIndexChanged.connect(self._apply_prompt_template)
+        h_prompt_hdr.addWidget(self.cmb_prompt_tpl)
+        adv_layout.addLayout(h_prompt_hdr)
+
+        self.txt_prompt = QTextEdit()
+        self.txt_prompt.setFixedHeight(65)
+        adv_layout.addWidget(self.txt_prompt)
+
+        advanced.setVisible(False)
+        btn_advanced.toggled.connect(advanced.setVisible)
+        l.addWidget(advanced)
+        l.addStretch(1)
+        return container
+
+    # ---------------- 分区：截图 & OCR（P0 占位） ----------------
+    def _build_ocr_tab(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(24, 20, 24, 20)
+        l.setSpacing(14)
+
+        l.addWidget(make_section_bar("截图 & OCR"))
+        card = QFrame(container)
+        card.setObjectName("PlaceholderCard")
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(20, 20, 20, 20)
+        c_layout.setSpacing(10)
+
+        lbl_title = QLabel("离线文字识别引擎 (RapidOCR)", card)
+        lbl_title.setObjectName("FieldTitle")
+        c_layout.addWidget(lbl_title)
+        lbl_status = QLabel("就绪 (支持中英混排离线识别)", card)
+        lbl_status.setObjectName("FieldDesc")
+        lbl_status.setWordWrap(True)
+        c_layout.addWidget(lbl_status)
+        self._inline_desc_labels.append(lbl_status)
+        self._inline_title_labels.append(lbl_title)
+
+        lbl_desc = QLabel(
+            "框选屏幕区域，本地识别后自动翻译；识别与翻译均在本机完成，"
+            "不上传任何截图。引擎参数与识别语言配置将在后续版本补充。",
+            card,
+        )
+        lbl_desc.setObjectName("FieldDesc")
+        lbl_desc.setWordWrap(True)
+        c_layout.addWidget(lbl_desc)
+        self._inline_desc_labels.append(lbl_desc)
+        l.addWidget(card)
+        l.addStretch(1)
+        return container
+
+    # ---------------- 分区：语音听写输入（P0 占位） ----------------
+    def _build_voice_tab(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(24, 20, 24, 20)
+        l.setSpacing(14)
+
+        l.addWidget(make_section_bar("语音听写输入"))
+        card = QFrame(container)
+        card.setObjectName("PlaceholderCard")
+        c_layout = QVBoxLayout(card)
+        c_layout.setContentsMargins(20, 20, 20, 20)
+        c_layout.setSpacing(10)
+
+        lbl_title = QLabel("Alt+Space 实时灵动收音", card)
+        lbl_title.setObjectName("FieldTitle")
+        c_layout.addWidget(lbl_title)
+        self._inline_title_labels.append(lbl_title)
+        lbl_status = QLabel("仅 Windows，调用系统听写（Win + H）", card)
+        lbl_status.setObjectName("FieldDesc")
+        lbl_status.setWordWrap(True)
+        c_layout.addWidget(lbl_status)
+        self._inline_desc_labels.append(lbl_status)
+
+        lbl_desc = QLabel(
+            "按下热键后进入灵动收音状态，说完后自动上屏，再按一次可停止。"
+            "语音参数与麦克风选择将在后续版本补充。",
+            card,
+        )
+        lbl_desc.setObjectName("FieldDesc")
+        lbl_desc.setWordWrap(True)
+        c_layout.addWidget(lbl_desc)
+        self._inline_desc_labels.append(lbl_desc)
+        l.addWidget(card)
+        l.addStretch(1)
+        return container
+
+    # ---------------- 分区：关于与状态 ----------------
+    def _build_about_tab(self) -> QWidget:
+        container = QWidget()
+        l = QVBoxLayout(container)
+        l.setContentsMargins(24, 20, 24, 20)
+        l.setSpacing(14)
+
+        # 本页保留原有两张卡片，但 chk_auto_start / btn_check_update /
+        # lbl_update_status 已移入 page[0]，此处不再重复建实例（一份控件
+        # 只能有一个 parent）。
+        l.addWidget(make_section_bar("关于与在线更新"))
+        card = QFrame(container)
+        card.setObjectName("AboutCard")
+        c_l = QVBoxLayout(card)
+        c_l.setContentsMargins(20, 20, 20, 20)
+        c_l.setSpacing(12)
+
+        lbl_app_name = QLabel("Manggo Pro Client 桌面客户端", card)
+        lbl_app_name.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
+        lbl_app_name.setStyleSheet(f"color: {theme.ACCENT};")
+        c_l.addWidget(lbl_app_name)
+
+        # 真实版本号：以前这里写死的 "v2.0 Pro Edition" 是假版本，已作废；
+        # 现在读 packaging/VERSION（见 core/version.py）。
+        lbl_ver = QLabel(
+            f"版本号：{get_version()}（{get_channel()}）| 纯本地运行"
+        )
+        lbl_ver.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px;")
+        c_l.addWidget(lbl_ver)
+
+        notes = QFrame(card)
+        notes.setObjectName("NotesBlock")
+        n_layout = QVBoxLayout(notes)
+        n_layout.setContentsMargins(14, 12, 14, 12)
+        n_layout.setSpacing(6)
+        for text in (
+            "· 截图 OCR 识别后自动对照翻译",
+            "· 修复 macOS 缺少权限时无提示的问题",
+            "· 下载完成后按 SHA256 校验再安装",
+        ):
+            note = QLabel(text, notes)
+            note.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px; background: transparent;")
+            n_layout.addWidget(note)
+        c_l.addWidget(notes)
+
+        lbl_sha = QLabel("下载后会按 SHA256SUMS 校验，不一致将丢弃更新包。", card)
+        lbl_sha.setObjectName("ShaHint")
+        lbl_sha.setWordWrap(True)
+        c_l.addWidget(lbl_sha)
+        self._inline_desc_labels.append(lbl_sha)
+        l.addWidget(card)
+
+        # 运行状态卡片：与应用信息分开，状态一目了然。
+        card_status = QFrame(container)
+        card_status.setObjectName("AboutCard")
+        cs_l = QVBoxLayout(card_status)
+        cs_l.setContentsMargins(20, 20, 20, 20)
+        cs_l.setSpacing(12)
+
+        # 状态指示：按平台标注真实机制。Mac/Linux 的热键钩子已分别在
+        # 1.0.25/1.0.26 上线，这里此前还写着“仅 Windows”（用户截图可见），
+        # 与事实不符，一并改正。
+        from core.platform import IS_LINUX, IS_MAC, IS_WINDOWS
+        if IS_WINDOWS:
+            hook_label = "键盘底层钩子 (WH_KEYBOARD_LL):"
+            hook_status = "● 正常监听中 (无需管理员权限)"
+            tts_status = "就绪 (Windows 原生秒发音)"
+        elif IS_MAC:
+            hook_label = "全局热键钩子 (CGEventTap):"
+            hook_status = "● 就绪 (需辅助功能授权，状态见托盘)"
+            tts_status = "就绪 (macOS 系统 say)"
+        else:
+            hook_label = "全局热键钩子 (X11/XRecord):"
+            hook_status = "● 就绪 (Wayland 环境不可用)"
+            tts_status = "🟡 需安装 espeak-ng 后可用"
+        status_items = [
+            (hook_label, hook_status),
+            ("本地历史记录数据库 (SQLite):", "已挂载 (history.sqlite3)"),
+            ("离线文字识别引擎 (RapidOCR):", "就绪 (支持中英混排离线识别)"),
+            ("语音合成朗读 (TTS):", tts_status)
+        ]
+        for title, val in status_items:
+            h = QHBoxLayout()
+            h.addWidget(QLabel(title, styleSheet=f"color: {theme.TEXT_SECONDARY}; font-weight: 500; font-size: 12px;"))
+            h.addStretch()
+            h.addWidget(QLabel(val, styleSheet=f"color: {theme.SUCCESS_DARK}; font-weight: bold; font-size: 12px;"))
+            cs_l.addLayout(h)
+
+        l.addWidget(card_status)
+        l.addStretch(1)
         return container
 
     # ---------------- 热键点按修改 ----------------
@@ -1153,112 +1850,6 @@ class SettingsWindow(QWidget):
     def _refresh_hotkey_rows(self):
         for action, badge in self._hotkey_badges.items():
             badge.setText(self._hotkey_values[action])
-
-    # ---------------- 分区：关于与状态 ----------------
-    def _build_about_tab(self) -> QWidget:
-        container = QWidget()
-        l = QVBoxLayout(container)
-        l.setContentsMargins(24, 20, 24, 20)
-        l.setSpacing(14)
-
-        card = QFrame()
-        card.setProperty("class", "CardFrame")
-        c_l = QVBoxLayout(card)
-        c_l.setContentsMargins(20, 20, 20, 20)
-        c_l.setSpacing(12)
-
-        lbl_app_name = QLabel("Manggo Pro Client 桌面客户端")
-        lbl_app_name.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
-        lbl_app_name.setStyleSheet(f"color: {theme.ACCENT};")
-        c_l.addWidget(lbl_app_name)
-
-        # 真实版本号：以前这里写死的 "v2.0 Pro Edition" 是假版本，已作废；
-        # 现在读 packaging/VERSION（见 core/version.py）。
-        lbl_ver = QLabel(
-            f"版本号：{get_version()}（{get_channel()}）| 纯本地运行"
-        )
-        lbl_ver.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px;")
-        c_l.addWidget(lbl_ver)
-
-        # 在线更新：手动检查 GitHub Releases，有新版按平台引导覆盖安装。
-        update_row = QHBoxLayout()
-        self.btn_check_update = QPushButton("检查更新")
-        # 此前没挂任何样式：Windows 原生按钮自带边框还像个按钮，
-        # macOS 上只剩一行文字，用户根本看不出能点（实测反馈）。
-        # 挂主题的 SecondaryBtn（带边框次按钮），三平台一致。
-        self.btn_check_update.setProperty("class", "SecondaryBtn")
-        self.btn_check_update.clicked.connect(self._on_check_update)
-        update_row.addWidget(self.btn_check_update)
-        self.lbl_update_status = QLabel("点击检查更新，查看是否有新版本。")
-        self.lbl_update_status.setStyleSheet(
-            f"color: {theme.TEXT_GRAY600}; font-size: 12px;"
-        )
-        self.lbl_update_status.setWordWrap(True)
-        update_row.addWidget(self.lbl_update_status, 1)
-        c_l.addLayout(update_row)
-
-        # 开机自启：Windows 任务计划（登录时静默提权，不走注册表 Run——
-        # 打包版带 manifest，Run 会在每次开机时弹 UAC）；macOS 用
-        # LaunchAgent、Linux 用 XDG 自启（都是用户级，不提权）。
-        # 初始勾选状态由 _load_values 按实际状态回填，这里只建控件。
-        # 此前只有 Windows 建这一行，Mac 上该位置是空白（用户截图反馈）。
-        from core.platform import IS_MAC as _IS_MAC, IS_WINDOWS as _IS_WIN
-        if _IS_WIN:
-            _auto_desc = "登录时通过任务计划静默启动（最高权限，不弹 UAC）"
-        elif _IS_MAC:
-            _auto_desc = "登录时自动启动（LaunchAgent，用户级，无需管理员权限）"
-        else:
-            _auto_desc = "登录时自动启动（XDG 自启，用户级）"
-        auto_row = QHBoxLayout()
-        self.chk_auto_start = QCheckBox("开机自启", card)
-        auto_row.addWidget(self.chk_auto_start)
-        lbl_auto_desc = QLabel(_auto_desc, card)
-        lbl_auto_desc.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px;")
-        lbl_auto_desc.setWordWrap(True)
-        auto_row.addWidget(lbl_auto_desc, 1)
-        c_l.addLayout(auto_row)
-
-        l.addWidget(card)
-
-        # 运行状态卡片：与应用信息分开，状态一目了然。
-        card_status = QFrame()
-        card_status.setProperty("class", "CardFrame")
-        cs_l = QVBoxLayout(card_status)
-        cs_l.setContentsMargins(20, 20, 20, 20)
-        cs_l.setSpacing(12)
-
-        # 状态指示：按平台标注真实机制。Mac/Linux 的热键钩子已分别在
-        # 1.0.25/1.0.26 上线，这里此前还写着“仅 Windows”（用户截图可见），
-        # 与事实不符，一并改正。
-        from core.platform import IS_LINUX, IS_MAC, IS_WINDOWS
-        if IS_WINDOWS:
-            hook_label = "键盘底层钩子 (WH_KEYBOARD_LL):"
-            hook_status = "● 正常监听中 (无需管理员权限)"
-            tts_status = "就绪 (Windows 原生秒发音)"
-        elif IS_MAC:
-            hook_label = "全局热键钩子 (CGEventTap):"
-            hook_status = "● 就绪 (需辅助功能授权，状态见托盘)"
-            tts_status = "就绪 (macOS 系统 say)"
-        else:
-            hook_label = "全局热键钩子 (X11/XRecord):"
-            hook_status = "● 就绪 (Wayland 环境不可用)"
-            tts_status = "🟡 需安装 espeak-ng 后可用"
-        status_items = [
-            (hook_label, hook_status),
-            ("本地历史记录数据库 (SQLite):", "已挂载 (history.sqlite3)"),
-            ("离线文字识别引擎 (RapidOCR):", "就绪 (支持中英混排离线识别)"),
-            ("语音合成朗读 (TTS):", tts_status)
-        ]
-        for title, val in status_items:
-            h = QHBoxLayout()
-            h.addWidget(QLabel(title, styleSheet=f"color: {theme.TEXT_SECONDARY}; font-weight: 500; font-size: 12px;"))
-            h.addStretch()
-            h.addWidget(QLabel(val, styleSheet=f"color: {theme.SUCCESS_DARK}; font-weight: bold; font-size: 12px;"))
-            cs_l.addLayout(h)
-
-        l.addWidget(card_status)
-        l.addStretch()
-        return container
 
     # ---------------- 在线更新 ----------------
     # ---------------- 在线更新（静默备包 + 一键静默安装） ----------------
@@ -1496,6 +2087,7 @@ class SettingsWindow(QWidget):
                 chk_auto.setChecked(False)
                 chk_auto.setEnabled(False)
                 chk_auto.setToolTip("正在磁盘映像中运行：请先把应用装到 Applications，开机自启才能生效")
+        self._sync_provider_cards()
 
     def _gather_config(self) -> dict:
         return {
