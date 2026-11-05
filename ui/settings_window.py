@@ -54,6 +54,16 @@ from core import updater
 from core.settings_search import section_matches
 
 
+def _display_hotkey(combo: str) -> str:
+    """K05：展示层把组合键的 ``+`` 换成稿面/托盘使用的空格排版。
+
+    数据层 ``DEFAULT_HOTKEYS`` / ``parse_hotkey`` / ``_hotkey_values`` 仍用
+    ``Alt+Q`` 这类带加号的原值，只有 QLabel 徽章与托盘菜单用空格版；
+    ``HotkeyEdit`` 输入框继续显示原值，保证 Enter 确认能正常解析。
+    """
+    return combo.replace("+", " ")
+
+
 class _UpdateWorker(QThread):
     """在线更新的后台线程：网络活儿不在 UI 线程做，避免界面卡死。
 
@@ -1236,23 +1246,45 @@ QLabel#AppName {{
         l = QVBoxLayout(container)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(0)
+        # K06：稿面页 4 只有「全局热键 4 行 + 触发特性 2 行」，一屏完整可见。
+        # 旧 UI 的阈值滑块 / 修改方法 / 恢复默认按稿面收进默认折叠的高级区，
+        # 实例、联动与信号全部保留（点「高级选项」或开始改热键时自动展开）。
+        self._advanced_boxes = []
         l.addWidget(self._build_hotkeys_tab())
         l.addWidget(self._build_trigger_tab())
         l.addStretch(1)
+        # 纯文字：箭头字形在部分字体下会渲染成方块，展开态靠下方内容呈现。
+        self.btn_advanced = QPushButton("高级选项", container)
+        self.btn_advanced.setObjectName("AdvancedToggle")
+        self.btn_advanced.setCheckable(True)
+        self.btn_advanced.setChecked(False)
+        self.btn_advanced.setCursor(Qt.PointingHandCursor)
+        self.btn_advanced.toggled.connect(self._sync_advanced_boxes)
+        l.addWidget(self.btn_advanced, 0, Qt.AlignRight)
         return container
+
+    def _register_advanced(self, widget: QWidget) -> None:
+        """登记一个默认隐藏的高级区容器（控件实例与信号接线不变）。"""
+        self._advanced_boxes.append(widget)
+        widget.setVisible(False)
+
+    def _sync_advanced_boxes(self, on: bool) -> None:
+        for box in getattr(self, "_advanced_boxes", []):
+            box.setVisible(on)
 
     def _build_hotkeys_tab(self) -> QWidget:
         container = QWidget()
         l = QVBoxLayout(container)
-        l.setContentsMargins(24, 20, 24, 20)
-        l.setSpacing(14)
+        # K06：压缩纵向留白，让全局热键 + 触发特性共 6 行落在 780 视口内。
+        l.setContentsMargins(24, 14, 24, 6)
+        l.setSpacing(8)
 
         l.addWidget(make_section_bar("全局热键"))
         card = QFrame(container)
         card.setObjectName("HotkeyCard")
         c_layout = QVBoxLayout(card)
-        c_layout.setContentsMargins(20, 20, 20, 20)
-        c_layout.setSpacing(12)
+        c_layout.setContentsMargins(20, 12, 20, 12)
+        c_layout.setSpacing(6)
 
         # 待保存的组合键：点徽章改这里，点底部保存才写 config.json。
         # 可改范围按平台后端能力：Windows 四项全可改；macOS/Linux 的钩子
@@ -1286,8 +1318,8 @@ QLabel#AppName {{
             row = QFrame()
             row.setProperty("class", "HotkeyRow")
             r_l = QVBoxLayout(row)
-            r_l.setContentsMargins(2, 10, 2, 10)
-            r_l.setSpacing(6)
+            r_l.setContentsMargins(2, 5, 2, 5)
+            r_l.setSpacing(4)
 
             # 顶部行：功能名称 + 快捷键徽章
             h_top = QHBoxLayout()
@@ -1299,11 +1331,13 @@ QLabel#AppName {{
 
             badge_text = self._hotkey_values[action] if action is not None else key_text
             # 组合键徽章：浅灰底等宽文字；Windows 下可点，点击后变成输入框。
+            # K05 只转展示文案，HotkeyEdit 仍用原始带加号值供 parse_hotkey。
+            display_text = _display_hotkey(badge_text)
             if action in editable_actions:
-                lbl_badge = ClickableLabel(badge_text)
+                lbl_badge = ClickableLabel(display_text)
                 lbl_badge.clicked.connect(lambda _=False, a=action: self._start_hotkey_edit(a))
             else:
-                lbl_badge = QLabel(badge_text)
+                lbl_badge = QLabel(display_text)
             lbl_badge.setStyleSheet(f"background: {theme.INPUT_FILL}; color: {theme.TEXT_PRIMARY}; font-weight: 600; padding: 3px 10px; border-radius: 6px; font-size: 11px; font-family: {theme.FONT_MONO};")
             if action is not None:
                 self._hotkey_badges[action] = lbl_badge
@@ -1359,11 +1393,20 @@ QLabel#AppName {{
             _hk_text = "修改方法：点组合键变成输入框后直接按下组合键（需带 Alt / Ctrl / Shift）；Enter 确认，Esc 取消。工作台与语音输入暂仅 Windows 支持，其组合键在此只作展示。"
         else:
             _hk_text = "当前平台暂不支持全局热键；这里只展示默认组合键。"
+        l.addWidget(card)
+
+        # K06：修改方法 + 恢复默认收进默认折叠的高级区，实例与信号不变。
+        advanced = QFrame(container)
+        advanced.setObjectName("HotkeyAdvanced")
+        a_layout = QVBoxLayout(advanced)
+        a_layout.setContentsMargins(0, 6, 0, 0)
+        a_layout.setSpacing(6)
+
         self.lbl_hotkey_status = QLabel(_hk_text)
         self._hotkey_method_text = self.lbl_hotkey_status.text()
         self.lbl_hotkey_status.setObjectName("RowDesc")
         self.lbl_hotkey_status.setWordWrap(True)
-        c_layout.addWidget(self.lbl_hotkey_status)
+        a_layout.addWidget(self.lbl_hotkey_status)
         self._inline_desc_labels.append(self.lbl_hotkey_status)
 
         h_restore = QHBoxLayout()
@@ -1373,32 +1416,32 @@ QLabel#AppName {{
         btn_restore.setEnabled(bool(editable_actions))
         btn_restore.clicked.connect(self._restore_default_hotkeys)
         h_restore.addWidget(btn_restore)
-        c_layout.addLayout(h_restore)
+        a_layout.addLayout(h_restore)
 
-        l.addWidget(card)
-        l.addStretch(1)
+        l.addWidget(advanced)
+        self._register_advanced(advanced)
         return container
 
     # ---------------- 分区：输入法就地转译触发特性 ----------------
     def _build_trigger_tab(self) -> QWidget:
         container = QWidget()
         l = QVBoxLayout(container)
-        l.setContentsMargins(24, 20, 24, 20)
-        l.setSpacing(16)
+        l.setContentsMargins(24, 10, 24, 6)
+        l.setSpacing(8)
 
         l.addWidget(make_section_bar("输入法就地转译触发特性"))
         card = QFrame()
         card.setObjectName("TriggerCard")
         c_layout = QVBoxLayout(card)
-        c_layout.setContentsMargins(20, 20, 20, 20)
-        c_layout.setSpacing(12)
+        c_layout.setContentsMargins(20, 12, 20, 12)
+        c_layout.setSpacing(8)
 
         # 行 1：三连空格开关（属性名 / 联动不改，仅文案与层级按稿）
         r1 = QFrame()
         r1.setProperty("class", "HotkeyRow")
         r1_l = QVBoxLayout(r1)
-        r1_l.setContentsMargins(2, 8, 2, 12)
-        r1_l.setSpacing(4)
+        r1_l.setContentsMargins(2, 4, 2, 6)
+        r1_l.setSpacing(3)
         h1 = QHBoxLayout()
         self.chk_triple_space = QCheckBox("连接 3 次空格就地翻译")
         self.chk_triple_space.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
@@ -1425,8 +1468,8 @@ QLabel#AppName {{
         r2 = QFrame()
         r2.setProperty("class", "HotkeyRow")
         r2_l = QVBoxLayout(r2)
-        r2_l.setContentsMargins(2, 12, 2, 8)
-        r2_l.setSpacing(6)
+        r2_l.setContentsMargins(2, 6, 2, 4)
+        r2_l.setSpacing(3)
         lbl_r2_title = QLabel("连击灵敏度响应阈值", r2)
         lbl_r2_title.setObjectName("FieldTitle")
         r2_l.addWidget(lbl_r2_title)
@@ -1436,7 +1479,13 @@ QLabel#AppName {{
         r2_l.addWidget(lbl_r2_desc)
         self._inline_desc_labels.append(lbl_r2_desc)
 
-        h_slider = QHBoxLayout()
+        # K06：稿面第 2 行只有标题 + 「判定时间窗口为 450 毫秒」说明，
+        # 没有滑块。滑块与 spinbox 收进默认折叠的高级区，实例、联动、
+        # _connect_dirty_signals / _gather_config 的读取全部保持原样。
+        advanced = QFrame(container)
+        advanced.setObjectName("TriggerAdvanced")
+        h_slider = QHBoxLayout(advanced)
+        h_slider.setContentsMargins(20, 6, 20, 0)
         self.slider_interval = QSlider(Qt.Horizontal)
         self.slider_interval.setRange(300, 900)
         self.slider_interval.setSingleStep(20)
@@ -1456,11 +1505,11 @@ QLabel#AppName {{
 
         h_slider.addWidget(self.slider_interval, 1)
         h_slider.addWidget(self.spn_interval)
-        r2_l.addLayout(h_slider)
         c_layout.addWidget(r2)
 
         l.addWidget(card)
-        l.addStretch(1)
+        l.addWidget(advanced)
+        self._register_advanced(advanced)
         return container
 
     # ---------------- 分区：AI 翻译通道 ----------------
@@ -1536,12 +1585,10 @@ QLabel#AppName {{
         cl_layout.addWidget(self.txt_url)
 
         h_key_title = QHBoxLayout()
-        # Windows 上 Key 落盘是 DPAPI 密文（见 core/keystore），非 Windows
-        # 是明文；标签按平台说实话，以前无条件写“安全加密存储”是假话。
-        h_key_title.addWidget(_create_label(
-            "API Key (DPAPI 加密存储)" if IS_WINDOWS else "API Key",
-            "FieldLabel",
-        ))
+        # 稿面文案逐字对齐：标签只写「API Key」。DPAPI 加密存储的事实仍由
+        # 掩码显示与「显示密钥」按钮体现，不再塞进标签的括号尾巴。
+        # 只改展示文案；IS_WINDOWS 在本文件其它分支仍在使用。
+        h_key_title.addWidget(_create_label("API Key", "FieldLabel"))
         h_key_title.addStretch()
         self.btn_toggle_key = QPushButton("👁️ 显示密钥")
         self.btn_toggle_key.setProperty("class", "TextBtn")
@@ -1551,7 +1598,10 @@ QLabel#AppName {{
 
         self.txt_key = QLineEdit()
         self.txt_key.setEchoMode(QLineEdit.Password)
-        self.txt_key.setPlaceholderText("sk-...")
+        # 稿面为掩码圆点：Qt 在空值时会明文绘制 placeholder，故 placeholder
+        # 本身也用掩码圆点。只改显示，text() / _gather_config / _load_values
+        # / btn_toggle_key 的 Normal↔Password 切换语义一行未动。
+        self.txt_key.setPlaceholderText("••••••••••••••••")
         cl_layout.addWidget(self.txt_key)
 
         lbl_fallback = QLabel("大模型失败时回退到免费通道", conn_card)
@@ -1777,6 +1827,10 @@ QLabel#AppName {{
     # ---------------- 热键点按修改 ----------------
     def _start_hotkey_edit(self, action: str):
         """点徽章 → 徽章变输入框，监听按键并实时反填。"""
+        # 状态行与恢复默认在折叠的高级区里，开始编辑时自动展开，
+        # 保证「修改方法 / 恢复默认」这些既有功能仍然可达。
+        if hasattr(self, "btn_advanced") and not self.btn_advanced.isChecked():
+            self.btn_advanced.setChecked(True)
         if self._editing_action is not None and self._editing_action != action:
             self._cancel_hotkey_edit()
         if self._editing_action == action:
@@ -1826,7 +1880,7 @@ QLabel#AppName {{
                 themed_dialog.warning(self, "组合键重复", f"“{combo}”已用于【{ACTION_NAMES[other]}】，请换一个。")
                 return
         self._hotkey_values[action] = combo
-        self._hotkey_badges[action].setText(combo)
+        self._hotkey_badges[action].setText(_display_hotkey(combo))
         self._end_hotkey_edit()
         self.lbl_hotkey_status.setText(f"已修改【{ACTION_NAMES[action]}】：{combo}，点底部【保存并应用】后生效。")
         self._mark_dirty()
@@ -1849,7 +1903,7 @@ QLabel#AppName {{
 
     def _refresh_hotkey_rows(self):
         for action, badge in self._hotkey_badges.items():
-            badge.setText(self._hotkey_values[action])
+            badge.setText(_display_hotkey(self._hotkey_values[action]))
 
     # ---------------- 在线更新 ----------------
     # ---------------- 在线更新（静默备包 + 一键静默安装） ----------------

@@ -23,10 +23,16 @@ class SnippingWidget(QWidget):
             Qt.Tool
         )
         self.setCursor(Qt.CrossCursor)
+        # 接收 Enter / Esc：无边框置顶窗需要显式焦点策略，否则按键收不到。
+        self.setFocusPolicy(Qt.StrongFocus)
         self.begin_point = QPoint()
         self.end_point = QPoint()
         self.is_snipping = False
         self.full_screen_pixmap = None
+        # K01：鼠标释放后锁定的待确认选区 + 两枚胶囊按钮的命中矩形。
+        # 二者都在 paintEvent 里计算，坐标与 mousePressEvent 同为窗口逻辑坐标。
+        self._pending_rect = QRect()
+        self._action_rects = {}
 
     def start_snipping(self):
         # 获取覆盖所有屏幕的整体虚拟矩形
@@ -54,6 +60,8 @@ class SnippingWidget(QWidget):
         self.begin_point = QPoint()
         self.end_point = QPoint()
         self.is_snipping = False
+        self._pending_rect = QRect()
+        self._action_rects.clear()
 
         if IS_MAC:
             # 不用原生全屏：它会新建 Space，遮罩关闭后应用会被留在
@@ -121,24 +129,30 @@ class SnippingWidget(QWidget):
         # 3. 顶部居中墨色圆角提示条（纯 QPainter 自绘，不接任何信号）
         self._draw_hint_bar(painter)
 
-        # 4. 如果正在框选，将框选区域重新高亮（画回原图）
+        # 4. 框选中或「已框选待确认」都重新高亮选区（画回原图）。
+        #    K01：释放鼠标后不再立即隐藏，而是保留选区等 Enter / 按钮确认。
         if self.is_snipping:
             select_rect = QRect(self.begin_point, self.end_point).normalized()
-            if not select_rect.isEmpty():
-                # 挖空高亮原图（保留现有逻辑，一行未改）
-                painter.drawPixmap(select_rect, self.full_screen_pixmap, self._to_device_rect(select_rect))
+        elif not self._pending_rect.isEmpty():
+            select_rect = self._pending_rect
+        else:
+            select_rect = QRect()
+        if not select_rect.isEmpty():
+            # 挖空高亮原图（保留现有逻辑，一行未改）
+            painter.drawPixmap(select_rect, self.full_screen_pixmap, self._to_device_rect(select_rect))
 
-                # 2px 绿实线框 + 8 个绿圆点把手
-                self._draw_selection(painter, select_rect)
-                # 深色圆角尺寸 chip（随框选实时更新）
-                self._draw_size_chip(painter, select_rect)
-                # 底部白色胶囊操作条（纯视觉占位，不创建可点 QWidget）
-                self._draw_action_bar(painter, select_rect)
+            # 2px 绿实线框 + 8 个绿圆点把手
+            self._draw_selection(painter, select_rect)
+            # 深色圆角尺寸 chip（随框选实时更新）
+            self._draw_size_chip(painter, select_rect)
+            # 底部白色胶囊操作条：自绘，但命中矩形可供鼠标点击确认/取消
+            self._draw_action_bar(painter, select_rect)
 
     # ------------------------------------------------------------------
-    # T04-S5：以下 4 个私有方法只做 QPainter 视觉自绘。
-    # §1.6 裁定：「Enter 两步确认」越界，维持 mouseReleaseEvent 释放即截图；
-    # 不创建任何可点击 QWidget、不接任何信号、不改鼠标/键盘事件。
+    # 以下 4 个私有方法只做 QPainter 视觉自绘，不创建任何 QWidget。
+    # K01 收口：用户要求按设计稿一比一，操作条改为「可确认」——自绘时记下
+    # 两枚胶囊的命中矩形，由 mousePressEvent / keyPressEvent 触发同一个
+    # screenshot_captured 信号。下游 main.py -> OCR 链路一字未改。
     # ------------------------------------------------------------------
 
     def _draw_hint_bar(self, painter: QPainter) -> None:
@@ -219,8 +233,8 @@ class SnippingWidget(QWidget):
         painter.restore()
 
     def _draw_size_chip(self, painter: QPainter, rect: QRect) -> None:
-        """深色圆角尺寸 chip「632 × 68」，置于选区左上角上方。"""
-        text = f"{rect.width()} × {rect.height()}"
+        """深色圆角尺寸 chip「632 x 68」，置于选区左上角上方（K10：稿面用字母 x）。"""
+        text = f"{rect.width()} x {rect.height()}"
         painter.save()
         font = QFont("Microsoft YaHei", 10)
         font.setBold(True)
@@ -244,9 +258,9 @@ class SnippingWidget(QWidget):
     def _draw_action_bar(self, painter: QPainter, rect: QRect) -> None:
         """底部白色胶囊操作条：左「取消 Esc」白底灰字 / 右「识别并翻译 Enter」深绿实底白字。
 
-        纯 QPainter 视觉呈现：不创建可点击 QWidget、不接信号。
-        「识别并翻译 Enter」为视觉占位，实际识别仍由 mouseReleaseEvent
-        释放鼠标触发（screenshot_captured.emit 一行未改）。
+        K01：仍然是纯 QPainter 自绘（不创建 QWidget），但把两枚胶囊的
+        命中矩形记到 ``self._action_rects``，鼠标点击即可确认 / 取消；
+        同时 Enter / Esc 也能触发（见 keyPressEvent）。
         """
         left_text = "取消  Esc"
         right_text = "识别并翻译  Enter"
@@ -307,15 +321,47 @@ class SnippingWidget(QWidget):
         painter.drawText(QRect(rx, ly, right_w, pill_h), Qt.AlignCenter, right_text)
         painter.restore()
 
+        # 命中矩形与绘制坐标同源（窗口逻辑坐标），供 mousePressEvent 判定。
+        self._action_rects = {
+            "cancel": QRect(lx, ly, left_w, pill_h),
+            "confirm": QRect(rx, ly, right_w, pill_h),
+        }
+
+    def _hit_action(self, pos: QPoint) -> str:
+        """命中底部胶囊：``cancel`` / ``confirm``，未命中返回空串。"""
+        for key, hit in self._action_rects.items():
+            if hit.contains(pos):
+                return key
+        return ""
+
+    def _cancel_snipping(self) -> None:
+        """取消：清状态并隐藏，不发射信号（与旧右键 / Esc 行为一致）。"""
+        self.is_snipping = False
+        self._pending_rect = QRect()
+        self._action_rects.clear()
+        self.hide()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.begin_point = event.pos()
-            self.end_point = event.pos()
+            pos = event.pos()
+            if not self._pending_rect.isEmpty():
+                hit = self._hit_action(pos)
+                if hit == "confirm":
+                    self._commit_selection()
+                    return
+                if hit == "cancel":
+                    self._cancel_snipping()
+                    return
+                # 点在其他位置 = 放弃本次选区，重新框选
+                self._pending_rect = QRect()
+                self._action_rects.clear()
+            self.begin_point = pos
+            self.end_point = pos
             self.is_snipping = True
             self.update()
         elif event.button() == Qt.RightButton:
             # 右键取消截图
-            self.hide()
+            self._cancel_snipping()
 
     def mouseMoveEvent(self, event):
         if self.is_snipping:
@@ -327,21 +373,45 @@ class SnippingWidget(QWidget):
             self.is_snipping = False
             self.end_point = event.pos()
             select_rect = QRect(self.begin_point, self.end_point).normalized()
-            self.hide()
-
             if select_rect.width() > 10 and select_rect.height() > 10:
-                # 截取框选部分转为 PIL Image
-                cropped_pixmap = self.full_screen_pixmap.copy(self._to_device_rect(select_rect))
-                image = cropped_pixmap.toImage()
-
-                # 将 QImage 转换为 PIL Image
-                buf = image.bits().tobytes()
-                pil_img = Image.frombuffer(
-                    "RGBA", (image.width(), image.height()), buf, "raw", "BGRA", 0, 1
-                ).convert("RGB")
-
-                self.screenshot_captured.emit(pil_img)
+                # K01：释放后进入「待确认」态，保留选区与操作条，
+                # 等 Enter 或点击「识别并翻译」才真正截图。
+                self._pending_rect = select_rect
+                self.update()
+                self.setFocus()
+            else:
+                # 选区过小：与旧行为一致，直接隐藏且不发射信号。
+                self.hide()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
-            self.hide()
+            self._cancel_snipping()
+        elif event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if not self._pending_rect.isEmpty():
+                self._commit_selection()
+        else:
+            super().keyPressEvent(event)
+
+    def _commit_selection(self) -> None:
+        """确认：截取待确认选区，发出同一个 ``screenshot_captured`` 信号。
+
+        信号名、载荷（PIL Image）与下游 ``main.py`` -> OCR 链路一字未改，
+        只是把触发时机从「鼠标释放」移到「Enter / 点击确认」。
+        """
+        select_rect = self._pending_rect
+        self._pending_rect = QRect()
+        self._action_rects.clear()
+        self.hide()
+
+        if select_rect.width() <= 10 or select_rect.height() <= 10:
+            return
+        # 截取框选部分转为 PIL Image（转换逻辑一字未改）
+        cropped_pixmap = self.full_screen_pixmap.copy(self._to_device_rect(select_rect))
+        image = cropped_pixmap.toImage()
+
+        buf = image.bits().tobytes()
+        pil_img = Image.frombuffer(
+            "RGBA", (image.width(), image.height()), buf, "raw", "BGRA", 0, 1
+        ).convert("RGB")
+
+        self.screenshot_captured.emit(pil_img)

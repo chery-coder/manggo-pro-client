@@ -36,11 +36,17 @@ from core.database import db
 _WINDOW_TITLE = "Manggo Pro · 桌面翻译工作台"
 
 # 语言条 / 栏头 / 胶囊的展示层文案：按稿面浅深两套。
-# 只用于 setItemText / setText，绝不触碰 addItems 与 currentIndex。
+# 只用于 setItemText / setText / setCurrentIndex，绝不触碰 addItems
+# 与 _SRC_MAP / _TGT_MAP（索引 -> 语言码的业务映射一字未改）。
+# tgt_index 是稿面默认的目标语言项：浅色「中文 (简体)」= index 2，
+# 深色「English」= index 1；两者在 _TGT_MAP 里本来就是 zh-CN / en，
+# 因此「显示」与「实际翻译目标」始终一致，不存在只改文案的假对齐。
 _LANG_LABELS = {
     "light": {
         "src": ["自动检测 (英语)", "中文 (简体)", "英语 (English)"],
         "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "src_index": 0,
+        "tgt_index": 2,
         "tgt_lang": "中文",
         "src_counter": "原文输入 · 46 词 / 298 字符",
         "capsule": "● DeepSeek-V3 · 210ms 极速",
@@ -48,6 +54,8 @@ _LANG_LABELS = {
     "dark": {
         "src": ["自动检测 (中文)", "中文 (简体)", "English"],
         "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "src_index": 0,
+        "tgt_index": 1,
         "tgt_lang": "English",
         "src_counter": "原文输入 · 34 字",
         "capsule": "● DeepSeek-V3 · 180ms",
@@ -101,9 +109,11 @@ class MainWindow(QWidget):
         )
         self._apply_window_stylesheet(self._mode)
         self._init_ui()
+        self._apply_dark_readability(self._mode)
         self._apply_language_labels(self._mode)
         self._apply_vocabulary(self._mode)
         self._apply_icon_colors(self._mode)
+        self._setup_default_language()
         theme.register_theme_window(self)
 
     # ------------------------------------------------------------------
@@ -129,6 +139,11 @@ QFrame#MainWindowStatusBar {{
 }}
 QFrame#VocabularyHost {{
     background: transparent;
+    border: none;
+}}
+QSplitter#EditorSplitter::handle:horizontal {{
+    background-color: {P['secondary']};
+    width: {theme.HAIRLINE_WIDTH}px;
     border: none;
 }}
 QPushButton#HeaderIconBtn {{
@@ -254,6 +269,9 @@ QLabel#StatusBarText {{
         # 2. 双栏编辑区：QSplitter 的 handle 由公共 QSS 画 1px 竖线
         #    （QSplitter::handle:horizontal，选择器限定、非容器裸样式）。
         splitter = QSplitter(Qt.Horizontal, body)
+        # K13：公共 QSS 的 QSplitter::handle 用 hairline 色，白底上几乎看不见；
+        # 这里用 objectName 限定，把中缝换成略深的次级文字色，仍是 1px 细线。
+        splitter.setObjectName("EditorSplitter")
         splitter.setHandleWidth(1)
         splitter.setChildrenCollapsible(False)
 
@@ -381,7 +399,7 @@ QLabel#StatusBarText {{
     # ------------------------------------------------------------------
 
     def _apply_language_labels(self, mode: str) -> None:
-        """只改显示文案：addItems 数量/顺序/index 与 currentIndex 全部不动。"""
+        """只改显示文案：addItems 数量/顺序/index 与业务映射全部不动。"""
         labels = _LANG_LABELS.get(mode, _LANG_LABELS["light"])
         for index, text in enumerate(labels["src"]):
             self.cmb_src.setItemText(index, text)
@@ -389,6 +407,40 @@ QLabel#StatusBarText {{
             self.cmb_tgt.setItemText(index, text)
         self.lbl_src_tag.setText(labels["src_counter"])
         self.lbl_tgt_lang.setText(labels["tgt_lang"])
+
+    def _setup_default_language(self) -> None:
+        """K02：把目标语言默认项对齐稿面，并记住「用户是否手动选过语言」。
+
+        只在构造后连一次 currentIndexChanged；随后设置的默认值通过
+        ``_setting_default_lang`` 屏蔽，避免被误判成用户操作。
+        ``_SRC_MAP`` / ``_TGT_MAP`` / ``do_translate`` 一字未改。
+        """
+        self._lang_touched = False
+        self._setting_default_lang = False
+        self.cmb_src.currentIndexChanged.connect(self._on_lang_index_changed)
+        self.cmb_tgt.currentIndexChanged.connect(self._on_lang_index_changed)
+        self._apply_default_language(self._mode)
+
+    def _on_lang_index_changed(self, *_args) -> None:
+        """用户真的动了语言下拉才记标记；程序设置默认值时不记。"""
+        if not getattr(self, "_setting_default_lang", False):
+            self._lang_touched = True
+
+    def _apply_default_language(self, mode: str) -> None:
+        """浅色默认「中文 (简体)」(index 2 / zh-CN)，深色默认「English」(index 1 / en)。
+
+        稿面页 1 / 页 2 的默认方向本来就不同；用户手动选过语言后，主题切换
+        不再覆盖其选择。索引与 _TGT_MAP 语义天然一致，不是只改文案的假对齐。
+        """
+        if getattr(self, "_lang_touched", False):
+            return
+        labels = _LANG_LABELS.get(mode, _LANG_LABELS["light"])
+        self._setting_default_lang = True
+        try:
+            self.cmb_src.setCurrentIndex(labels["src_index"])
+            self.cmb_tgt.setCurrentIndex(labels["tgt_index"])
+        finally:
+            self._setting_default_lang = False
 
     def _apply_icon_colors(self, mode: str) -> None:
         """按当前 palette 重设 QPainter 图标颜色（图标不受样式表控制）。"""
@@ -460,9 +512,47 @@ QLabel#StatusBarText {{
         self.title_bar.set_dark(resolved == "dark")
         self.title_bar.set_status_text(_LANG_LABELS[resolved]["capsule"])
         self._apply_language_labels(resolved)
+        self._apply_default_language(resolved)
         self._apply_icon_colors(resolved)
         self._apply_vocabulary(resolved)
+        self._apply_dark_readability(resolved)
         self.style().polish(self)
+
+    def _apply_dark_readability(self, mode: str) -> None:
+        """K03/K04 深色专用可读性覆写；浅色清空行内样式交还公共 QSS。
+
+        K03 ``_extra_stylesheet`` 的 ``QLabel#PolishBadge`` 用
+        ``brand_green_deep`` 字 + ``brand_green_soft`` 底；深色下两者都是
+        暗绿（实测文字 #174D2F / 底 #193029，WCAG 约 1.4:1），文字几乎
+        不可读。这里仅在 dark 下把字色换成 ``brand_green_border`` 浅绿，
+        底色仍是稿面的深绿胶囊，浅色分支完全不介入。
+
+        K04 公共 QSS 的 ``QTextEdit`` 用 ``editor_bg``（深色 #232531），而
+        窗口底是 ``surface``（#1B1C26），整块内容区形成硬边矩形。深色下把
+        左右两栏编辑区底色统一为 ``surface``；浅色下 ``editor_bg`` 与
+        ``surface`` 同为 #FFFFFF，清空行内样式即保持原样不动。
+
+        ``txt_target`` 的 objectName / setReadOnly(True) / setPlainText()
+        与 ``db.add_record`` 链路一行未改。
+        """
+        if mode != "dark":
+            self.lbl_polish.setStyleSheet("")
+            self.txt_source.setStyleSheet("")
+            self.txt_target.setStyleSheet("")
+            return
+        P = theme.PALETTES["dark"]
+        self.lbl_polish.setStyleSheet(
+            f"color: {P['brand_green_border']}; "
+            f"background-color: {P['brand_green_soft']}; "
+            f"border-radius: {theme.RADIUS_PILL}px; "
+            f"padding: 3px 10px; font-size: {theme.FS_BADGE}px;"
+        )
+        editor_sheet = (
+            f"background-color: {P['surface']}; border: none; "
+            f"color: {P['editor_text']}; font-size: {theme.FS_BODY}px;"
+        )
+        self.txt_source.setStyleSheet(editor_sheet)
+        self.txt_target.setStyleSheet(editor_sheet)
 
     def on_app_state_changed(self) -> None:
         """应用状态变化回调：引擎名由托盘转存后刷新标题栏状态胶囊。"""
