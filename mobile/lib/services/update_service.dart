@@ -61,20 +61,28 @@ class UpdateCheck {
 
 /// 在线更新。
 ///
-/// 发布侧：GitHub Releases 的滚动 tag `android-latest`，资产含 `version.json`
-/// 与 APK（见 .github/workflows/android.yml）。
+/// 发布侧：滚动 tag `android-latest`，资产含 `version.json` 与 APK。
+/// 2026-11-05 起主发布源改为 Gitee（GitHub 仓库账号被停用，GitHub 侧
+/// 整体不可用），GitHub 及其加速镜像保留为回退源，账号恢复后仍可用。
 ///
 /// 国内网络问题：github.com / objects.githubusercontent.com 直连经常超时，
 /// 所以这里维护一组**加速镜像前缀**，把原始地址接在前缀后面即可。
-/// 检查更新时多家并发竞速，谁先成功用谁；下载时优先复用刚命中的那家，
+/// 检查更新时所有源并发竞速，谁先成功用谁；下载时优先复用刚命中的那家，
 /// 失败再依次回退，避免让用户看到一次必然超时的等待。
 class UpdateService {
   UpdateService._();
 
   /// 仓库与发布信息。改仓库/换自建 CDN 只需动这里。
   static const String repo = 'programmerguohuajing/manggo-pro-client';
+  static const String giteeRepo = 'JingRuirui/manggo-pro-client';
   static const String releaseTag = 'android-latest';
-  static const String _versionUrl =
+
+  /// 主源：Gitee Releases（匿名可读，国内直连快）。
+  static const String giteeVersionUrl =
+      'https://gitee.com/$giteeRepo/releases/download/$releaseTag/version.json';
+
+  /// 回退源：GitHub Releases（账号恢复后可用）。
+  static const String ghVersionUrl =
       'https://github.com/$repo/releases/download/$releaseTag/version.json';
 
   /// 加速前缀，空串表示直连。国内优先走前几个镜像。
@@ -84,7 +92,7 @@ class UpdateService {
   /// 等均已失效或不可达。公共镜像本身寿命有限，所以这里：
   /// 1) 保留多家做冗余，任一可用即可，不做单点依赖；
   /// 2) 检查更新时并发竞速，靠前的挂了也不会拖慢整体；
-  /// 3) [_preferred] 记住本次成功的那家，后续下载直接复用。
+  /// 3) [_preferredPrefix] 记住本次成功的那家，后续下载直接复用。
   ///
   /// 要换成自有 CDN（例如 Cloudflare R2 / 对象存储），改这个列表即可，
   /// 只要能以 `<前缀><原始 GitHub URL>` 的形式代理下载就行。
@@ -98,8 +106,8 @@ class UpdateService {
 
   static const Duration _probeTimeout = Duration(seconds: 8);
 
-  /// 上一次成功的镜像前缀，下载时优先使用
-  static String _preferred = '';
+  /// 上一次成功的 GitHub 加速前缀；Gitee 命中时置空（直连不需要前缀）
+  static String _preferredPrefix = '';
 
   static String mirrorName(String prefix) {
     if (prefix.isEmpty) return 'GitHub 直连';
@@ -122,8 +130,8 @@ class UpdateService {
       );
     }
 
-    // 多家镜像并发竞速，取第一个成功解析的结果
-    final r = await _race(versionUrl: _versionUrl);
+    // 所有源并发竞速，取第一个成功解析的结果
+    final r = await _race();
     if (r.info == null) {
       return UpdateCheck(
         currentCode: v.code,
@@ -139,25 +147,42 @@ class UpdateService {
     );
   }
 
+  /// 竞速源列表：Gitee 直连优先，其后是 GitHub 直连与各加速镜像。
+  ///
+  /// 顺序只影响失败信息里的列举顺序，真正生效的是谁先返回；
+  /// 把 Gitee 放首位是为了让排查时先看到国内源的状态。
+  static List<({String label, String url, String prefix})> _sources() {
+    final list = <({String label, String url, String prefix})>[
+      (label: 'gitee.com', url: giteeVersionUrl, prefix: ''),
+    ];
+    for (final prefix in mirrors) {
+      list.add((
+        label: mirrorName(prefix),
+        url: proxied(ghVersionUrl, prefix),
+        prefix: prefix,
+      ));
+    }
+    return list;
+  }
+
   /// 竞速结果。[detail] 在失败时汇总每个源的具体原因——
   /// 只说「请检查网络」没法判断到底是断网、镜像挂了还是被墙。
-  static Future<({UpdateInfo? info, String detail})> _race({
-    required String versionUrl,
-  }) async {
+  static Future<({UpdateInfo? info, String detail})> _race() async {
     final completer = Completer<UpdateInfo?>();
     final errors = <String>[];
-    var pending = mirrors.length;
+    final sources = _sources();
+    var pending = sources.length;
 
     // 必须带 cache buster：加速镜像普遍会缓存 version.json（实测加上
     // Cache-Control: no-cache 请求头无效，镜像直接忽略），不加的话发版后
     // 很长一段时间仍会读到旧版本号，用户永远收不到更新。
     final bust = DateTime.now().millisecondsSinceEpoch;
 
-    for (final prefix in mirrors) {
-      final name = mirrorName(prefix);
-      _fetchJson('${proxied(versionUrl, prefix)}?t=$bust', name).then((res) {
+    for (final src in sources) {
+      final name = src.label;
+      _fetchJson('${src.url}?t=$bust', name).then((res) {
         if (res.info != null && !completer.isCompleted) {
-          _preferred = prefix;
+          _preferredPrefix = src.prefix;
           completer.complete(res.info);
         } else if (res.err != null) {
           errors.add('$name（${res.err}）');
@@ -182,8 +207,8 @@ class UpdateService {
     if (info != null) return (info: info, detail: '');
 
     final detail = errors.isEmpty
-        ? '已尝试 ${mirrors.length} 个更新源，均无响应'
-        : '已尝试 ${mirrors.length} 个更新源：${errors.join('、')}';
+        ? '已尝试 ${sources.length} 个更新源，均无响应'
+        : '已尝试 ${sources.length} 个更新源：${errors.join('、')}';
     return (info: null, detail: detail);
   }
 
@@ -246,53 +271,69 @@ class UpdateService {
       }
     }
 
-    // 优先上次命中的镜像，其余按原顺序补位
-    final order = <String>[
-      if (_preferred.isNotEmpty) _preferred,
-      ...mirrors.where((m) => m != _preferred),
-    ];
-
-    final urlsToTry = [info.apkUrl];
+    // 候选顺序：Gitee 地址直连；GitHub 地址按上次命中的加速前缀优先展开。
+    final candidates = _downloadCandidates(info.apkUrl);
     String lastError = '下载失败';
-    for (final prefix in order) {
-      final name = mirrorName(prefix);
-      // 同一个源重试两次：国内链路下几十 MB 的包断流很常见，
+    for (final cand in candidates) {
+      final name = cand.label;
+      // 同一个源重试三次：国内链路下几十 MB 的包断流很常见，
       // 配合断点续传，重试通常能把剩下的部分补齐。
       for (var attempt = 0; attempt < 3; attempt++) {
-        for (final raw in urlsToTry) {
-          final url = proxied(raw, prefix);
-          try {
-            final ok = await _downloadOne(url, file, info.size, (r, t) {
-              onProgress?.call(r, t, name);
-            });
-            if (!ok) {
-              lastError = '$name 下载中断';
-              continue;
-            }
-            // 校验哈希：镜像有时会返回错误页/旧文件，断点续传也可能拼错
-            if (info.sha256.isNotEmpty) {
-              final actual = await PlatformService.sha256(file.path);
-              if (actual != null &&
-                  actual.toLowerCase() != info.sha256.toLowerCase()) {
-                lastError = '$name 校验失败';
-                await file.delete().catchError((_) => file);
-                break;
-              }
-            }
-            _preferred = prefix;
-            return (path: file.path, error: null);
-          } catch (e) {
-            lastError = '$name：$e';
+        try {
+          final ok = await _downloadOne(cand.url, file, info.size, (r, t) {
+            onProgress?.call(r, t, name);
+          });
+          if (!ok) {
+            lastError = '$name 下载中断';
+            continue;
           }
+          // 校验哈希：镜像有时会返回错误页/旧文件，断点续传也可能拼错
+          if (info.sha256.isNotEmpty) {
+            final actual = await PlatformService.sha256(file.path);
+            if (actual != null &&
+                actual.toLowerCase() != info.sha256.toLowerCase()) {
+              lastError = '$name 校验失败';
+              await file.delete().catchError((_) => file);
+              break;
+            }
+          }
+          _preferredPrefix = cand.prefix;
+          return (path: file.path, error: null);
+        } catch (e) {
+          lastError = '$name：$e';
         }
-        // 还有进度就继续续传，否则换下一个源
-        final got = await file.exists() ? await file.length() : 0;
-        if (got >= info.size && info.size > 0) break;
-        await Future<void>.delayed(const Duration(seconds: 2));
       }
+      // 还有进度就继续续传，否则换下一个源
+      final got = await file.exists() ? await file.length() : 0;
+      if (got >= info.size && info.size > 0) break;
+      await Future<void>.delayed(const Duration(seconds: 2));
     }
     return (path: null, error: '下载失败（$lastError）');
   }
+
+  /// 把 APK 地址展开成下载候选（标签 + 实际 URL + 所用镜像前缀）。
+  ///
+  /// Gitee / 自建 CDN 的地址只直连：gh-proxy 这类前缀只转发 GitHub，
+  /// 套在 Gitee 链接上必然 404，还会白白多等一次连接超时。
+  static List<({String label, String url, String prefix})> _downloadCandidates(
+    String apkUrl,
+  ) {
+    if (!_isGithubUrl(apkUrl)) {
+      final host = Uri.tryParse(apkUrl)?.host ?? '直连';
+      return [(label: host, url: apkUrl, prefix: '')];
+    }
+    final order = <String>[
+      if (_preferredPrefix.isNotEmpty) _preferredPrefix,
+      ...mirrors.where((m) => m != _preferredPrefix),
+    ];
+    return [
+      for (final prefix in order)
+        (label: mirrorName(prefix), url: proxied(apkUrl, prefix), prefix: prefix),
+    ];
+  }
+
+  static bool _isGithubUrl(String url) =>
+      url.contains('github.com/') || url.contains('githubusercontent.com/');
 
   /// 下载单个源，支持断点续传。
   ///

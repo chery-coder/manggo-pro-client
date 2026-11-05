@@ -6,6 +6,17 @@ __pycache__/
 config.json
 *.log
 
+# 本地打包用的解释器环境（requirements-lock.txt 装出来的），不入库
+.venv-build/
+build/
+dist-*/
+installer-out/
+release-assets/
+
+# 本地打包产物：有时会顺手在仓库根打包，别误提交
+ManggoProClient-*.zip
+ManggoProClient-Setup.exe
+
 .app.pid
 
 # HAP 构建产物：tools/ci/build-hap-linux.sh 默认把产物放到 mobile/harmony/dist/，
