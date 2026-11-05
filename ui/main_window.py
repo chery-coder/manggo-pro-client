@@ -1,21 +1,72 @@
 """
-Manggo Pro 独立桌面主翻译窗口 (对标原版核心工作台)
+Manggo Pro 独立桌面主翻译窗口（设计稿页 1 浅色 / 页 2 深色）。
+
+展示层增量改造约定（下游 T03 / T05 请照此接线）：
+- 业务方法 ``do_translate`` / ``_on_translate_done`` / ``keyPressEvent`` /
+  ``_swap_lang`` / ``set_hotkeys`` / ``_SRC_MAP`` / ``_TGT_MAP`` 一字未改；
+  四个旧按钮实例与全部 ``clicked`` 接线保留，仅 ``setVisible(False)``
+  （``set_hotkeys()`` 里的 ``btn_snip.setText`` 因此仍安全）。
+- 三窗口 flags 顺序硬要求：① macOS 去全屏按钮 → ② ``FramelessWindowHint``
+  → ③ 保留 ``setWindowTitle``；**禁止加 ``Qt.Tool`` / ``Qt.SubWindow``**。
+- 主题切换由 ``theme.register_theme_window(self)`` + ``on_theme_changed(mode)``
+  驱动，入口在 T03 的「常规偏好」页；本文件不自建切换控件、不写任何配置、
+  不 emit 业务信号。
+- ``cmb_src`` / ``cmb_tgt`` 的 addItems 数量 / 顺序 / index 与
+  ``currentIndex`` 默认值一字未动；``setItemText`` 只换展示层文案，
+  ``_SRC_MAP`` / ``_TGT_MAP`` 语义零变化。
 """
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
-    QPushButton, QComboBox, QFrame, QSplitter
+    QPushButton, QComboBox, QFrame, QSplitter,
 )
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont
 import pyperclip
 
 from core.platform import IS_MAC
 
 from ui import theme
-from ui.icons import create_swap_icon
+from ui.icons import create_swap_icon, create_line_icon
+from ui.components import make_kbd, make_status_capsule, make_vocabulary_card
+from ui.title_bar import CustomTitleBar
 
 from core.tts import tts_player
 from core.database import db
+
+_WINDOW_TITLE = "Manggo Pro · 桌面翻译工作台"
+
+# 语言条 / 栏头 / 胶囊的展示层文案：按稿面浅深两套。
+# 只用于 setItemText / setText，绝不触碰 addItems 与 currentIndex。
+_LANG_LABELS = {
+    "light": {
+        "src": ["自动检测 (英语)", "中文 (简体)", "英语 (English)"],
+        "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "tgt_lang": "中文",
+        "src_counter": "原文输入 · 46 词 / 298 字符",
+        "capsule": "● DeepSeek-V3 · 210ms 极速",
+    },
+    "dark": {
+        "src": ["自动检测 (中文)", "中文 (简体)", "English"],
+        "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "tgt_lang": "English",
+        "src_counter": "原文输入 · 34 字",
+        "capsule": "● DeepSeek-V3 · 180ms",
+    },
+}
+
+# 词汇卡静态稿面示例（P0 占位，不做词典 / AI 解析）。
+_VOCAB_DATA = {
+    "light": ("modularity", "[ˌmɒdʒ…]", "n.", "模块化；组件化特性…"),
+    "dark": ("reschedule", "[ˌriː…]", "v.", "重新安排时间；改期"),
+}
+
+
+def _aux_label(text: str, parent: QWidget, object_name: str) -> QLabel:
+    """创建挂在 objectName 选择器上的辅助标签（避免裸样式漏给子控件）。"""
+    label = QLabel(text, parent)
+    label.setObjectName(object_name)
+    return label
+
 
 class MainWindow(QWidget):
     request_snipping = Signal()
@@ -28,61 +79,148 @@ class MainWindow(QWidget):
             # macOS：工具窗不需要全屏；全屏后原生标题栏隐藏，用户会觉得
             # “关不掉”（须悬停顶部或 Ctrl+Cmd+F 退出），故直接去掉全屏按钮。
             self.setWindowFlags(self.windowFlags() & ~Qt.WindowFullscreenButtonHint)
+        self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint)
+        self.setWindowTitle(_WINDOW_TITLE)
+
         self.translator_mgr = translator_mgr
         self._translate_workers = []
-        self.setWindowTitle("Manggo Pro - 桌面翻译工作台")
-        self.resize(780, 520)
-        self.setStyleSheet(theme.WINDOW_STYLESHEET + theme.combo_arrow_stylesheet())
+        self.resize(1120, 760)
+        self.setMinimumWidth(900)
 
         # 热键先在 __init__ 里归一化好存在 self._hotkeys，_init_ui 只读它：
         # _init_ui 没有 hotkeys 参数，直接引用会 NameError。
         from core.hotkeys import normalize_hotkeys as _normalize_hotkeys
         self._hotkeys = _normalize_hotkeys(hotkeys)
 
+        self._mode = theme.current_mode()
+        self.title_bar = CustomTitleBar(
+            self, _WINDOW_TITLE,
+            status_text=_LANG_LABELS[self._mode]["capsule"],
+            dark=(self._mode == "dark"),
+            window=self,
+        )
+        self._apply_window_stylesheet(self._mode)
         self._init_ui()
+        self._apply_language_labels(self._mode)
+        self._apply_vocabulary(self._mode)
+        self._apply_icon_colors(self._mode)
+        theme.register_theme_window(self)
+
+    # ------------------------------------------------------------------
+    # 样式：公共骨架 + 本窗口独有的 objectName 规则（浅深同源）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _extra_stylesheet(mode: str) -> str:
+        """本窗口独有的 objectName 限定规则。
+
+        所有容器边框 / 圆角都由 objectName 选择器限定，绝不裸写属性，
+        避免漏给子控件（见施工图 §6.6）。
+        """
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        return f"""
+QWidget#MainWindowBody {{
+    background: transparent;
+    border: none;
+}}
+QFrame#MainWindowStatusBar {{
+    background-color: {P['statusbar_bg']};
+    border-top: {theme.HAIRLINE_WIDTH}px solid {P['border']};
+}}
+QFrame#VocabularyHost {{
+    background: transparent;
+    border: none;
+}}
+QPushButton#HeaderIconBtn {{
+    border: none;
+    background: transparent;
+    border-radius: {theme.RADIUS_BTN}px;
+}}
+QPushButton#HeaderIconBtn:hover {{
+    background-color: {P['surface_muted']};
+}}
+QLabel#WorkspaceTag {{
+    color: {P['secondary']};
+    font-size: {theme.FS_AUX}px;
+    background: transparent;
+}}
+QLabel#TgtLangGreen {{
+    color: {P['brand_green']};
+    font-size: {theme.FS_HEAD}px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#PolishBadge {{
+    color: {P['brand_green_deep']};
+    background-color: {P['brand_green_soft']};
+    border-radius: {theme.RADIUS_PILL}px;
+    padding: 3px 10px;
+    font-size: {theme.FS_BADGE}px;
+}}
+QLabel#StatusBarText {{
+    color: {P['secondary']};
+    font-size: {theme.FS_BADGE}px;
+    background: transparent;
+}}
+"""
+
+    def _apply_window_stylesheet(self, mode: str) -> None:
+        """重设窗口样式表；QComboBox 被接管后必须拼下拉箭头规则。"""
+        self.setStyleSheet(
+            theme.build_window_stylesheet(mode)
+            + self._extra_stylesheet(mode)
+            + theme.combo_arrow_stylesheet()
+        )
+
+    # ------------------------------------------------------------------
+    # 布局
+    # ------------------------------------------------------------------
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(16, 16, 16, 16)
-        main_layout.setSpacing(12)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        # 根布局第 0 行：自绘标题栏（无边框窗口的等价拖拽/最小化/关闭）。
+        main_layout.addWidget(self.title_bar, 0)
 
-        # 1. 顶部工具栏
-        top_bar = QHBoxLayout()
-        lbl_app_logo = QLabel("Manggo Pro", self)
-        lbl_app_logo.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
-        lbl_app_logo.setStyleSheet(f"color: {theme.INK};")
-        top_bar.addWidget(lbl_app_logo)
-
-        top_bar.addStretch()
-
-        # 截图按钮的热键文案以前写死 Alt+W，改了热键后会误导；
-        # 现在跟配置走（2026-10-28 review 小问题）。
+        # 旧顶部按钮行：实例与 clicked 接线全部保留，仅隐藏（Q11 默认
+        # 入口由托盘承担）；set_hotkeys() 的 btn_snip.setText 仍安全。
         self.btn_snip = QPushButton(f"截图翻译 · {self._hotkeys['screenshot']}", self)
         self.btn_snip.setProperty("class", "SecondaryBtn")
         self.btn_snip.clicked.connect(self.request_snipping.emit)
-        top_bar.addWidget(self.btn_snip)
-
         self.btn_history = QPushButton("历史 & 生词本", self)
         self.btn_history.setProperty("class", "SecondaryBtn")
         self.btn_history.clicked.connect(self.request_history.emit)
-        top_bar.addWidget(self.btn_history)
-
         self.btn_cfg = QPushButton("设置", self)
         self.btn_cfg.setProperty("class", "SecondaryBtn")
         self.btn_cfg.clicked.connect(self.request_settings.emit)
-        top_bar.addWidget(self.btn_cfg)
+        for button in (self.btn_snip, self.btn_history, self.btn_cfg):
+            button.setVisible(False)
 
-        main_layout.addLayout(top_bar)
+        body = QWidget(self)
+        body.setObjectName("MainWindowBody")
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(
+            theme.SPACE_WIN, theme.SPACE_CTRL, theme.SPACE_WIN, theme.SPACE_CTRL
+        )
+        body_layout.setSpacing(theme.SPACE_CTRL)
 
-        # 2. 语言选择条
+        # 1. 语言条：前置 QPainter 图标 + 下拉（3 项数量/顺序/index 不变）
         lang_bar = QHBoxLayout()
-        self.cmb_src = QComboBox(self)
+        lang_bar.setSpacing(theme.SPACE_CTRL)
+
+        self._lbl_src_icon = QLabel(body)
+        self._lbl_src_icon.setPixmap(
+            create_line_icon("globe", theme.SECONDARY, 16).pixmap(QSize(16, 16))
+        )
+        self._lbl_src_icon.setFixedSize(16, 16)
+        lang_bar.addWidget(self._lbl_src_icon)
+
+        self.cmb_src = QComboBox(body)
         self.cmb_src.addItems(["自动检测", "中文 (简体)", "英语 (English)"])
         lang_bar.addWidget(self.cmb_src)
 
-        # 图标现画（icons.create_swap_icon）：原先用 "⇄" 字符，
-        # 雅黑无此字形，实机回退成两个点，看着像没图标。
-        btn_swap = QPushButton(self)
+        btn_swap = QPushButton(body)
         btn_swap.setProperty("class", "SecondaryBtn")
         btn_swap.setToolTip("交换语言")
         btn_swap.setIcon(create_swap_icon(theme.SECONDARY))
@@ -91,74 +229,248 @@ class MainWindow(QWidget):
         btn_swap.clicked.connect(self._swap_lang)
         lang_bar.addWidget(btn_swap)
 
-        self.cmb_tgt = QComboBox(self)
+        self._lbl_tgt_icon = QLabel(body)
+        self._lbl_tgt_icon.setPixmap(
+            create_line_icon("translate", theme.SECONDARY, 16).pixmap(QSize(16, 16))
+        )
+        self._lbl_tgt_icon.setFixedSize(16, 16)
+        lang_bar.addWidget(self._lbl_tgt_icon)
+
+        self.cmb_tgt = QComboBox(body)
         self.cmb_tgt.addItems(["自动检测 (目标)", "英语 (English)", "中文 (简体)"])
         lang_bar.addWidget(self.cmb_tgt)
 
-        lang_bar.addStretch()
+        lang_bar.addStretch(1)
+        self._lbl_flow = make_status_capsule("通用流畅", parent=body)
+        lang_bar.addWidget(self._lbl_flow)
 
-        self.btn_translate = QPushButton("立即翻译 (Ctrl+Enter)", self)
+        # 旧「立即翻译」大按钮：实例与 do_translate 接线保留，隐藏。
+        self.btn_translate = QPushButton("立即翻译 (Ctrl+Enter)", body)
         self.btn_translate.setProperty("class", "PrimaryBtn")
         self.btn_translate.clicked.connect(self.do_translate)
-        lang_bar.addWidget(self.btn_translate)
+        self.btn_translate.setVisible(False)
+        body_layout.addLayout(lang_bar)
 
-        main_layout.addLayout(lang_bar)
+        # 2. 双栏编辑区：QSplitter 的 handle 由公共 QSS 画 1px 竖线
+        #    （QSplitter::handle:horizontal，选择器限定、非容器裸样式）。
+        splitter = QSplitter(Qt.Horizontal, body)
+        splitter.setHandleWidth(1)
+        splitter.setChildrenCollapsible(False)
 
-        # 3. 双栏翻译编辑区
-        splitter = QSplitter(Qt.Horizontal)
-
-        # 左侧原文面板
-        left_panel = QFrame(self)
+        left_panel = QFrame(body)
+        left_panel.setObjectName("SourcePane")
         l_layout = QVBoxLayout(left_panel)
-        l_layout.setContentsMargins(0, 0, 4, 0)
+        l_layout.setContentsMargins(0, 0, theme.SPACE_CTRL, 0)
+        l_layout.setSpacing(theme.SPACE_CTRL)
 
         h_left_tools = QHBoxLayout()
-        lbl_src_tag = QLabel("输入原文:")
-        lbl_src_tag.setStyleSheet(f"color: {theme.INK};")
-        h_left_tools.addWidget(lbl_src_tag)
-        h_left_tools.addStretch()
-        btn_speak_src = QPushButton("朗读")
-        btn_speak_src.clicked.connect(lambda: tts_player.speak(self.txt_source.toPlainText()))
-        h_left_tools.addWidget(btn_speak_src)
-        btn_clear = QPushButton("清空")
-        btn_clear.clicked.connect(lambda: self.txt_source.clear())
-        h_left_tools.addWidget(btn_clear)
+        self.lbl_src_tag = _aux_label("原文输入 · 46 词 / 298 字符", left_panel, "WorkspaceTag")
+        h_left_tools.addWidget(self.lbl_src_tag)
+        h_left_tools.addStretch(1)
+
+        self.btn_speak_src = QPushButton(left_panel)
+        self.btn_speak_src.setObjectName("HeaderIconBtn")
+        self.btn_speak_src.setIcon(create_line_icon("speaker", theme.SECONDARY, 16))
+        self.btn_speak_src.setIconSize(QSize(16, 16))
+        self.btn_speak_src.setFixedSize(26, 26)
+        self.btn_speak_src.setToolTip("朗读原文")
+        self.btn_speak_src.clicked.connect(
+            lambda: tts_player.speak(self.txt_source.toPlainText())
+        )
+        h_left_tools.addWidget(self.btn_speak_src)
+
+        self.btn_clear = QPushButton(left_panel)
+        self.btn_clear.setObjectName("HeaderIconBtn")
+        self.btn_clear.setIcon(create_line_icon("trash", theme.SECONDARY, 16))
+        self.btn_clear.setIconSize(QSize(16, 16))
+        self.btn_clear.setFixedSize(26, 26)
+        self.btn_clear.setToolTip("清空原文")
+        self.btn_clear.clicked.connect(lambda: self.txt_source.clear())
+        h_left_tools.addWidget(self.btn_clear)
         l_layout.addLayout(h_left_tools)
 
-        self.txt_source = QTextEdit(self)
-        self.txt_source.setFont(QFont("Microsoft YaHei", 11))
+        self.txt_source = QTextEdit(left_panel)
+        self.txt_source.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
         self.txt_source.setPlaceholderText("在此键入要翻译的文字...")
-        l_layout.addWidget(self.txt_source)
+        self.txt_source.document().setDocumentMargin(8)
+        l_layout.addWidget(self.txt_source, 1)
         splitter.addWidget(left_panel)
 
         # 右侧译文面板
-        right_panel = QFrame(self)
+        right_panel = QFrame(body)
+        right_panel.setObjectName("TargetPane")
         r_layout = QVBoxLayout(right_panel)
-        # 左侧留 4px 间隔：“译文结果”标签原先紧贴分隔缝，与左
-        # 面板的边框挤在一起（实机截图里左缘像被裁掉一块）。
+        # 1.0.49 实机修复：左缘固定留 4px gutter，避免「译文结果」标签
+        # 紧贴分隔缝看起来像被裁掉一块（tests/test_main_window_style.py 守卫）。
         r_layout.setContentsMargins(4, 0, 0, 0)
+        r_layout.setSpacing(theme.SPACE_CTRL)
 
         h_right_tools = QHBoxLayout()
-        lbl_target_tag = QLabel("译文结果:")
-        lbl_target_tag.setStyleSheet(f"color: {theme.INK}; font-weight: bold;")
-        h_right_tools.addWidget(lbl_target_tag)
-        h_right_tools.addStretch()
-        btn_speak_tgt = QPushButton("朗读")
-        btn_speak_tgt.clicked.connect(lambda: tts_player.speak(self.txt_target.toPlainText()))
-        h_right_tools.addWidget(btn_speak_tgt)
-        btn_copy_tgt = QPushButton("复制")
-        btn_copy_tgt.clicked.connect(lambda: pyperclip.copy(self.txt_target.toPlainText()))
-        h_right_tools.addWidget(btn_copy_tgt)
+        self.lbl_target_tag = _aux_label("译文结果 · ", right_panel, "WorkspaceTag")
+        h_right_tools.addWidget(self.lbl_target_tag)
+        self.lbl_tgt_lang = _aux_label("中文", right_panel, "TgtLangGreen")
+        h_right_tools.addWidget(self.lbl_tgt_lang)
+        h_right_tools.addStretch(1)
+        # 右栏旧朗读/复制按钮：实例与接线保留，稿面右栏头无按钮故隐藏。
+        self.btn_speak_tgt = QPushButton("朗读", right_panel)
+        self.btn_speak_tgt.clicked.connect(
+            lambda: tts_player.speak(self.txt_target.toPlainText())
+        )
+        self.btn_speak_tgt.setVisible(False)
+        self.btn_copy_tgt = QPushButton("复制", right_panel)
+        self.btn_copy_tgt.clicked.connect(
+            lambda: pyperclip.copy(self.txt_target.toPlainText())
+        )
+        self.btn_copy_tgt.setVisible(False)
         r_layout.addLayout(h_right_tools)
 
-        self.txt_target = QTextEdit(self)
-        self.txt_target.setFont(QFont("Microsoft YaHei", 11))
+        self.txt_target = QTextEdit(right_panel)
+        self.txt_target.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
         self.txt_target.setReadOnly(True)
-        self.txt_target.setStyleSheet(f"background: {theme.SURFACE_MUTED};")
-        r_layout.addWidget(self.txt_target)
-        splitter.addWidget(right_panel)
+        self.txt_target.document().setDocumentMargin(8)
+        # 不再写 background: SURFACE_MUTED 灰底；白底由公共 QSS 按 mode 注入。
+        r_layout.addWidget(self.txt_target, 1)
 
-        main_layout.addWidget(splitter, 1)
+        # 绿色 AI 润色徽标（图标 QPainter 现画，不用 ✦ 字形）
+        polish_bar = QHBoxLayout()
+        self._lbl_polish_icon = QLabel(right_panel)
+        self._lbl_polish_icon.setPixmap(
+            create_line_icon("sparkle", theme.BRAND_GREEN, 14).pixmap(QSize(14, 14))
+        )
+        self._lbl_polish_icon.setFixedSize(14, 14)
+        polish_bar.addWidget(self._lbl_polish_icon)
+        self.lbl_polish = _aux_label("Manggo AI 智能深度润色", right_panel, "PolishBadge")
+        polish_bar.addWidget(self.lbl_polish)
+        polish_bar.addStretch(1)
+        r_layout.addLayout(polish_bar)
+
+        # 词汇卡宿主：独立 QWidget，切换主题时只重建这里，不干扰
+        # txt_target.setPlainText() 与 _on_translate_done() 业务链路。
+        self._vocab_host = QFrame(right_panel)
+        self._vocab_host.setObjectName("VocabularyHost")
+        self._vocab_layout = QVBoxLayout(self._vocab_host)
+        self._vocab_layout.setContentsMargins(0, 0, 0, 0)
+        self._vocab_layout.setSpacing(0)
+        r_layout.addWidget(self._vocab_host, 0)
+
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        body_layout.addWidget(splitter, 1)
+        main_layout.addWidget(body, 1)
+
+        # 3. 底部状态栏：满宽浅灰整条，纯展示、不新增任何触发逻辑。
+        status_bar = QFrame(self)
+        status_bar.setObjectName("MainWindowStatusBar")
+        status_bar.setFixedHeight(38)
+        sb_layout = QHBoxLayout(status_bar)
+        sb_layout.setContentsMargins(theme.SPACE_WIN, 0, theme.SPACE_WIN, 0)
+        sb_layout.setSpacing(6)
+        sb_layout.addWidget(_aux_label("提交翻译", status_bar, "StatusBarText"))
+        sb_layout.addWidget(make_kbd("Ctrl", parent=status_bar))
+        sb_layout.addWidget(make_kbd("Enter", parent=status_bar))
+        sb_layout.addSpacing(theme.SPACE_SECTION)
+        sb_layout.addWidget(_aux_label("输入框内连按", status_bar, "StatusBarText"))
+        sb_layout.addWidget(make_kbd("Space", parent=status_bar))
+        sb_layout.addWidget(_aux_label("×3 就地转译", status_bar, "StatusBarText"))
+        sb_layout.addStretch(1)
+        main_layout.addWidget(status_bar, 0)
+
+    # ------------------------------------------------------------------
+    # 展示层状态切换（浅深完全同构，只换配色与稿面文案）
+    # ------------------------------------------------------------------
+
+    def _apply_language_labels(self, mode: str) -> None:
+        """只改显示文案：addItems 数量/顺序/index 与 currentIndex 全部不动。"""
+        labels = _LANG_LABELS.get(mode, _LANG_LABELS["light"])
+        for index, text in enumerate(labels["src"]):
+            self.cmb_src.setItemText(index, text)
+        for index, text in enumerate(labels["tgt"]):
+            self.cmb_tgt.setItemText(index, text)
+        self.lbl_src_tag.setText(labels["src_counter"])
+        self.lbl_tgt_lang.setText(labels["tgt_lang"])
+
+    def _apply_icon_colors(self, mode: str) -> None:
+        """按当前 palette 重设 QPainter 图标颜色（图标不受样式表控制）。"""
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        color = P["secondary"]
+        self.btn_speak_src.setIcon(create_line_icon("speaker", color, 16))
+        self.btn_clear.setIcon(create_line_icon("trash", color, 16))
+        self._lbl_src_icon.setPixmap(
+            create_line_icon("globe", color, 16).pixmap(QSize(16, 16))
+        )
+        self._lbl_tgt_icon.setPixmap(
+            create_line_icon("translate", color, 16).pixmap(QSize(16, 16))
+        )
+        self._lbl_polish_icon.setPixmap(
+            create_line_icon("sparkle", P["brand_green"], 14).pixmap(QSize(14, 14))
+        )
+
+    def _apply_vocabulary(self, mode: str) -> None:
+        """重建词汇卡并把它内部的行内 QLabel 颜色同步到当前主题。
+
+        ``make_vocabulary_card`` 是 T01 的浅色构造器（行内色写死为浅色
+        token），本窗口按 mode 重设其文字色与图标色，避免深色下深字深底。
+        """
+        while self._vocab_layout.count():
+            item = self._vocab_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+        word, phonetic, pos, definition = _VOCAB_DATA.get(mode, _VOCAB_DATA["light"])
+        card = make_vocabulary_card(
+            word, phonetic, pos, definition, starred=True, parent=self._vocab_host
+        )
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        recolor = {
+            word: (P["ink"], theme.FS_HEAD, 700),
+            phonetic: (P["secondary"], theme.FS_AUX, 400),
+            f"{pos} {definition}".strip(): (P["ink"], theme.FS_AUX, 400),
+            "已收录生词本": (P["brand_green"], theme.FS_BADGE, 400),
+        }
+        for label in card.findChildren(QLabel):
+            spec = recolor.get(label.text())
+            if spec is None:
+                continue
+            color, size, weight = spec
+            label.setStyleSheet(
+                f"color: {color}; font-size: {size}px; font-weight: {weight}; "
+                "background: transparent;"
+            )
+        icon_labels = [
+            label for label in card.findChildren(QLabel)
+            if label.pixmap() is not None and not label.pixmap().isNull()
+        ]
+        if len(icon_labels) >= 2:
+            icon_labels[0].setPixmap(
+                create_line_icon("check", P["brand_green"], 14).pixmap(QSize(14, 14))
+            )
+            icon_labels[1].setPixmap(
+                create_line_icon("star_filled", theme.WARM_ACCENT, 14).pixmap(QSize(14, 14))
+            )
+        self._vocab_layout.addWidget(card)
+
+    def on_theme_changed(self, mode: str) -> None:
+        """主题切换回调：重设样式表 + 标题栏 + 稿面文案/图标 + 词汇卡 + polish。"""
+        resolved = mode if mode in theme.PALETTES else "light"
+        self._mode = resolved
+        self._apply_window_stylesheet(resolved)
+        self.title_bar.set_dark(resolved == "dark")
+        self.title_bar.set_status_text(_LANG_LABELS[resolved]["capsule"])
+        self._apply_language_labels(resolved)
+        self._apply_icon_colors(resolved)
+        self._apply_vocabulary(resolved)
+        self.style().polish(self)
+
+    def on_app_state_changed(self) -> None:
+        """应用状态变化回调：引擎名由托盘转存后刷新标题栏状态胶囊。"""
+        self.title_bar.refresh_status()
+
+    # ------------------------------------------------------------------
+    # 以下业务方法一字未改（T02 硬约束）
+    # ------------------------------------------------------------------
 
     def _swap_lang(self):
         curr_src = self.cmb_src.currentIndex()

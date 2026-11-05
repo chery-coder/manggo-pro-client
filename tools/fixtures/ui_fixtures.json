@@ -1,0 +1,253 @@
+{
+  "_meta": {
+    "branch": "feat/harmony-hap-build",
+    "purpose": "Manggo Pro 桌面端 UI 一比一还原 · 离屏渲染与契约断言的静态展示数据",
+    "source": "docs/ui-redesign/02-架构与任务分解.md §6.5 + 增量 PRD §4/§7 + 8 页设计稿逐页文案",
+    "notice": "本文件全部为展示层静态 fixture。1,420 / 128 / 310、186ms / 145ms / 210ms / 180ms / 0.8 s、450 毫秒、艾宾浩斯复习周期、词汇卡、创建时间均为占位文案，不查库、不计时、不写配置、不触发任何业务算法。",
+    "tray_count_note": "托盘『10 项文案』= 9 个菜单项 + 1 个品牌/状态头部（Manggo Pro · 运行中）。tray.items 为 §6.5 定义的 9 个菜单项，tray.texts 为供契约断言逐字比对的 10 项文案。",
+    "no_master_reference": "本文件在 feat/harmony-hap-build 分支从零编写，未引用 master 任何代码或脚本"
+  },
+
+  "main_light": {
+    "caption": "页 1 · 主工作台（浅色）",
+    "window_title": "Manggo Pro · 桌面翻译工作台",
+    "capsule": "● DeepSeek-V3 · 210ms 极速",
+    "src_label": "自动检测 (英语)",
+    "tgt_label": "中文 (简体)",
+    "flow_tag": "通用流畅",
+    "source": "Software architecture is not about creating the most complex system possible; it is about finding the simplest structure that can endure evolving requirements while maintaining clarity, modularity, and high performance.",
+    "target": "软件架构的精髓不在于构建尽可能复杂的系统，而是找到能够从容应对不断演进的需求、同时保持清晰性、模块化与卓越性能的最简结构。",
+    "src_counter": "原文输入 · 46 词 / 298 字符",
+    "tgt_lang_green": "中文",
+    "word_count": 46,
+    "char_count": 298,
+    "engine": "DeepSeek-V3",
+    "latency": "210ms 极速",
+    "polish_badge": "✦ Manggo AI 智能深度润色",
+    "vocab": {
+      "word": "modularity",
+      "phonetic": "[ˌmɒdʒ…]",
+      "pos": "n.",
+      "definition": "模块化；组件化特性…",
+      "starred": true,
+      "collected": "✓ 已收录生词本 ⭐"
+    },
+    "statusbar": [
+      "提交翻译 Ctrl Enter",
+      "输入框内连按 Space ×3 就地转译"
+    ]
+  },
+
+  "main_dark": {
+    "caption": "页 2 · 主工作台（深色）",
+    "window_title": "Manggo Pro · 桌面翻译工作台",
+    "capsule": "● DeepSeek-V3 · 180ms",
+    "src_label": "自动检测 (中文)",
+    "tgt_label": "English",
+    "flow_tag": "通用流畅",
+    "source": "下周三下午的产品评审会改到周四上午十点，请大家提前把材料发到群里。",
+    "target": "The product review meeting originally scheduled for next Wednesday afternoon has been moved to Thursday at 10 a.m. Please send your materials to the group in advance.",
+    "src_counter": "原文输入 · 34 字",
+    "tgt_lang_green": "English",
+    "char_count": 34,
+    "engine": "DeepSeek-V3",
+    "latency": "180ms",
+    "polish_badge": "✦ Manggo AI 智能深度润色",
+    "vocab": {
+      "word": "reschedule",
+      "phonetic": "[ˌriː…]",
+      "pos": "v.",
+      "definition": "重新安排时间；改期",
+      "starred": true,
+      "collected": "✓ 已收录生词本 ⭐"
+    },
+    "statusbar": [
+      "提交翻译 Ctrl Enter",
+      "输入框内连按 Space ×3 就地转译"
+    ]
+  },
+
+  "settings_engine": {
+    "caption": "页 3 · 偏好设置 · AI 翻译通道",
+    "window_title": "偏好设置 · Manggo Pro Preferences",
+    "nav_header": "系统偏好配置",
+    "version_badge": "V1.2",
+    "nav_items": [
+      {"title": "常规偏好", "subtitle": "开机启动 · 外观主题"},
+      {"title": "快捷键管理", "subtitle": "3 连空格 · 全局热键"},
+      {"title": "AI 翻译通道", "subtitle": "DeepSeek · 通义 · 本地"},
+      {"title": "截图 & OCR", "subtitle": "RapidOCR 本地离线引擎"},
+      {"title": "语音听写输入", "subtitle": "Alt+Space 实时灵动收音"},
+      {"title": "关于与在线更新", "subtitle": "SHA256 安全校验 · 自动更新"}
+    ],
+    "selected_nav": "AI 翻译通道",
+    "section_bars": ["预设 AI 翻译通道服务商", "连接参数 · DeepSeek"],
+    "providers": ["DeepSeek V3 / R1", "阿里通义千问 (Qwen-Max)", "Ollama 本地"],
+    "latencies": ["186ms", "145ms", "—"],
+    "provider_descs": [
+      "极高性价比与卓越的中文润色质量",
+      "国内稳定直连，无网络墙限制",
+      "本地离线运行，数据不出本机"
+    ],
+    "selected_provider": "DeepSeek V3 / R1",
+    "url": "https://api.deepseek.com/v1",
+    "key_masked": "••••••••",
+    "fallback_title": "大模型失败时回退到免费通道",
+    "fallback_hint": "开启后失败的文本会发给公共接口，默认关闭",
+    "footer": ["测试当前翻译", "保存并应用"]
+  },
+
+  "settings_hotkeys": {
+    "caption": "页 4 · 偏好设置 · 快捷键管理",
+    "selected_nav": "快捷键管理",
+    "section_bars": ["全局热键", "输入法就地转译触发特性"],
+    "rows": [
+      {"title": "划选文本翻译", "desc": "选中文字后按下，弹出悬浮翻译卡片"},
+      {"title": "截图 OCR 翻译", "desc": "框选屏幕区域，本地识别后翻译 · Enter 确认，Esc 取消"},
+      {"title": "呼出翻译工作台", "desc": "仅 Windows；macOS / Linux 从托盘菜单打开"},
+      {"title": "语音听写", "desc": "仅 Windows，调用系统听写（Win + H）"}
+    ],
+    "warning": "需要至少一个修饰键，且不能与其他动作重复",
+    "hotkeys": {
+      "selection": "Alt Q",
+      "screenshot": "Alt W",
+      "workbench": "Alt M",
+      "voice": "Alt Space"
+    },
+    "trigger_rows": [
+      {"title": "连接 3 次空格就地翻译", "desc": "在微信、Word 或任意输入框连击 3 次空格，自动退格并原地翻译为目标语言"},
+      {"title": "连击灵敏度响应阈值", "desc": "判定时间窗口为 450 毫秒，防止打字误触"}
+    ],
+    "threshold_display_ms": 450
+  },
+
+  "history": {
+    "caption": "页 5 · 历史记录与生词本",
+    "window_title": "Manggo 历史记录与生词本 · 1,420 条存档",
+    "search_placeholder": "🔍 搜索原文、译文或标签 (Ctrl+F)…",
+    "counts": {"all": 1420, "starred": 128, "ocr": 310},
+    "pills": ["全部 (1420)", "★ 生词本 (128)", "截图 (310)"],
+    "footer_buttons": ["从原版 Manggo 导入", "清空常规历史"],
+    "detail_badge": "★ 生词本重点词汇",
+    "review_hint": "艾宾浩斯复习周期：第 3 阶段（已掌握）· 下次推荐复习：3 天后 · 连续答对 2 次将进入下一阶段",
+    "translation_title": "中文翻译 (AI 润色)",
+    "records": [
+      {
+        "id": 1,
+        "source_text": "Software architecture is not about creating the most complex system possible; it is about finding the simplest structure that can endure evolving requirements while maintaining clarity, modularity, and high performance.",
+        "target_text": "软件架构的精髓不在于构建尽可能复杂的系统，而是找到能够从容应对不断演进的需求、同时保持清晰性、模块化与卓越性能的最简结构。",
+        "source_type": "selection",
+        "is_starred": true,
+        "created_at": "2026-11-04 18:12",
+        "time_label": "10 分钟前"
+      },
+      {
+        "id": 2,
+        "source_text": "Continuous Delivery and Integration Pipeline Architecture",
+        "target_text": "持续交付与集成流水线架构",
+        "source_type": "ocr",
+        "is_starred": true,
+        "created_at": "2026-11-04 14:20",
+        "time_label": "今天 14:20"
+      },
+      {
+        "id": 3,
+        "source_text": "明天下午两点举行产品发布评审会议",
+        "target_text": "Product launch review meeting will be held tomorrow at 2 p.m.",
+        "source_type": "triple_space",
+        "is_starred": false,
+        "created_at": "2026-11-04 18:35",
+        "time_label": "昨天 18:35"
+      },
+      {
+        "id": 4,
+        "source_text": "今晚的发布推迟到明早。",
+        "target_text": "Tonight's release is postponed until tomorrow morning.",
+        "source_type": "main_win",
+        "is_starred": false,
+        "created_at": "2026-11-04 11:02",
+        "time_label": "昨天 11:02"
+      },
+      {
+        "id": 5,
+        "source_text": "Latency spikes were traced to cold starts on the first request.",
+        "target_text": "延迟峰值被追溯到首次请求的冷启动。",
+        "source_type": "manual",
+        "is_starred": false,
+        "created_at": "2026-11-03 09:40",
+        "time_label": "前天 09:40"
+      }
+    ]
+  },
+
+  "float": {
+    "caption": "页 6 · 划词翻译浮窗",
+    "title": "划词翻译",
+    "src_lang": "英语",
+    "tgt_lang": "中文",
+    "lang_direction": "英语 → 中文",
+    "target": "延迟峰值只出现在第一次请求时。",
+    "actions": ["朗读", "复制", "收藏"],
+    "engine": "DeepSeek-V3 · 0.8 s"
+  },
+
+  "snipping": {
+    "caption": "页 7 · 截图 OCR 遮罩",
+    "tip": "⌗ 拖拽框选要识别的区域 · 右键或 Esc 取消",
+    "tip_drawn": "拖拽框选要识别的区域 · 右键或 Esc 取消",
+    "size": "632 × 68",
+    "size_design": "632 x 68",
+    "selection": {"x": 140, "y": 300, "width": 632, "height": 68},
+    "actions": ["取消 Esc", "识别并翻译 Enter"],
+    "mask_rgba": [91, 100, 114, 178]
+  },
+
+  "tray": {
+    "caption": "页 8 · 托盘菜单",
+    "brand": {"name": "Manggo Pro", "title": "Manggo Pro", "status": "运行中"},
+    "items": [
+      {"icon": "translate", "text": "桌面翻译工作台", "hotkey": "Alt M"},
+      {"icon": "speaker", "text": "划选文本翻译", "hotkey": "Alt Q"},
+      {"icon": "frame", "text": "截图 OCR 识别", "hotkey": "Alt W"},
+      {"icon": "sparkle", "text": "语音输入与听写", "hotkey": "Alt Space"},
+      {"icon": "clock", "text": "历史记录 & 生词本", "hotkey": ""},
+      {"icon": "pause", "text": "暂停三次空格转译", "hotkey": ""},
+      {"icon": "settings", "text": "软件偏好设置…", "hotkey": ""},
+      {"icon": "terminal", "text": "诊断控制台…", "hotkey": ""},
+      {"icon": "exit", "text": "退出应用", "hotkey": "", "danger": true}
+    ],
+    "texts": [
+      "Manggo Pro · 运行中",
+      "桌面翻译工作台",
+      "划选文本翻译",
+      "截图 OCR 识别",
+      "语音输入与听写",
+      "历史记录 & 生词本",
+      "暂停三次空格转译",
+      "软件偏好设置…",
+      "诊断控制台…",
+      "退出应用"
+    ]
+  },
+
+  "update": {
+    "caption": "页 8 · 更新弹窗",
+    "title": "发现新版本",
+    "local": "1.0.49",
+    "remote": "1.0.50",
+    "version_line": "1.0.49 → 1.0.50",
+    "notes": [
+      "· 截图 OCR 识别后自动对照翻译",
+      "· 修复 macOS 缺少权限时无提示的问题",
+      "· 下载完成后按 SHA256 校验再安装"
+    ],
+    "sha_hint": "下载后会按 SHA256SUMS 校验，不一致将…",
+    "buttons": ["稍后", "立即更新"]
+  },
+
+  "voice": {
+    "caption": "页 8 · 语音听写浮层",
+    "title": "正在聆听输入…",
+    "hint": "说完后自动上屏 · 再按 Alt Space"
+  }
+}
