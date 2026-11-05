@@ -176,16 +176,50 @@ bash tools/ci/docker-linux.sh          # 首次约 15 分钟（建镜像），�
 ### macOS 云构建（Codemagic）怎么开
 
 Codemagic 只认 GitHub/GitLab/Bitbucket 账号登录，但**应用可以指向任意 Git 地址**，
-所以不需要把那几个仓库同步过去：
+所以不需要把那几个仓库同步过去。
+
+**第一步：解决仓库拉取（Gitee 对海外 IP 的匿名 git 访问会返回 401）**
+
+本机匿名 `git ls-remote https://gitee.com/JingRuirui/manggo-pro-client.git` 是通的
+（仓库就是公开的），但 Codemagic 的海外出口 IP 会被 Gitee 要求认证，表现为
+`Repository is not accessible` + `Username for 'https://gitee.com'`。两条路：
+
+- **推荐：SSH + 仓库部署公钥**（只读，且不受 IP 限制）
+  1. `ssh-keygen -t ed25519 -C "codemagic" -f ./codemagic_key -N ""`
+  2. `codemagic_key.pub` → Gitee 仓库 → 管理 → **部署公钥**（勾只读）
+  3. `codemagic_key` 私钥 → Codemagic → Settings → **SSH keys**
+  4. Repository URL 填 `git@gitee.com:JingRuirui/manggo-pro-client.git`
+- 省事版：URL 内嵌凭据
+  `https://JingRuirui:<Gitee令牌>@gitee.com/JingRuirui/manggo-pro-client.git`
+  （令牌会明文存在应用配置里，且通常是全权限令牌，自己权衡）
+
+**第二步：建应用并配变量**
 
 1. 用 GitLab 或 Bitbucket 的免费账号登录 https://codemagic.io（只为登录，不用建仓库）；
-2. Add application → 选 **Other** → 填 `https://gitee.com/JingRuirui/manggo-pro-client.git`
-   （公开仓库免凭据）→ 勾选 macOS 工作流；
+2. Add application → 选 **Other** → 填上一步的仓库地址 → 勾 macOS 工作流；
 3. Settings → Environment variables 加 `GITEE_TOKEN`（Gitee 私人令牌，projects 写权限），
    分组选 secure；
-4. Start new build → 选 `manggo-macos` 工作流。约 15 分钟出 zip + dmg，并自动追加到
-   Gitee 发行版（`--no-sums`，校验清单留给发版机统一重建）；
+4. Start new build → 选工作流。约 20 分钟出 zip + dmg，并自动追加到 Gitee 发行版
+   （`--no-sums`，校验清单留给发版机统一重建）；
 5. 产物同时作为构建 artifact 保留，可在构建页直接下载。
+
+两个工作流：
+
+| 工作流 | 产物 | 说明 |
+| --- | --- | --- |
+| `manggo-macos` | `ManggoProClient-macOS-AppleSilicon.zip` / `.dmg` | arm64 原生 |
+| `manggo-macos-intel` | `ManggoProClient-macOS-Intel.zip` / `.dmg` | x86_64，见下 |
+
+**Intel 包怎么来的**：Codemagic 只有 Apple Silicon 实例（`mac_mini_m2`/`m4`），
+Intel 实例已随全行业退场。所以 Intel 工作流在 M2 机器上装 Rosetta 2，再拉一份
+`python-build-standalone` 的 **x86_64 macOS** Python 3.12（解压即用、不需要 sudo），
+用 `arch -x86_64` 跑整套 `build-macos.sh`。脚本靠 `uname -m` 判架构，在
+`arch -x86_64` 下自然是 x86_64，于是自动切到 `macOS-Intel` 标签和 x86_64 的 numpy
+老轮子。脚本第 1 步有**架构一致性硬断言**（Python 的 `platform.machine()` 必须
+等于目标架构），防止"文件名写 Intel、实际打的是 arm64"这种最难发现的错包。
+PySide6 6.9.3 的 macOS 轮子是 universal2，x86_64 进程读它的 x86_64 切片，
+所以产物里的 Qt 库仍是 universal2——在 Intel 上正常，不要 `lipo -thin`
+（thin 会破坏后面 codesign 的封印）。
 
 若配了 `MACOS_SIGN_P12_BASE64_B64` + `MACOS_SIGN_P12_PASSWORD`（自签 p12），签名身份固定，
 用户的辅助功能/输入监控/屏幕录制授权能跨版本保留；没配则退化为 ad-hoc 签名，每次更新都要重授权。
