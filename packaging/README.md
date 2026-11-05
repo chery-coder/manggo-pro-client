@@ -166,6 +166,14 @@ bash tools/ci/docker-linux.sh          # 首次约 15 分钟（建镜像），�
 - 冒烟判据不能只看「进程活满 15 秒」：上面两个故障都能让进程正常常驻。现在要求
   ① 退出码 124 ② 日志出现 `entering event loop` ③ 零 `[ERROR]` ④ 不命中
   numpy/xlib/OCR 预热这几个致命特征，任一不满足直接 `die`，不出包。
+- **云 mac 上那条「零 `[ERROR]`」必须留环境豁免**（2026-11-05 首次真跑踩到）：CI 里
+  冒烟必然报两条 `[HOOK] mac CGEventTapCreate failed / hook NOT started` +
+  `accessibility_trusted=False`。这是 macOS 的 TCC 辅助功能授权，只能由用户点
+  「系统设置 → 隐私与安全性」，命令行写 TCC.db 得先关 SIP，云机做不到——**不是包坏**。
+  反过来拿到 `accessibility_trusted=False` 就是正向证据：pyobjc / Quartz / AX API 都
+  加载成功、代码真的走到了 `CGEventTapCreate`；真缺模块时日志会是 `No module named`，
+  那条**不豁免**。所以脚本只在检测到 `accessibility_trusted=False` 时放行这两条，
+  其余任何 `[ERROR]` 照旧致命。代价：macOS 的划词热键只能靠真机首次授权后人工确认。
 - macOS 只能真机打：走 Codemagic 免费实例（根目录 `codemagic.yaml`），或任何一台
   macOS 12+ 本机跑脚本。脚本里那些"降级依赖"的钉子（numpy 老平台轮子、onnxruntime
   1.19.0、opencv 4.10.0.84）是为了兼容 macOS 12，**不要跟着 Windows/Linux 升级**。

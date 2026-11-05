@@ -231,10 +231,37 @@ do
     fi
 done
 
+# --- 环境豁免：辅助功能 / 输入监控授权（TCC）在 CI 上不可能拿到 ----------------
+# 2026-11-05 首次真跑 Codemagic：冒烟报 2 条 [ERROR]，全是
+#   [HOOK] mac CGEventTapCreate failed ... (accessibility_trusted=False)
+#   [HOOK] mac hook NOT started ...
+# 这不是包的问题——TCC 只能由用户在「系统设置 → 隐私与安全性」里手工点，
+# 命令行写 TCC.db 要先关 SIP，CI 上做不到。
+# 反过来，"权限被拒"本身是**正向证据**：能拿到 accessibility_trusted=False，
+# 说明 pyobjc / Quartz / AX API 全部加载成功、代码真的走到了 CGEventTapCreate；
+# 真缺模块的话日志里会是 No module named，已被上面的致命特征抓住且**不豁免**。
+# 所以只豁免这两条 HOOK 权限类 ERROR，其余任何 [ERROR] 照旧算致命。
+TCC_BLOCKED=0
+if grep -qF 'accessibility_trusted=False' /tmp/mac-smoke.log 2>/dev/null; then
+    TCC_BLOCKED=1
+    note "环境限制：CI 无辅助功能授权（TCC 只能用户手动授予）"
+    note "           已验证 AX API 可达；划词热键需真机首次运行授权后再验"
+fi
+
 ERRS=$(grep -cF '[ERROR]' /tmp/mac-smoke.log 2>/dev/null || true)
+ERRS="${ERRS:-0}"
+if [ "$TCC_BLOCKED" = "1" ] && [ "$ERRS" -gt 0 ] 2>/dev/null; then
+    EXEMPT=$( (grep -F '[ERROR]' /tmp/mac-smoke.log \
+        | grep -cE '\[HOOK\] mac (CGEventTapCreate failed|hook NOT started)') || true )
+    ERRS=$( (grep -F '[ERROR]' /tmp/mac-smoke.log \
+        | grep -vcE '\[HOOK\] mac (CGEventTapCreate failed|hook NOT started)') || true )
+    note "豁免 $EXEMPT 条 HOOK 权限类 ERROR，剩余 $ERRS 条"
+fi
 if [ "${ERRS:-0}" -gt 0 ] 2>/dev/null; then
-    note "!! 日志里有 $ERRS 条 [ERROR]："
-    grep -F '[ERROR]' /tmp/mac-smoke.log | head -8 | sed 's/^/      /'
+    note "!! 日志里有 $ERRS 条不可豁免的 [ERROR]："
+    grep -F '[ERROR]' /tmp/mac-smoke.log \
+        | grep -vE '\[HOOK\] mac (CGEventTapCreate failed|hook NOT started)' \
+        | head -8 | sed 's/^/      /' || true
     FAILED=1
 fi
 
@@ -243,13 +270,23 @@ if [ "$FAILED" -ne 0 ]; then
     tail -25 /tmp/mac-smoke.log 2>/dev/null | sed 's/^/      /' || true
     die "冒烟未通过——这个 .app 装上去核心功能是坏的，不出包"
 fi
-note "冒烟通过：无 ERROR，OCR / 划词 / numpy 均就绪"
+if [ "$TCC_BLOCKED" = "1" ]; then
+    note "冒烟通过：无不可豁免 ERROR，OCR / numpy 就绪（HOOK 仅缺系统授权）"
+else
+    note "冒烟通过：无 ERROR，OCR / 划词 / numpy 均就绪"
+fi
 
 # ---------------------------------------------------------------------------
 step 9/9 "签名 + 生成安装包"
 # 顺序硬约束：prune → 冒烟 → 签名 → 打包。签名后再删/改文件会破坏代码封印
 # （codesign --verify 报 "a sealed resource is missing or invalid"），
 # 而 mac 上"下载的 app 打不开"多半就是它。
+
+# 只报告、不判定：构建机是 macOS 26，依赖又按 12 钉，"支持 12" 必须有实测值兜着。
+INFO_PLIST="dist/ManggoProClient.app/Contents/Info.plist"
+note "LSMinimumSystemVersion：$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST" 2>/dev/null || echo '(未设置)')"
+note "主程序 minos：$(otool -l "$APP_BIN" 2>/dev/null | awk '/minos /{print $2; exit}' || true)"
+
 if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
     KEYCHAIN="$RUNNER_TEMP/manggo-sign.keychain-db"
     [ -n "${RUNNER_TEMP:-}" ] || KEYCHAIN="${TMPDIR:-/tmp}/manggo-sign.keychain-db"
