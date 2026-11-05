@@ -25,7 +25,7 @@ on:
   push:
     branches:
       - main
-      - master
+      - main
     # 只认真正影响 iOS 产物的路径，改 README / android 配置不再触发 macOS 构建
     paths:
       - 'mobile/lib/**'
@@ -199,7 +199,7 @@ jobs:
       always() && !cancelled() &&
       needs.build-unsigned.result == 'success' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/master'
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

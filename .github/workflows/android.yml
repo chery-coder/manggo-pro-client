@@ -17,7 +17,7 @@ on:
   push:
     branches:
       - main
-      - master
+      - main
     paths:
       - 'mobile/lib/**'
       - 'mobile/android/**'
@@ -147,7 +147,7 @@ jobs:
       # 滚动发布：固定 tag android-latest，每次覆盖。
       # App 端先取 version.json，再按镜像前缀拼 APK 直链下载。
       - name: Publish rolling release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: ${{ env.APP_DIR }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

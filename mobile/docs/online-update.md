@@ -4,7 +4,7 @@ App 内「设置 → 检查更新」可以直接下载并安装新版本。核�
 
 ## 一、发布侧（CI 自动完成）
 
-`.github/workflows/android.yml` 在 master 上每次构建后执行两件事：
+`.github/workflows/android.yml` 在 main 上每次构建后执行两件事：
 
 1. **versionCode 自动递增**
    ```bash

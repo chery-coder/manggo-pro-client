@@ -109,9 +109,8 @@ workflows:
       events:
         - push
       branch_patterns:
-        - pattern: master
+        - pattern: main
           include: true
-        - pattern: feat/harmony-hap-build
           include: true
 
     scripts:
@@ -201,9 +200,8 @@ workflows:
       events:
         - push
       branch_patterns:
-        - pattern: master
+        - pattern: main
           include: true
-        - pattern: feat/harmony-hap-build
           include: true
 
     scripts:

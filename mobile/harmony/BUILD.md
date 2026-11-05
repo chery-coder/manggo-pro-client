@@ -10,7 +10,7 @@
   下载/校验/解压 **HarmonyOS Command Line Tools** → 装配 `hvigorw`/`ohpm`/`node` 环境 →
   配镜像源装 ohpm 依赖 → 可选注入手动签名 → `hvigorw assembleHap` → 收集 `*.hap` 到 `dist/`
   并打印可直接粘贴的摘要。**磁盘、网络、缓存全部自己可控**，所以排第一。
-- **路径二 · Gitee Go 云端（备选）**：push 到 `master` / `feat/harmony-hap-build` 由仓库根
+- **路径二 · Gitee Go 云端（备选）**：push 到 `main` 由仓库根
   `.workflow/harmony-hap.yml` 触发，在 Gitee Go 云端编译插件 `build@maven`（CentOS 8.3 /
   glibc 2.28 / JDK 17）上用同一套 CLI 出 HAP，产物暂存到 Gitee Go artifacts（保留 7 天）。
   不用自己备机器，但个人版无自定义镜像、**磁盘规格未公开**，云端失败概率高于路径一。
@@ -31,7 +31,7 @@
 
 ```bash
 git clone https://gitee.com/JingRuirui/manggo-pro-client.git
-cd manggo-pro-client && git checkout feat/harmony-hap-build
+cd manggo-pro-client && git checkout main
 ./tools/ci/build-hap-linux.sh          # 产物在 mobile/harmony/dist/ 下
 ```
 

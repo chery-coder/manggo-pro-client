@@ -61,7 +61,7 @@ macOS 是两个独立包，不是 universal2 合并包：
 仓库账号被停用后，GitHub Releases 直连与镜像降级为回退源，逻辑保留。
 发版流程改为本地执行 `tools/release_gitee.py`：
 
-1. 改 `packaging/VERSION`，提交到 master；
+1. 改 `packaging/VERSION`，提交到 main；
 2. 打本地标签并推送：`git tag vX.Y.Z && git push gitee vX.Y.Z`
    （标签必须与 VERSION 一致）；
 3. 构建产物后发布：

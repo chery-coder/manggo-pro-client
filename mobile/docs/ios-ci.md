@@ -19,7 +19,7 @@ Windows 不能出 iOS 包，但**不是不能出包**——只是把编译这一
 
 ## 一、零配置路径（未签名）
 
-推送到 `main` / `master` 且改动 `mobile/**` 时自动触发，或在 Actions 页面手动 `Run workflow` 选 `unsigned`。
+推送到 `main` 且改动 `mobile/**` 时自动触发，或在 Actions 页面手动 `Run workflow` 选 `unsigned`。
 
 产物有两个出口，拿哪个都行：
 
