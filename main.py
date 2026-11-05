@@ -524,6 +524,7 @@ class AppCoordinator(QObject):
 
     def _ocr_worker(self, pil_img):
         self.notify_signal.emit("translating", "正在进行 OCR 文字提取...")
+        _t0 = time.time()
         try:
             text = ocr_engine.recognize_image(pil_img)
         except Exception as e:
@@ -532,10 +533,18 @@ class AppCoordinator(QObject):
             _log_error("OCR", f"recognize failed: {e}")
             self.notify_signal.emit("failed", "OCR 识别失败，请重试")
             return
+        _cost_ms = (time.time() - _t0) * 1000
         clean = text.strip()
         if not clean:
             self.notify_signal.emit("failed", "未能在截图区域中识别到有效文字")
             return
+        # 换一版提示：让用户看到阶段已经从「识别」推进到「翻译」。翻译要走网络，
+        # 时长不可控，一直停在「正在进行 OCR 文字提取」会让人以为识别卡住了。
+        # 顺便把行数与耗时报出来——以后再反馈慢，用户第一眼就能给到有效信息。
+        line_count = len([ln for ln in clean.splitlines() if ln.strip()])
+        self.notify_signal.emit(
+            "translating", f"OCR 完成 · {line_count} 行 / {_cost_ms:.0f}ms，正在翻译…"
+        )
         self.ocr_translate_signal.emit(clean)
 
     @Slot(str)
