@@ -121,10 +121,30 @@ cd manggo-pro-client && git checkout feat/harmony-hap-build
    保留 14 天）；构建摘要写入 `$GITHUB_STEP_SUMMARY`（是否签名、SDK 版本、产物名与
    sha256）。**只出 artifact，不建滚动 Release / version.json。**
 
-> **版本对齐（首次真实构建必查，三条路径通用）**：仓库 `build-profile.json5` 的
-> `compileSdkVersion` / `compatibleSdkVersion` 是 `5.0.0(12)`；
-> `oh-package.json5` 的 `@ohos/hvigor-ohos-plugin` 是 `5.0.0`，
-> `hvigor/hvigor-config.json5` 的 `modelVersion` / `dependencies` 也是 `5.0.0`。
+> **版本对齐（首次真实构建必查，三条路径通用）**：仓库里这组值是一条**整代**绑定，
+> 对应 CLI / DevEco **5.0.13.200**（HarmonyOS 5.0.5 SDK、hvigor 5.17.1、ohpm 5.0.16）：
+>
+> | 配置项 | 文件 | 值 |
+> | --- | --- | --- |
+> | `compileSdkVersion` | `build-profile.json5` | `5.0.5(17)`（= CLI 自带 SDK，华为口径要求与配套 SDK 一致） |
+> | `compatibleSdkVersion` | `build-profile.json5` | `5.0.0(12)`（最低兼容版本，升级时**不跟着改**） |
+> | `modelVersion` | `oh-package.json5` + `hvigor/hvigor-config.json5` | `5.0.5`（两处必须一致） |
+> | hvigor 插件 | — | **不声明**（见下条） |
+>
+> **`@ohos/hvigor-ohos-plugin` 不能写进任何 oh 包依赖。** 它是 npm 包（只发布在
+> `repo.harmonyos.com/npm`），而 `ohpm install` 会把 `oh-package.json5` 的
+> `devDependencies` 一并当 ohpm 包去 `repo.harmonyos.com/ohpm` 解析，结果必然是：
+>
+> ```
+> ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@5.0.0' not found from all the registries https://repo.harmonyos.com/ohpm/
+> ohpm ERROR: Install failed
+> ```
+>
+> 一体化工程（有 `modelVersion`）里，插件由 CLI / DevEco 自带的 hvigor 提供，
+> `hvigorfile.ts` 的 `appTasks` / `hapTasks` 照样能解析。出处：华为《一体化工程迁移》
+> 明确要求「删除 `hvigor-config.json5` 的 `dependencies` 里的 `@ohos/hvigor-ohos-plugin`，
+> 改用 `modelVersion`」。
+>
 > 社区镜像的 `latest` CLI 已到 `26.0.0.821` / API 26，直接拿来编译会版本不匹配而失败。
 > 对策按优先级：① **推荐**用 `vars.HARMONY_SDK_VERSION`（GitHub 侧还可直接用
 > `workflow_dispatch` 的 `harmony_sdk_version` 输入；Gitee 侧改 `variables.HARMONY_SDK_VERSION`）
@@ -132,12 +152,11 @@ cd manggo-pro-client && git checkout feat/harmony-hap-build
 > ② `vars.HARMONY_COMPATIBLE_SDK_VERSION` **只适用于同一代 CLI 内的小版本差异对齐**，
 > 它仅在 CI workspace 内覆写 `compileSdkVersion` / `compatibleSdkVersion`
 > （**仓库提交值不变**），不能替代跨大版本升级（这条只有 GitHub 侧有，Gitee 侧未接）；
-> ③ 若确需跨大版本（6.x / 26.x），
-> 必须**同时**升级工程侧 `oh-package.json5` 的 `@ohos/hvigor-ohos-plugin`、
-> `hvigor/hvigor-config.json5` 的 `modelVersion` 与 `dependencies` 版本，并按下面
-> U1–U3 重新生成 / 核对 hvigor 配套文件。GitHub 侧会打印 CLI 的 `sdk-version` /
-> `api-version` 自证；Gitee 侧与自备主机脚本只打印期望代次与 `hvigorw -v` / `ohpm -v`，
-> 精确 apiVersion 以首跑 `assembleHap` 的结果对照为准。**自备主机换 CLI 版本时记得带
+> ③ 若确需跨大版本（6.x / 26.x），必须**同时**改三处：`compileSdkVersion` 换成新 SDK 的
+> `x.y.z(n)`、`oh-package.json5` 与 `hvigor/hvigor-config.json5` 的 `modelVersion` 一起提到
+> 新代次，并按下面 U1–U3 重新核对 hvigor 配套文件（仍然**不要**声明插件依赖）。
+> 自备主机脚本 `[4/9]` 会读出 CLI 自带 SDK 的平台版本与 API 号，与工程值逐项比对：
+> 不同代直接报错并给出 `sed` 修法，`modelVersion` 不同代给告警；**换 CLI 版本时记得带
 > `FORCE_DOWNLOAD=1`**，否则脚本会跳过下载、继续用 `$WORK_DIR` 里的旧 CLI。
 
 ### 关于 hvigorw / hvigor-wrapper
@@ -149,8 +168,10 @@ DevEco Studio / hvigor 的官方发行模板，本机没有 DevEco、取不到�
 - 首次用 DevEco 打开工程时，由 IDE 生成 `hvigorw` / `hvigorw.bat` / `hvigor/*` 配套文件；
 - 若 IDE 未生成：用 DevEco 向导**新建一个空工程**，把空工程根目录的
   `hvigorw`、`hvigorw.bat`、`hvigor/` 整个目录复制覆盖到 `mobile/harmony`；
-- 同时把空工程 `hvigor/hvigor-config.json5` 与 `oh-package.json5` 里的
-  `@ohos/hvigor-ohos-plugin` 版本同步覆盖本工程的同名文件（版本值「以本机 DevEco 生成物为准」）；
+- 同时对齐 `hvigor/hvigor-config.json5` 与 `oh-package.json5` 的 `modelVersion`
+  （以本机 DevEco 生成值为准，两处必须一致）；**不要**把空工程里可能出现的
+  `@ohos/hvigor-ohos-plugin` 依赖带过来——一体化工程靠 `modelVersion` 定位插件，
+  声明了反而会让 `ohpm install` 去 ohpm 源找它而 NOTFOUND；
 - `.gitignore` 已忽略 `hvigorw*`，避免误提交 IDE 生成的可执行脚本。
 - **CLI 侧来源**：三条路径都不依赖仓库 wrapper，`hvigorw` 一律从 HarmonyOS Command Line Tools
   的 `command-line-tools/bin/` 取，并同时配好 `tool/node/bin`、`NODE_HOME`、`HOS_SDK_HOME`、
@@ -184,9 +205,9 @@ DevEco Studio / hvigor 的官方发行模板，本机没有 DevEco、取不到�
 
 | 编号 | 核对点 | 位置 |
 | --- | --- | --- |
-| U1 | IDE 是否生成 `hvigorw` / `hvigorw.bat` / `hvigor/`；`hvigor-config.json5` 的 `modelVersion` 与插件版本是否被 IDE 重写；CI 从 Command Line Tools 的 `bin/` 取 `hvigorw`，不依赖仓库 wrapper | `hvigor/hvigor-config.json5`、`oh-package.json5` |
-| U2 | `@ohos/hvigor-ohos-plugin` 精确版本是否与 IDE 模板一致；`appTasks` / `hapTasks` 能否解析 | `oh-package.json5`、`hvigorfile.ts`、`entry/hvigorfile.ts` |
-| U3 | `build-profile.json5` 的 `signingConfigs: []` 与 `products` 无悬空引用；`compileSdkVersion` 是否被本机 schema 接受（不接受就删该行，只留 `compatibleSdkVersion`） | `build-profile.json5` |
+| U1 | IDE 是否生成 `hvigorw` / `hvigorw.bat` / `hvigor/`；`hvigor-config.json5` 的 `modelVersion` 是否被 IDE 改写（改写后与 `oh-package.json5` 两处必须一致）；CI 从 Command Line Tools 的 `bin/` 取 `hvigorw`，不依赖仓库 wrapper | `hvigor/hvigor-config.json5`、`oh-package.json5` |
+| U2 | `hvigorfile.ts` 的 `appTasks` / `entry/hvigorfile.ts` 的 `hapTasks` 能否解析到 `@ohos/hvigor-ohos-plugin`（由 hvigor 自带，**不应**出现在 oh 包依赖里）；`ohpm install --all` 是否零解析错误 | `oh-package.json5`、`hvigorfile.ts`、`entry/hvigorfile.ts` |
+| U3 | `build-profile.json5` 的 `signingConfigs: []` 与 `products` 无悬空引用；`compileSdkVersion: 5.0.5(17)` 与本机 SDK 同代（不同代时自备主机脚本 `[4/9]` 会直接报错给 `sed` 修法） | `build-profile.json5` |
 | U4 | `module.json5` 的 `requestPermissions[].usedScene.abilities` 只含 `EntryAbility`；extensionAbility 配置保持不变 | `entry/src/main/module.json5` |
 | U5 | `AppScope/resources/base/media/icon.png`（72×72 真图）与 `$media:icon` / `$profile:*` / `$string:*` 资源引用全部闭合 | `AppScope/`、`entry/src/main/resources/` |
 | U6 | `@kit.ArkData` 的 `preferences.getPreferences(context, name)` 重载是否仍可用；若已废弃改为 `{ name: 'manggo_store' }` 的 `Options` 形式 | `platform/PreferencesService.ets` |

@@ -193,6 +193,25 @@ version_ge() {
   return 1
 }
 
+# 从 json / json5 里取一个字符串字段的值（不依赖 python；文件单行多行都能取）。
+# 只用第一条匹配：这些配置里同一个键不会重复出现。
+json_field() {
+  local file=$1 key=$2 out=''
+  [ -f "$file" ] || return 1
+  out="$(tr -d '\r' < "$file" | tr '\n' ' ' \
+    | grep -o "\"${key}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
+    | sed -n '1p' | sed -e 's/.*:[[:space:]]*"//' -e 's/"$//' || true)"
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
+# 去掉行注释后再判断，避免「注释里提到包名」被误判成真声明。
+json5_grep() {
+  local file=$1 pattern=$2
+  [ -f "$file" ] || return 1
+  sed -E 's@(^|[^:])//.*$@\1@' "$file" | grep -q -- "$pattern"
+}
+
 # -----------------------------------------------------------------------------
 # 1. 参数与环境变量（默认值与 yml variables: 段逐字一致）
 # -----------------------------------------------------------------------------
@@ -647,6 +666,52 @@ info "OHOS_NDK_HOME=$OHOS_NDK_HOME"
 info "HDC_HOME=$HDC_HOME"
 info "JAVA_HOME=${JAVA_HOME:-未设置}"
 
+# —— SDK 代次自证 ——
+# 工程的 compileSdkVersion 必须与 CLI 自带的 SDK 同代，否则 hvigor 只会报
+# 「找不到 SDK x.y.z(n)」，在自备主机上白跑一轮下载 + 解压。这里先比一次，
+# 不同代就直接给可粘贴的修法。
+SDK_PKG_JSON="$HOS_SDK_HOME/default/sdk-pkg.json"
+ETS_PKG_JSON="$HOS_SDK_HOME/default/openharmony/ets/oh-uni-package.json"
+SDK_PLATFORM="$(json_field "$SDK_PKG_JSON" platformVersion || true)"
+SDK_API="$(json_field "$SDK_PKG_JSON" apiVersion || true)"
+if [ -z "$SDK_API" ] && [ -f "$ETS_PKG_JSON" ]; then
+  # 退化路径：HarmonyOS SDK 的 sdk-pkg.json 缺失时，用 ets 包的 oh-uni-package.json
+  SDK_API="$(json_field "$ETS_PKG_JSON" apiVersion || true)"
+  if [ -z "$SDK_PLATFORM" ]; then
+    _ets_ver="$(json_field "$ETS_PKG_JSON" version || true)"
+    # 5.0.5.115 → 5.0.5
+    SDK_PLATFORM="$(printf '%s' "$_ets_ver" | awk -F. 'NF>=3 {print $1"."$2"."$3}')"
+  fi
+fi
+PROJ_COMPILE="$(json_field "$BP_FILE" compileSdkVersion || true)"
+PROJ_MODEL="$(json_field "$HARMONY_DIR/oh-package.json5" modelVersion || true)"
+if [ -n "$SDK_PLATFORM" ] && [ -n "$SDK_API" ]; then
+  ok "SDK     -> HarmonyOS $SDK_PLATFORM (API $SDK_API)"
+  WANT_COMPILE="${SDK_PLATFORM}(${SDK_API})"
+  if [ -z "$PROJ_COMPILE" ]; then
+    info "工程未显式声明 compileSdkVersion（hvigor 默认用配套 SDK，华为口径允许）"
+  elif [ "$PROJ_COMPILE" != "$WANT_COMPILE" ]; then
+    err "compileSdkVersion 与 CLI 自带 SDK 不同代：工程 '$PROJ_COMPILE'，本机 '$WANT_COMPILE'"
+    err 'hvigor 只会用本机已装的 SDK 编译，不同代必然失败。改这一行即可：'
+    err "  sed -i 's/\"compileSdkVersion\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"compileSdkVersion\": \"${WANT_COMPILE}\"/' $BP_FILE"
+    err '（compatibleSdkVersion 不要跟着改：它是最低兼容版本，保持原值即可）'
+    exit 1
+  else
+    ok "compileSdkVersion 与 SDK 同代（$PROJ_COMPILE）"
+  fi
+  if [ -n "$PROJ_MODEL" ] && [ "$PROJ_MODEL" != "$SDK_PLATFORM" ]; then
+    warn "modelVersion ($PROJ_MODEL) 与 SDK 平台版本 ($SDK_PLATFORM) 不同代，hvigor 可能拒编"
+    warn "  建议把 hvigor/hvigor-config.json5 与 oh-package.json5 的 modelVersion 都改成 $SDK_PLATFORM"
+  elif [ -n "$PROJ_MODEL" ]; then
+    ok "modelVersion 与 SDK 同代（$PROJ_MODEL）"
+  else
+    warn '工程未声明 modelVersion（一体化工程必需，ohpm/hvigor 会按旧模型处理）'
+  fi
+else
+  warn "读不出 CLI 自带 SDK 的版本（$HOS_SDK_HOME/default/sdk-pkg.json 与 ets/oh-uni-package.json 都没取到）"
+  info "工程值：compileSdkVersion=${PROJ_COMPILE:-未声明} / modelVersion=${PROJ_MODEL:-未声明}"
+fi
+
 echo '  ---- 工具链自证 ----'
 if ! java -version >/dev/null 2>&1; then
   err 'java 不可用，请检查 JDK 安装'
@@ -662,7 +727,7 @@ ok "node    -> $NODE_VER  ($(command -v node))"
 if command -v npm >/dev/null 2>&1; then
   ok "npm     -> $(npm -v 2>/dev/null || echo 未知)"
 else
-  warn 'npm 不可用：hvigor 拉 @ohos/hvigor-ohos-plugin 可能失败'
+  warn 'npm 不可用：hvigor 自身仍能构建（插件随 hvigor 提供）；仅当工程另加 npm 依赖时才会失败'
 fi
 # hvigorw / ohpm 的 -v 只作自证，不是成败判据（真正判据是 [8/9] 的 assembleHap）
 if HVIGOR_OUT="$(hvigorw -v 2>&1)"; then
@@ -683,8 +748,8 @@ fi
 # =============================================================================
 stage '配置 npm / ohpm 镜像源'
 
-# hvigor/hvigor-config.json5 的 dependencies 含 @ohos/hvigor-ohos-plugin，属 npm 三方库，
-# 必须配 npm 源；工程 oh-package.json5 的 @ohos/* 走 ohpm 源。两个都要配。
+# 一体化工程不声明 @ohos/hvigor-ohos-plugin（插件随 hvigor 提供），正常路径不需要 npm 拉包；
+# 下面这两条只在工程另加 npm 三方库时才必需，保留作兜底。@ohos/* 的 ohpm 依赖走 ohpm 源。
 if command -v npm >/dev/null 2>&1; then
   npm config set registry https://repo.huaweicloud.com/repository/npm/ \
     || warn 'npm registry 设置失败（继续，可能拖慢依赖拉取）'
@@ -715,6 +780,27 @@ fi
 if [ "$SKIP_OHPM_INSTALL" = '1' ]; then
   warn '跳过 ohpm install（--skip-ohpm-install）：复用已有 oh_modules，依赖变了会编译失败'
 else
+  # —— oh 包依赖契约 ——
+  # ohpm 只认 ohpm 源；@ohos/hvigor-ohos-plugin 是 npm 包（只在 repo.harmonyos.com/npm），
+  # 一旦被写进 oh-package.json5 的 dependencies/devDependencies，ohpm install 就会
+  #   ohpm ERROR: NOTFOUND package '@ohos/hvigor-ohos-plugin@...' not found ...
+  # 并在 [6/9] 中断。这条在自备主机上很费时间，先拦下来给准话。
+  HVIGOR_DEP_HITS=''
+  for _pkgfile in "$HARMONY_DIR/oh-package.json5" "$HARMONY_DIR/entry/oh-package.json5"; do
+    if json5_grep "$_pkgfile" 'hvigor-ohos-plugin'; then
+      HVIGOR_DEP_HITS="$HVIGOR_DEP_HITS $(basename "$(dirname "$_pkgfile")")/$(basename "$_pkgfile")"
+    fi
+  done
+  if [ -n "$HVIGOR_DEP_HITS" ]; then
+    err "oh 包依赖里声明了 @ohos/hvigor-ohos-plugin：$HVIGOR_DEP_HITS"
+    err '它是 npm 包，ohpm 源（repo.harmonyos.com/ohpm）上没有，ohpm install 必然 NOTFOUND。'
+    err '一体化工程的正确写法：删掉这些声明，插件由 CLI/DevEco 自带的 hvigor 提供；'
+    err "  hvigor/hvigor-config.json5 → dependencies 留空 + modelVersion（本机应为 ${SDK_PLATFORM:-5.0.5}）"
+    err '  oh-package.json5          → devDependencies 里不留 hvigor 插件'
+    err '参考：华为《一体化工程迁移》（ide-integrated-project-migration）'
+    exit 1
+  fi
+
   info "ohpm install --all（$HARMONY_DIR）"
   ( cd "$HARMONY_DIR" && ohpm install --all )
   if [ -f "$HARMONY_DIR/entry/oh-package.json5" ]; then
