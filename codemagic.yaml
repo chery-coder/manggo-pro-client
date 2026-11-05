@@ -111,7 +111,6 @@ workflows:
       branch_patterns:
         - pattern: main
           include: true
-          include: true
 
     scripts:
       - name: 环境自证（谁在打这个包）
@@ -201,7 +200,6 @@ workflows:
         - push
       branch_patterns:
         - pattern: main
-          include: true
           include: true
 
     scripts:
