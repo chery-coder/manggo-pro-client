@@ -178,25 +178,37 @@ bash tools/ci/docker-linux.sh          # 首次约 15 分钟（建镜像），�
 Codemagic 只认 GitHub/GitLab/Bitbucket 账号登录，但**应用可以指向任意 Git 地址**，
 所以不需要把那几个仓库同步过去。
 
-**第一步：解决仓库拉取（Gitee 对海外 IP 的匿名 git 访问会返回 401）**
+**第一步：解决仓库拉取（关键：凭据填独立字段，不要塞进 URL）**
 
 本机匿名 `git ls-remote https://gitee.com/JingRuirui/manggo-pro-client.git` 是通的
 （仓库就是公开的），但 Codemagic 的海外出口 IP 会被 Gitee 要求认证，表现为
-`Repository is not accessible` + `Username for 'https://gitee.com'`。两条路：
+`Repository is not accessible` + 报错里带 `Username for 'https://gitee.com'`。
+**报错里出现 git 索要用户名，就说明它手上是匿名 URL** —— 凭据没传进去。
 
-- **推荐：SSH + 仓库部署公钥**（只读，且不受 IP 限制）
-  1. `ssh-keygen -t ed25519 -C "codemagic" -f ./codemagic_key -N ""`
-  2. `codemagic_key.pub` → Gitee 仓库 → 管理 → **部署公钥**（勾只读）
-  3. `codemagic_key` 私钥 → Codemagic → Settings → **SSH keys**
-  4. Repository URL 填 `git@gitee.com:JingRuirui/manggo-pro-client.git`
-- 省事版：URL 内嵌凭据
-  `https://JingRuirui:<Gitee令牌>@gitee.com/JingRuirui/manggo-pro-client.git`
-  （令牌会明文存在应用配置里，且通常是全权限令牌，自己权衡）
+踩过的坑：把 `https://JingRuirui:<令牌>@gitee.com/...` 整串贴进 Repository URL，
+同时勾着 `Public repository`。Codemagic 会按“公开仓库”处理、剥掉 userinfo 再取，
+于是必然 401。官方流程是 **URL 填干净的、凭据填独立输入框**：
+
+| 字段 | 值 |
+| --- | --- |
+| Repository URL | `https://gitee.com/JingRuirui/manggo-pro-client.git` |
+| Public repository | **取消勾选**（取消后才会出现下面两个输入框） |
+| Username | `JingRuirui` |
+| Password | Gitee 私人令牌（勾 `projects` 权限，非登录密码） |
+
+若这样仍被拒（说明 Gitee 连认证过的海外访问也拦），退 SSH：
+`ssh-keygen -t ed25519 -C "codemagic" -f ./codemagic_key -N ""` →
+公钥加到 Gitee 仓库 → 管理 → **部署公钥**（只读）→ 私钥上传到 Codemagic 应用
+（Add application 时的 `Upload the SSH private key file`，或 App settings →
+Repository settings → Repository access settings）→ URL 改
+`git@gitee.com:JingRuirui/manggo-pro-client.git`。
+注意别勾 `Public repository`，否则 Codemagic 会跳过密钥。
 
 **第二步：建应用并配变量**
 
 1. 用 GitLab 或 Bitbucket 的免费账号登录 https://codemagic.io（只为登录，不用建仓库）；
-2. Add application → 选 **Other** → 填上一步的仓库地址 → 勾 macOS 工作流；
+2. Add application → 选 **Other** → 按上表填 URL + 用户名 + 令牌 → 项目类型选 `Other`
+   → 勾 macOS 工作流；
 3. Settings → Environment variables 加 `GITEE_TOKEN`（Gitee 私人令牌，projects 写权限），
    分组选 secure；
 4. Start new build → 选工作流。约 20 分钟出 zip + dmg，并自动追加到 Gitee 发行版
