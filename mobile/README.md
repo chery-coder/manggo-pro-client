@@ -45,7 +45,7 @@ mobile/
 | Dart 依赖 | 已 `dart pub get` 完成（38 个包） |
 | 代码类型检查 | 已用 `frontend_server` 对 Flutter 3.47.9 全量编译通过，**0 error** |
 | Android / iOS 工程 | 已由 `flutter create` 生成 |
-| 鸿蒙工程 | ArkTS/ArkUI 六屏 + 输入法扩展 + 服务/平台适配层已落地；push 自动由 `.github/workflows/harmony.yml` 出 HAP artifact，配齐签名 Secrets 出已签名包，否则出未签名 HAP；本地 DevEco Studio Build HAP 用于首编译核对（见 [`docs/ci-matrix.md`](docs/ci-matrix.md)；本机无 DevEco / HarmonyOS SDK，仅静态自检，未编译出 HAP，CI 也未在真实 runner 实跑） |
+| 鸿蒙工程 | ArkTS/ArkUI 六屏 + 输入法扩展 + 服务/平台适配层已落地；出包三条路径——**自备 Linux 主机跑 [`tools/ci/build-hap-linux.sh`](../tools/ci/build-hap-linux.sh)（推荐，当前主用）**、Gitee Go 云端（[`.workflow/harmony-hap.yml`](../.workflow/harmony-hap.yml)，备选）、本地 DevEco Studio（首编译核对）；配齐签名变量出已签名包，否则出未签名 HAP（不可装真机）（见 [`docs/ci-matrix.md`](docs/ci-matrix.md)；本机无 Linux 主机 / DevEco / HarmonyOS SDK，仅静态自检，脚本与两条流水线都未在真实构建环境跑过） |
 
 > 注意：AI 的自动化执行环境（沙箱/Job Object）禁止 Dart 创建子进程（`CreateFile failed 231` / `process_win.cc:744`），因此 `flutter pub get / build / doctor` 在**该环境内**无法执行，与 PATH 和 shell 选择无关；`dart pub get` 与 `frontend_server` 内核编译已验证可用。在你自己终端里不受此限制。
 

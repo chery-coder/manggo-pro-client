@@ -1,179 +1,346 @@
 ================================================================================
-Manggo Pro · HarmonyOS NEXT CI 流水线 — 第 2 轮回归 · 最终 QA 报告
-QA：严过关（Yan）   轮次：第 2 轮回归（2 轮硬上限，本轮收尾）
-日期：2026-11-04   仓库：D:\codex\manggo-pro-client
-性质：纯静态验证 + 联网契约核对 + shell 语法检查；本机无 HarmonyOS SDK / DevEco
-      Studio，未编译、未链接、未出 HAP、未触发真实 GitHub Actions。
+Manggo Pro · HarmonyOS HAP「自备 Linux 主机构建」交付 — 第 2 轮（收尾轮）回归验证
+QA：严过关（Yan）        分支：feat/harmony-hap-build（HEAD 6aa29c1，工作树未提交）
+日期：2026-11-05          仓库：D:\codex\manggo-pro-client
+对象：tools/ci/build-hap-linux.sh（759 → 945 行，+186 行返工）、mobile/harmony/BUILD.md、
+      .gitignore / mobile/harmony/.gitignore、.workflow/harmony-hap.yml
+性质：函数级实测 + shell 语义实测 + 假目录树构造；本机 Windows / Git Bash（bash 5.3.15），
+      无 Linux 主机、无 HarmonyOS SDK。**未真实执行完整构建**（未下载 2GB、未装 WSL）。
+      唯一写过的仓库文件就是本报告；源码一行未改。
 ================================================================================
 
-一、结论速览
+零、结论速览
 --------------------------------------------------------------------------------
-第 1 轮发现并回传 Engineer 的 5 个缺陷（P1×2 + P2×3），工程师已全部返工。
-本轮逐项复核 7 项返工 + 4 处保留项，全部 PASS；全量验收 FAIL=0 WARN=0；
-针对新改动的两条断言路径（D32-4、D32-1）做变异验证，断言强度未削弱。
+10 项声称的修复：**8 PASS / 2 FAIL**。
+  R3（xtrace 不泄露密钥）        → FAIL（P1，安全）
+  R8/R9（失败横幅只打一次）      → FAIL（P2，用户体验 + 误导排障）
 
-最终验收（tools/check_harmony.py）：
-  PASS=116  FAIL=0  WARN=0  INFO=2  TOTAL=118   exit=0
+回归 6 项：B1/B2/B4/B5/B6 PASS，B3 FAIL（就是 R8/R9 那条）。
+上一轮 A1/A5/A6/A7/A8 抽验全部仍 PASS，**没有被这次 +186 行改坏**。
 
-路由判定：NoOne（全部通过，无残留源码缺陷）
-Known Issues：无阻断性缺陷；如实保留的环境 / 未验证边界见第八节。
+总判定：**路由 → Engineer（仍有 Bug，见第三节，逐条给行号 + 已验证的补丁）**
+        同时按「2 轮硬上限」，本轮结束即收尾，R3/R8-R9 若不再返工，一律转入第五节
+        Known Issues，不进第 3 轮。
 
-二、A 项：7 项返工逐项复核（全部 PASS，附证据）
+基线复核（主理人给的数据全部属实）：
+  - wc -l tools/ci/build-hap-linux.sh = 945 ✔
+  - bash -n 通过 ✔   -h 正常输出 71 行帮助（Usage 全文，退出码 0）✔
+  - python tools/check_harmony.py → PASS=116 FAIL=0 WARN=0 INFO=2 TOTAL=118 ✔
+  - git diff HEAD -- tools/check_harmony.py = 空（断言未放宽）✔
+  - 全仓 \[[0-9]/7\] 命中 = 0（唯一命中是本报告的历史记录）✔
+  - mobile/harmony/build-profile.json5 仍 "signingConfigs": [] ✔
+
+
+一、10 项修复逐条实测
 --------------------------------------------------------------------------------
-[A1] official 直链通道按 URL 后缀分流 ------------------------------ PASS
-  位置  .github/workflows/harmony.yml:131-166
-  核对  case "${CLI_URL%%\?*}" 裁掉 CDN 查询串 → *.zip 走 unzip -q、其余
-        tar -xzf；curl -o、sha256sum -c、解压三处共用同一个 $ARCHIVE；
-        if ! test -x "$WORK/command-line-tools/bin/hvigorw" 自证保留。
-  实测  ${CLI_URL%%\?*} 后缀判定 7 个用例全部正确：
-        - ...x64-5.0.3.300.zip?Expires=...&Signature=...        → zip
-        - ...ohos-sdk-linux-amd64.tar.gz?Expires=...&Signature=... → targz
-        - 无查询串 .zip / .tar.gz                               → 各自正确
-        - 对抗性 pkg.zip?mirror=fallback.tar.gz                 → zip（查询串后缀不误判）
-        - 对抗性 pkg.tar.gz?mirror=fallback.zip                 → targz
-        - 对抗性 x.zip?a=1?b=2                                  → zip
-        分流片段整体 bash -n PASS。
+R1 trap INT/TERM/HUP ....................................... PASS
+  方法：sed -n '84,176p' 抠出「set -E + on_error + cleanup_on_exit + 三个信号 trap」原样
+        成实验基座，接一段注入态 body（BP_BACKUP 有内容、INJECTED=1、目标文件是注入态），
+        sleep 后在外部 kill -<SIG>，看「退出码 + 是否打印『已还原』+ 文件实际内容」。
+  证据（三次独立运行）：
+    SIG=TERM  退出码=143  输出含「OK 已还原 build-profile.json5」  文件={"orig":...}
+    SIG=HUP   退出码=129  输出含「OK 已还原」                      文件={"orig":...}
+    SIG=INT   退出码=130  输出含「OK 已还原」                      文件={"orig":...}
+    （INT 必须用 set -m 起子进程才测得出来：非交互 shell 的 & 作业会继承 SIG_IGN，
+      第一次没开 set -m 时 INT 根本没送达，退出码 0 —— 那是我实验体的问题，不是脚本的。
+      开 set -m 后 rc=130，正常。）
+  **退出码没有被 trap 吞成 0**：143/129/130 逐一对上，说明 exit 130/143/129 正确穿透
+    了 EXIT trap（cleanup 里的 `return "$rc"` 没有改写进程退出码）。
+  补充事实（非缺陷，但要写进 Known Issues）：信号若在**前台子进程运行期间**（真实场景：
+    curl / ohpm / hvigorw）送达，bash 会把 trap 延迟到子进程结束再执行。实测 kill -TERM
+    后 3s（= sleep 3 的剩余时间）才收尾，收尾本身正确、退出码仍 143。所以「Ctrl-C 后
+    不是立刻停，要等当前 hvigor 步骤退出」是预期行为。
 
-[A2] Configure npm / ohpm registry 步骤 ---------------------------- PASS
-  核对  存在 npm config set registry https://repo.huaweicloud.com/repository/npm/
-        与 npm config set "@ohos:registry" https://repo.harmonyos.com/npm/ 两条；
-        原有 ohpm config set registry / ohpm config get registry 保留。
-        workflow 内 **无** ohpm config set strict_ssl false（全文件 0 命中）；
-        strict_ssl 仅出现在 ci-matrix.md:136-139 的首跑排障提示中，符合规格。
+R2 INJECTED 标记（只还原本次注入过的） ..................... PASS
+  方法：直接跑 138-168 行（真实 cleanup_on_exit）+ 两个场景。
+  证据：
+    (a) INJECTED=0 且 WORK_DIR 里躺着上次遗留的 .build-profile.json5.pre-sign.bak：
+        → 「!! 发现上一次异常退出遗留的备份…已删除该旧备份，不动你当前的 build-profile.json5」
+        → 备份文件已不存在；当前文件逐字仍是用户手改的 {"user":"我当前手改的内容 ..."}
+        （这就是原 P1「覆盖用户改动」的正面反例，已修好）
+    (b) INJECTED=1：→「OK 已还原」→ 文件内容 = 备份内容。
+    (c) INJECTED=1 但备份文件已被删/不存在：→ 无任何报错、无「已还原」误报、当前文件
+        原样保留（`[ -f ]` 守卫在 142 行生效，BP_BACKUP 变量残留不会导致二次 mv 出错）。
 
-[A3] ci-matrix.md 版本口径三条 -------------------------------------- PASS
-  位置  mobile/docs/ci-matrix.md:175-196
-  核对  ① 同代 CLI 优先；② COMPAT 仅用于同一代 CLI 内的小版本差异对齐、不改仓库
-        提交值、不能替代跨大版本升级；③ 跨大版本（6.x/26.x）必须同步升级
-        oh-package.json5 的 @ohos/hvigor-ohos-plugin 与 hvigor-config.json5 的
-        modelVersion / dependencies，并按 BUILD.md U1–U3 重新核对配套文件。
+R3 xtrace 守卫不泄露密钥 ................................... **FAIL（P1）**
+  **签名段本身是好的**（这是修复到位的部分）：
+    抠 727-784 行原样跑 `bash -x`，六个假密钥（P12_PASSWORD=SuperSecret-Test、
+    KEY_PASSWORD=KeySecret-Test、ALIAS=manggoAlias、三个 base64 带 TUlJRXZ 前缀）：
+      SuperSecret 0  KeySecret 0  manggoAlias 0  TUlJRXZ 0  MIIE 0
+    守卫结束后 `set -x` 被**正确恢复**：`AFTER_GUARD_MARK` 之后又能看到 `+ echo ...`，
+    且「POST: xtrace 现在开着吗?=yes」；不带 -x 启动时是 "no"（不会凭空打开 trace）。
+  **但守卫漏了 214-221 行**（这就是 FAIL 点）：
+    脚本在第 215-220 行做了签名变量的 env 归一化赋值：
+      215: HARMONY_P12_BASE64="${HARMONY_P12_BASE64:-}"
+      216: HARMONY_P12_PASSWORD="${HARMONY_P12_PASSWORD:-}"
+      217: HARMONY_KEY_PASSWORD="${HARMONY_KEY_PASSWORD:-}"
+      218: HARMONY_KEY_ALIAS="${HARMONY_KEY_ALIAS:-}"
+      219: HARMONY_CER_BASE64="${HARMONY_CER_BASE64:-}"
+      220: HARMONY_P7B_BASE64="${HARMONY_P7B_BASE64:-}"
+    这些赋值发生在守卫（732 行）**之前**，`bash -x` 会把展开后的值原样打出来。
+    实测（84-331 行原样 + env 注入假密钥 + bash -x）：
+      命中行：46:+ HARMONY_P12_BASE64=TUlJRXZRSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0M=
+              47:+ HARMONY_P12_PASSWORD=SuperSecret-Test
+              48:+ HARMONY_KEY_PASSWORD=KeySecret-Test
+              49:+ HARMONY_KEY_ALIAS=manggoAlias
+      命中统计：SuperSecret 1 / KeySecret 1 / manggoAlias 1 / TUlJRXZ 1
+    危害：脚本自己在 on_error（129-130 行）写着「日志里不会出现密码 / 私钥 base64，
+      可以放心贴出来求助」，Usage 也在推荐 `bash -x ... | tee build-hap.log`。
+      用户照做 → 密码与私钥 base64 明确落在 build-hap.log 里 → 贴到公开 issue = 泄露。
+      这是**修复宣称与事实相反**的那一类问题，判 P1。
+    已实测可行的修法（二选一，见第三节）。
 
-[A4] 事实修正（旧口径 0 命中）--------------------------------------- PASS
-  核对（workflow / ci-matrix.md / BUILD.md 三处）：
-        "6.0.0(20)"       → 0 命中
-        "API 20"          → 0 命中
-        "API 12 附近"      → 0 命中
-        "这类 API 12 版本" → 0 命中
-        "二选一"           → 0 命中
-        "26.0.0.821" 出现 4 次、"API 26" 出现 4 次（事实表述准确）。
+R4 OUT_DIR 随 PRODUCT + find 兜底 ......................... PASS
+  方法：抠 812-892 行（真实收集段）跑两个假目录树场景。
+  证据：
+    (a) PRODUCT=default，hap 在 entry/build/default/outputs/default/：
+        「在 …/default/outputs/default 找到 1 个 .hap」→ 产物 = ManggoPro-release-signed-….hap
+    (b) PRODUCT=foo，hap 只在 entry/build/default/outputs/default/：
+        「在 …/foo/outputs/foo 找到 0 个 .hap」
+        「!! 产物不在预期路径 …，已改从 entry/build/default/outputs/default 收集（--product=foo
+         时输出目录可能不同）」
+        「在 …/default/outputs/default 找到 1 个 .hap」→ 正常收集，**不是 exit 1**
+  （观察项，非缺陷：兜底用 `find | sed -n 1p` + dirname 定目录，多 product 目录同时有 hap 时
+    只收其中一个目录；这是取舍，已足够避免「编译成功却收集不到」的误判。）
 
-[A5] BUILD.md 委托句点名数量 ---------------------------------------- PASS
-  位置  mobile/harmony/BUILD.md:22-24
-  核对  「完整的 runner、Secrets（6 个）与 vars（共 7 个）清单与风险说明见
-        ../docs/ci-matrix.md，这里只列与工程契约直接相关的几点（不重复贴整张表）」
-        —— 读者不会再误以为只有 3 个 var，第 1 轮 P2 风险已消除。
+R5 SUFFIX 按实际文件名判定 + 谎报 WARN ............... PASS
+  证据（4 个场景全部符合设计）：
+    SIGNED=1 + 文件名含 unsigned → SUFFIX=unsigned + 两条 WARN（"签名材料已注入，但产物
+      文件名显示未签名——请核对 signingConfigs 是否真正生效"）
+    SIGNED=0 + 文件名含 signed   → SUFFIX=signed
+    SIGNED=1 + 裸名 app-default.hap → 回退 SUFFIX=signed
+    SIGNED=0 + 裸名 app-default.hap → 回退 SUFFIX=unsigned
+    SIGNED=1 + 文件名含「unsigned」（先判 unsigned，不会误判成 signed）→ unsigned ✔
+  摘要行核对：916 行 `echo " 签名 : ${SIGN_DESC}（文件名后缀 -${SUFFIX:-无}-）"`，
+    SIGN_DESC 由 897-903 行**只依据 ${SUFFIX}** 推出，没有拿 ${SIGNED} 当结论 ✔
 
-[A6] D32-4 关键字组 ----------------------------------------------- PASS
-  位置  tools/check_harmony.py:781-786
-  核对  pattern 行 :785 为 r"(storePassword|keyPassword|password|private key)
-        \s*[:=]\s*..."，不含 storeFile；storeFile 字面仅出现在 :782 注释
-        （解释「证书路径不是凭据」）。按 pattern 行判定、非整文件 grep。
-  说明  此为经主理人裁决的「修误伤式调整」，非放宽，留痕见第五节。
+R6 BUILD.md [1/7] → [1/9] ............................... PASS
+  不只看数字，逐段对了一遍（脚本 9 个 stage 名 vs BUILD.md 第 9-11 行的箭头链）：
+    环境自证            = [1/9] 构建节点自证（架构/磁盘/内存/CPU/glibc）      ✔
+    依赖与 JDK 检查     = [2/9] 基础工具检查（含 JDK 版本）                    ✔
+    下载/校验/解压 CLI  = [3/9] 获取 Command Line Tools                        ✔
+    装配 hvigorw/ohpm/node = [4/9] 配置工具链环境（PATH/NODE/SDK/NDK）         ✔
+    配镜像源            = [5/9] 配置 npm / ohpm 镜像源                          ✔
+    装 ohpm 依赖        = [6/9] 安装 ohpm 依赖                                  ✔
+    可选注入手动签名    = [7/9] 可选签名（6 个变量齐全才注入）                 ✔
+    assembleHap         = [8/9] 编译 HAP（hvigorw assembleHap）                 ✔
+    收集 *.hap 到 dist/ = [9/9] 收集产物                                        ✔
+  （文档把 5、6 两句合成「配镜像源装 ohpm 依赖」一箭，但两件事都点名，逐段核对不受影响。）
+  175 行「阶段标号 [1/9]…[9/9] 逐段核对」与 grep `^stage '` 的 9 条一一对上。
 
-[A7] ci-matrix.md 表格拆分与说明 ----------------------------------- PASS
-  位置  ci-matrix.md:102-103（npm / ohpm 两行，与 workflow 命令逐字对应）；
-        :115-127（v1/v2 取舍 + 官方包为 .zip 的说明 + 不可用变量切换 uses:）；
-        :134-140（首跑排障：SSL 与 npm 三方库两类）。
-  核对  三条要点齐备，且与 workflow 实际命令一致。
+R7 .gitignore 注释路径 .................................. PASS
+  根 .gitignore 11-12 行：「…默认把产物放到 mobile/harmony/dist/」——与脚本 286 行
+  `DIST_DIR="$HARMONY_DIR/dist"` 一致；实际忽略由 `mobile/harmony/.gitignore` 的 `/dist`
+  （第 3 行）+ 根 `*.hap` 兜住，注释与实际产物路径不再打架。
 
-[保留项] 4 处一字未动 + 未新增切换变量 ----------------------------- PASS
-  uses: ErBWs/setup-ohos@v1 保留；默认 '5.0.13.200' 保留；
-  steps.ohos.outputs['sdk-version'] / ['api-version'] 保留；
-  CLI_ROOT="$HOME/ohos-sdk/command-line-tools" 保留；
-  未新增 HARMONY_SETUP_OHOS_REF 或任何切换 v2 的 var；uses: 行无 ${{ }} 表达式。
+R8/R9 失败横幅只打一次 ................................... **FAIL（P2）**
+  真脚本复现（不需要任何特殊构造）：
+    $ bash tools/ci/build-hap-linux.sh --product        # 缺值，exit 2
+    退出码=2   横幅次数=**2**
+      第 1 条：「阶段: [0/9] (未开始)   退出码: 2（信号 / 非 ERR 路径）」
+      第 2 条：「阶段: [0/9] (未开始) / 位置: 第 1 行   退出码: 2」+ 一整段排查建议
+    $ bash tools/ci/build-hap-linux.sh --bogus          # 未知参数，exit 2
+    退出码=2   横幅次数=**2**
+  信号路径实测两种结果（都可复现）：
+    信号在 `wait` 处送达            → 1 条（exit 从 trap 内发起，ERR trap 不触发）
+    信号在**前台子进程**运行期间送达 → 2 条（真实场景，curl/hvigorw 都是前台跑的）
+  根因（已用最小实验证实）：cleanup_on_exit 第 166 行 `return "$rc"`，在 `set -e` 生效下
+    返回非 0 → 触发 `trap 'on_error $LINENO' ERR` → on_error 无条件再打一条横幅，
+    且此时 `$LINENO` 已不可靠，打出来的是「第 1 行」。
+    最小复现：set -eo pipefail; set -E; f(){ local rc=$?; return "$rc"; }; trap f EXIT;
+              trap 'echo ERR触发' ERR; exit 2   → 输出「cleanup rc=2 / ERR触发」。
+  也就是说：ERROR_BANNER_PRINTED 只挡住了「cleanup 重复打」，没挡住「cleanup 的返回值
+    反过来触发 on_error」这条回路。用户看到的是两条互相矛盾的横幅（一条说信号路径、
+    一条给了一个错误的行号），比一条都没有更误导。
 
-三、B 项：全量验收与断言强度变异验证
+R10 yml 33-42 行措辞 .................................... PASS
+  36 行「仓库文件里不出现任何字面值，只有变量名」：属实，commands 里全是
+    `export VAR="${VAR:-}"`（第 126 行），仓库内无任何密钥字面值。
+  37-39 行「**若** Gitee 采用『文本替换』模型，`${VAR}` 会被替换成真实值，展开后的命令
+    有可能出现在构建日志里」：判断成立——
+      文本替换模型：Gitee 打印展开后的 commands，真值确实会进日志 → 所以「只放非敏感项」；
+      环境变量注入模型（docker -e）：子进程继承 env，日志里不出现值 → 该风险不存在。
+    用了「若…有可能」，没有把单一模型当结论，措辞准确。
+  附带 P3（同文件自相矛盾，非 R10 范围但属本轮发现）：第 120-121 行仍写「不把值写进
+    yml 生成的临时脚本/日志：签名密码、别名里的引号/$/反引号都不会引发转义问题，也不会
+    泄露」——「也不会泄露」是无条件保证，与 36-39 行的有条件说明冲突。文本替换模型下
+    126 行那串 `HARMONY_P12_PASSWORD="${HARMONY_P12_PASSWORD:-}"` 会把真值展开进日志。
+    建议把 120-121 改成「不写进仓库文件；展开后的值是否进日志取决于 Gitee 的变量模型，
+    见文件头」。
+
+R11 SHARD_NO_SHA / 分片 WARN ............................ PASS
+  静态：304 行初始化为 0；只有 526 行（在 `[ "$SHARD_MODE" = '1' ]` 且 sha 为空的分支里）
+    置 1；589/597/614 的重复提醒都以 `[ "$SHARD_NO_SHA" = '1' ]` 为条件 →
+    「分片模式 且 sha 为空」双条件成立才可能触发。
+  实测（用假 curl 返 22 模拟 404，不联网）：
+    URL=….tar.gz.aa + SHA=''  → 「分片模式 + 未配置 sha256…」1 条（+2 行续行）  ✔ 该报
+    URL=….zip      + SHA=''  → 该 WARN **0 条**（只有单包下载失败提示）          ✔ 不误报
+    URL=….tar.gz   + SHA=''  → 该 WARN **0 条**                                  ✔ 不误报
+    URL=….tar.gz.aa + SHA=deadbeef → 该 WARN **0 条**（有 sha 就不该说「无法确认」）✔
+
+
+二、回归检查（945 行改幅很大，专查新引入缺陷）
 --------------------------------------------------------------------------------
-[B1] 全量验收（真实仓库）：PASS=116 FAIL=0 WARN=0 INFO=2 TOTAL=118，exit=0。
+B1 语法 + 上轮 A 项抽验 ................................... PASS
+  bash -n → 0；`-h` → 71 行帮助，退出码 0
+  A1 参数解析（5 类，真脚本直跑 / 抠 84-289 行验证取值）：
+    --bogus → 「未知参数: --bogus」+ usage，exit 2
+    --product（缺值）→ 「选项 --product 缺少取值」，exit 2
+    --build-mode=nightly → 「只接受 release 或 debug」，exit 2
+    --product=foo → product=foo；--product foo --build-mode debug → debug/foo
+    --skip-ohpm-install --force-download → skip=1 force=1
+  A5 version_ge 12 条断言：**12/12 PASS**（2.28/2.31/2.17/2.27/10.0vs9.9/5.0.1x 三代/17/17.0.2/11）
+  A6 引号保真：
+    `--cli-url 'https://x/a b?c=1&d="e"'` → 取值逐字保留（len=23）
+    `--dist-dir '/tmp/dist out'` → 空格被保留
+  A7 幂等：CLI 已存在且 hvigorw 可执行 → 跳过下载，**curl 调用 0 次**；
+    FORCE_DOWNLOAD=1 → 走下载，curl 调用 1 次
+  A8 编译失败后仍收集：假 hvigorw 返回 3 → 「assembleHap 失败，退出码 3」→ **仍然进入
+    [2/9] 收集产物**（BUILD_RC=3、HAP_COUNT=0），未提前中断
 
-[B2] 变异验证（仓库文本镜像 245 文件 + subprocess 实跑，改坏目标断言看是否翻转）：
-  D32-4 插入真密码 password: "hunter2secret"           → FAIL  [符合预期]
-  D32-4 插入 keyPassword: "plainSecret99"              → FAIL  [符合预期]
-  D32-4 合法 storeFile: "signing/manggo.p12"          → PASS  [符合预期：不再误伤]
-  D32-1 删 assembleHap                                 → FAIL  [符合预期]
-  D32-1 删 actions/upload-artifact@                    → FAIL  [符合预期]
-  D32-1 删 --no-daemon                                 → FAIL  [符合预期]
-  结论：移除 storeFile 后真密码 / 密钥检测未被削弱；合法证书路径不再误伤；
-        D32-1 六项要素任一缺失仍能 FAIL。
+B2 新增变量「先定义后使用」................................ PASS
+  逐个核对 13 个变量（首次纯赋值行 vs 首次引用行）：
+    SHARD_NO_SHA 304<589  ERROR_BANNER_PRINTED 118<160  XTRACE_WAS_ON 732<782
+    OUT_DIR 295<841  SUFFIX 303<872  BP_FILE 297<755  PY 429<435
+    HAP_SRC 840<853  PICKED_HAP 814<859  FIRST_HAP 813<824
+  三个「引用早于赋值」的都只在 cleanup_on_exit 里，且都带默认值：
+    ${INJECTED:-0}（143）、${BP_BACKUP:-}（142）、${SIGN_DIR:-}（155）→ 安全。
+    实测佐证：这些变量**全部未定义**时跑 cleanup（--bogus 路径 / 正常退出）无 unbound、
+    无报错、无残留。
+  额外加严：把 84-331 行临时改成 `set -euo pipefail`（脚本本身刻意不开 -u）跑一遍
+    `--product=foo` → 退出码 0，无一例 unbound。说明「关掉 -u」不是靠拼写错误撑着的。
 
-  一处需澄清的规格措辞：D32-1 的 required 列表为「push 触发 / workflow_dispatch
-  触发 / assembleHap / --no-daemon / artifact 上传 / 签名注入脚本」6 项，
-  **不含 .zip 分流**。实测把 unzip + case 分流整段删掉后 D32-1 仍 PASS，证实
-  D32-1 不覆盖「按后缀分流」这一行为。因此该行为只能靠本轮 A1 的 bash 实测
-  （7 用例）守护，不能只靠 D32-1 断言。此为「断言覆盖范围」的客观描述，非缺陷；
-  如需纳入自动化守护，可考虑后续新增独立断言（本轮不新增，遵守 2 轮上限与
-  「不改断言逻辑」边界）。
+B3 trap INT/TERM 与 ERR trap 的交互 ....................... **FAIL**
+  见 R8/R9：`exit 130/143` 本身**不会**触发 ERR trap（信号路径的 exit 是干净的），
+  但 cleanup 里 `return "$rc"` 会。结果就是 2 条横幅。已给出并实测补丁（见第三节）。
 
-四、C 项：本报告刷新说明
+B4 cleanup 里 mv 还原后的内容/权限 ........................ PASS（权限位有平台限制）
+  假文件模拟 INJECTED=1 还原：
+    还原前 sha256(备份)=3ac2ad2a85698eb6ba429eee8db5a325c12e5293d04d2de646b1588b99323d88
+    还原后 sha256(目标)=3ac2ad2a85698eb6ba429eee8db5a325c12e5293d04d2de646b1588b99323d88  → **逐字节一致**
+    内容：`{"orig":"原始内容","signingConfigs":[]}`（= 备份内容）
+  权限位：本机 Git Bash 对权限是模拟的（chmod 600 后 stat 仍报 644），**无法在这里验证**。
+    逻辑上 `mv` 是同文件系统重命名、不改 inode 属性，权限/owner 天然保留 → 低风险，
+    留给 Linux 首跑复核（已进 Known Issues）。
+
+B5 check_harmony.py 未放宽 ................................ PASS
+  PASS=116 FAIL=0 WARN=0 INFO=2 TOTAL=118；`git diff HEAD -- tools/check_harmony.py` 为空。
+
+B6 卫生检查 .............................................. PASS
+  - 待提交列表无 .p12/.cer/.p7b/.hap/hvigorw；`find` 全仓也不存在这类文件
+  - mobile/harmony/build-profile.json5:5 → `"signingConfigs": [],`
+  - `git diff HEAD -- core ui tests main.py packaging/VERSION .github/workflows/harmony.yml` = 空
+  - 未 commit（HEAD 仍是 6aa29c1 ci(harmony): 新增 push 自动出 HAP 流水线…）、未 push
+    （本地分支无远端跟踪 ref）
+
+
+三、路由 → Engineer：2 个缺陷（含已验证的修法）
 --------------------------------------------------------------------------------
-本文件已从第 1 轮「5 个 Bug 待修 + 路由 Engineer」的状态重写为「已修复 · 最终」
-状态。刷新原则：
-  - 未修改 D35 路线一致性契约、未给任何断言加排除列表、未放宽 A4 / A5 /
-    D34 / D35 / D32-3 / D32-4 任何安全断言；
-  - 正文不原样抄录任何被断言语义禁止的矛盾路线字面组合，只以编号与结论表述；
-  - 刷新后复跑验收确认 FAIL=0 WARN=0（见第一节）。
+【P1-1】xtrace 守卫漏掉 214-221 行的签名变量归一化 → 密钥进日志
+  文件：tools/ci/build-hap-linux.sh:214-221
+  现象：`bash -x` 下 trace 打印 `+ HARMONY_P12_PASSWORD=<真实密码>` 等 4 行（实测命中）
+  连带：129-130 行的排障提示「日志里不会出现密码 / 私钥 base64，可以放心贴出来求助」
+        是错的，必须一起改（否则等于教用户泄露）。
+  修法 A（最小、已实测 0 泄露且 trace 正常恢复）：把 215-220 包进一个小守卫
+      # 214 行注释之后插入：
+      case $- in *x*) _XT_SECRET=1; set +x ;; *) _XT_SECRET=0 ;; esac
+      # 220 行之后插入：
+      if [ "$_XT_SECRET" = 1 ]; then set -x; fi
+      实测：SuperSecret/KeySecret/manggoAlias/TUlJRXZ 命中全 0；归一化之后 trace 立即恢复
+      （后续 + 行正常），bash -n 通过。
+  修法 B（更彻底）：直接删掉 215-220 这 6 行赋值——脚本刻意不开 `set -u`，未设置时
+      裸引用 `${HARMONY_P12_BASE64}` 展开为空串，语义完全等价，且从根上不给 trace 打印的机会。
+      （221 行 HARMONY_SIGN_ALG 是算法名，不敏感，可留。）
+  验收：env 注入 6 个假密钥 + `bash -x tools/ci/build-hap-linux.sh --product=foo 2>&1 |
+        grep -c 'SuperSecret\|KeySecret\|manggoAlias\|TUlJRXZ'` 必须为 0。
 
-五、D32-4「移除 storeFile」裁决留痕
+【P2-2】失败横幅打两条（cleanup 的 return 反向触发 ERR trap）
+  文件：tools/ci/build-hap-linux.sh:138-167（cleanup_on_exit）+ 119-134（on_error）
+  现象：任何失败路径都打 2 条「构建中断」，第 2 条的行号是错的「第 1 行」。
+  修法（已实测）：
+      138: cleanup_on_exit() {
+      139:   local rc=$?
+      +      trap - ERR          # 关键：别让下面的 mv / return 非 0 再触发 on_error
+      +      set +e
+      ...（原逻辑不动）
+      166:   return "$rc"
+    实测对照：未改 → 输出「cleanup rc=2 / ERR 触发」两条；
+              改后 → 只输出「cleanup rc=2」一条，**进程退出码仍是 2 / 143**（不变）。
+    建议顺带在 on_error 首行加幂等守卫（第二道保险）：
+      if [ "${ERROR_BANNER_PRINTED:-0}" = '1' ]; then return 0; fi
+  验收：`bash tools/ci/build-hap-linux.sh --product 2>&1 | grep -c '^====* 构建中断'` 必须为 1。
+
+【P3-3】yml 内部措辞冲突（可不改，改了一句注释即可）
+  文件：.workflow/harmony-hap.yml:120-121 vs 36-39
+  「不会泄露」的绝对保证与 36-39 行的「文本替换模型下可能进日志」冲突，改成有条件表述。
+
+为什么判 Engineer 而不是 QA：两处都是**实现不符合设计意图**（R3 设计目标就是「日志可放心
+贴」，R8/R9 设计目标就是「横幅只打一次」），不是我的断言写错。R2/R4/R5 那几条我一开始
+也怀疑是自己的场景构造问题，逐一换成真实段跑后确认是 PASS，已自我纠正。
+
+
+四、逐项 PASS/FAIL 汇总表
 --------------------------------------------------------------------------------
-背景：第 1 轮我实测发现 D32-4 的密码关键字组把 storeFile 也列入，会误判合法
-相对路径字面量（如 storeFile: "signing/manggo.p12"）；当时 workflow 全文 0 命中，
-属潜在误伤，作 P2 报给 Engineer。工程师返工仅从关键字组移除 storeFile，保留
-storePassword / keyPassword / password / private key 与 PEM 私钥检测。
+  R1  trap INT/TERM/HUP              PASS    rc=130/143/129；cleanup 真执行、真还原
+  R2  INJECTED 标记                  PASS    INJECTED=0 只删旧备份不覆盖；=1 正确还原
+  R3  xtrace 守卫                    FAIL    签名段 0 泄露，但 214-221 行泄露密码/base64
+  R4  OUT_DIR + find 兜底            PASS    product 不匹配 → WARN + 兜底，非 exit 1
+  R5  SUFFIX 按文件名判 + WARN       PASS    4 场景全对；摘要用 SUFFIX 不用 SIGNED
+  R6  BUILD.md 1/9                   PASS    9 段与脚本 stage 逐段对应
+  R7  .gitignore 注释                PASS    mobile/harmony/dist/ 与实际一致
+  R8/R9 横幅只打一次                 FAIL    失败路径稳定 2 条，第 2 条行号错
+  R10 yml 33-42 措辞                 PASS    两种模型下表述都成立（附带 P3：120-121 行冲突）
+  R11 SHARD_NO_SHA 条件              PASS    仅「分片 + 无 sha」触发，实测两种不误报
+  B1  语法 + A1/A5/A6/A7/A8          PASS    -h/参数/12 断言/引号/幂等/失败后收集 全过
+  B2  变量定义顺序                   PASS    13 个变量全部「先定义后使用」；set -u 加严探测通过
+  B3  exit 信号 与 ERR trap 交互     FAIL    见 P2-2
+  B4  mv 还原内容/权限               PASS    内容 sha256 一致；权限位本机不可测（进 Known Issues）
+  B5  check_harmony.py               PASS    FAIL=0，断言未放宽
+  B6  卫生检查                       PASS    无密钥/二进制；signingConfigs: []；未 commit/push
 
-主理人裁决：接受，不回退。判据：① 改动前 FAIL 已是 0，非为变绿而放宽；
-② storeFile 是证书路径不是凭据，属修误伤；③ 四个密码类字段与 PEM 检测保留，
-变异测试证明真密码仍能命中，断言强度未降。
 
-本轮独立复核结论：与裁决一致。变更性质为「修误伤式调整，非放宽」。
-
-六、A–F 复核结论（承第 1 轮，本轮增量确认）
+五、Known Issues（本轮结束即收尾，以下不再进第 3 轮）
 --------------------------------------------------------------------------------
-  A 真实 YAML 解析：PASS（PyYAML 6.0.3；返工后仍解析通过，15 step、触发器 3 个、
-    runs-on ubuntu-latest、11 个 run 块；${{ 29 / }} 29 配对；step id 与引用闭合）。
-  B 全量验收 + 断言强度：PASS（116/0/0/2/118；变异验证见第三节）。
-  C 报告刷新：PASS（本文件，刷新后归零）。
-  D 签名注入脚本：PASS（承第 1 轮 8 组边界；脚本未被改动，结论持续有效：py_compile、
-    缺参 exit=3、project 不存在 exit=2、材料缺失 exit=4、幂等、7 字段齐全、
-    注释保留、独立 JSON5 解析、无绝对路径 / base64、只改副本）。
-  E workflow 内部自洽：PASS（6 Secrets / 7 vars 与 ci-matrix 对应；两通道 if 严格
-    互补；GITHUB_ENV / GITHUB_PATH 顺序正确；steps.ohos skip 时 fallback 安全；
-    产物路径与 artifact 一致；无 self-hosted 配置、无硬编码密钥、无 echo 打印
-    Secret 值；fork 等无 Secrets 场景走未签名分支并打 ::notice，不静默失败）。
-  F 全仓一致性：PASS（无残留过期否定口径；U1–U13 共 13 条；A4/A5/D34/D35 断言逻辑
-    未改；禁止文件 0 命中；.gitignore 覆盖 signing/；未 commit、未 push）。
+K1  [阻断级别的前提，非代码缺陷] 脚本仍未在任何真实 Linux 主机上执行过。本报告全部
+    结论来自 bash -n、函数级实测、假目录树与 shell 语义实验；"静态自洽" ≠ "能出包"。
+K2  [与 R3 同源，若 P1-1 不修则长期存在] `bash -x` + 6 个签名变量 → 密码/私钥 base64
+    进 build-hap.log。修法已验证，见第三节。
+K3  [与 R8/R9 同源] 失败时两条横幅，第二条行号恒为「第 1 行」。
+K4  cleanup 还原后的**权限位**未在真实文件系统验证（Git Bash 权限是模拟的，chmod 600 仍报
+    644）。`mv` 逻辑上保留 inode 属性，Linux 首跑请 `stat -c%a build-profile.json5` 复核一次。
+K5  信号在前台子进程（curl/ohpm/hvigorw）运行期间送达时，trap 被 bash 延迟到子进程退出才
+    执行（实测延迟 3s）。收尾正确、退出码正确，但「Ctrl-C 后不是立刻停」属预期行为，
+    需在使用文档里说清，避免使用者误以为卡死。
+K6  磁盘：CLI 约 1.94 GiB，解压后更大；脚本只按 MIN_DISK_GB（默认 60）警告不退出。
+    云端磁盘规格未公开，首跑请盯 `df -h`。
+K7  网络：默认 CLI 源是 github.com（分片 .tar.gz.aa…）；国内直连大概率需要代理或换镜像，
+    换 URL 必须同步 HARMONYOS_CLI_SHA256，否则分片缺片会以"tar 报错/缺文件"的形式出现。
+K8  SDK 代次：工程 compatibleSdkVersion 是 5.0.0(12)，默认 CLI 是 5.0.13.200（5.0.x 一代）；
+    精确 apiVersion 以首跑 hvigorw assembleHap 的输出为准，脚本只做「期望代次」日志自证。
+K9  签名 schema：harmony_signing.py 改写的 signingConfigs 结构、signAlg、profile 与
+    bundleName 的匹配关系，全部需要在 DevEco / 真实 CLI 上核对（U3 清单）。
+K10 未签名 HAP 不可安装到真机（hdc install 会失败）；本流水线默认出未签名包，需配齐 6 个
+    签名变量才能得到可安装包。
+K11 Gitee Go 流水线本身（.workflow/harmony-hap.yml）没有在 Gitee 上真实跑过，只做过
+    YAML 解析 + 脚本 bash -n；变量传递模型（文本替换 / env 注入）未在线上验证。
+K12 三件套之外的残留：`tools/ci/harmony_signing.py` 有未提交改动（M），本轮未逐行审阅其
+    内部 schema 逻辑，只确认它不引入仓库级密钥。
 
-七、本轮额外验证（第 1 轮未覆盖）
+六、本轮实测方法（可复现）
 --------------------------------------------------------------------------------
-  - 11 个 run 块逐个 bash -n 语法检查：11/11 PASS（含返工新增的分流与 npm 配置）。
-    方法：真实 YAML 解析导出 run → 将 ${{ }} 替换为占位符 → Bash 直接 bash -n
-    （不经 Python subprocess 调 bash，避免 wsl.exe 黑名单）。
-  - CLI_URL 后缀判定 7 用例实测（含真实 CDN 查询串与对抗性边界）：全部正确。
-
-八、Known Issues / 遗留风险（如实列出，均为环境或未验证边界，非源码缺陷）
---------------------------------------------------------------------------------
-  1. CI 未在真实 GitHub runner 实跑：本机无 SDK / DevEco，未编译、未出 HAP；
-     全部结论为静态推导 + 联网契约核对 + shell 语法检查。
-  2. SDK / API 版本对齐：默认 5.0.13.200 属 HarmonyOS 5.0.x、与工程 5.0.0(12)
-     同代（静态推断），但其内置 SDK 精确 apiVersion 无法从公开元数据确认；
-     首跑须读 steps.ohos.outputs.api-version 与工程字段对照。
-  3. 第三方镜像供应链：ErBWs/setup-ohos@v1 与 ErBWs/ohos-sdk 为第三方产物；v1 用
-     curl + sha256sum 校验，v2 用 gh release download；官方直链需登录华为账号、
-     CDN 有时效，403/404 需管理员更新 vars。
-  4. 签名 schema 待 DevEco 核对：signingConfigs 字段名以 DevEco 生成物为准，本机
-     无法验证；注入后的 workspace 副本按 hvigor schema 必含密码明文（值仅来自
-     环境变量），依赖 artifact 只传 dist/*.hap + 不打印 + 不 commit 隔离。
-  5. 未签名 HAP 不可安装：Secrets 不全（含 fork PR）时只出未签名包，仅适合静态
-     检查 / 归档，装真机需配齐 Secrets 重跑。
-  6. runner 资源：社区包约 1.9GB 压缩 / 解压后数十 GB，官方建议 16GB 内存与 100GB
-     磁盘，ubuntu-latest 清理预装大件后约 14GB 可用、timeout 60 分钟；是否足够
-     只能首跑实测。
-  7. 断言覆盖缺口（非缺陷）：D32-1 不覆盖 .zip 分流，该行为由本轮 bash 实测守护；
-     若后续希望纳入自动化，可新增独立断言（本轮按边界不新增）。
-
-九、边界声明
---------------------------------------------------------------------------------
-  本轮未修改任何源码（workflow / 签名脚本 / check_harmony.py 断言逻辑 / 各 README、
-  BUILD.md、ci-matrix.md 均未改）；唯一写入的文件是本报告
-  docs/harmony-qa-report.txt。未 commit、未 push。未下载 SDK、未运行 hvigorw、
-  未触发真实 CI。未为让验收变绿而放宽任何安全断言。
+1) 语法/帮助：bash -n tools/ci/build-hap-linux.sh; bash tools/ci/build-hap-linux.sh -h
+2) 信号与 cleanup：sed -n '84,176p' 取出基座 + 注入态 body，外部 kill -TERM/-INT/-HUP，
+   记 «退出码 + 是否打印已还原 + 文件实际内容»；INT 需用 set -m 起子进程（非交互 & 作业
+   会继承 SIG_IGN，测不出来）。
+3) xtrace：sed -n '727,784p' 原样 + 6 个假密钥走 env（不走脚本内赋值），bash -x 全量日志
+   grep SuperSecret/KeySecret/manggoAlias/TUlJRXZ/MIIE；再看 AFTER_GUARD 之后 trace 是否恢复。
+4) 产物收集：sed -n '812,892p' 原样，配合假 entry/build 目录树跑 4 个命名场景 + 2 个
+   路径场景（PRODUCT=default / foo）。
+5) 下载分流：sed -n '490,562p' 原样 + PATH 里放一个永远 exit 22 的假 curl（不联网）。
+6) 变量顺序：对 13 个变量 grep「首次赋值行 / 首次引用行」比对；再把 84-331 行改成
+   set -euo pipefail 跑一遍做加严探测。
+7) 双横幅根因：最小脚本 set -eo pipefail; set -E; f(){local rc=$?; return "$rc";}; trap f EXIT;
+   trap 'echo ERR触发' ERR; exit 2 → 观察 ERR 是否触发；再验证 trap - ERR 修法。
+8) 卫生：git status --porcelain / git diff HEAD --stat -- <关键路径> / find 敏感后缀 /
+   python tools/check_harmony.py。
 ================================================================================

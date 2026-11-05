@@ -8,6 +8,11 @@ config.json
 
 .app.pid
 
+# HAP 构建产物：tools/ci/build-hap-linux.sh 默认把产物放到 mobile/harmony/dist/，
+# .hap 二进制一律不入库（签名材料另有规则，见 mobile/harmony/.gitignore）
+/dist/
+*.hap
+
 # 历史数据库含真实翻译记录，绝不进仓库（2026-10-28 review 问题2）
 *.sqlite3
 *.sqlite3-journal
