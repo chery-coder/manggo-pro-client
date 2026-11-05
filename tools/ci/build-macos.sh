@@ -63,6 +63,13 @@ printf '仓库根：%s\n' "$ROOT"
 printf '版本：%s｜架构：%s（%s）\n' "$VERSION" "$ARCH" "$LABEL"
 printf '输出目录：%s\n' "$OUT_DIR"
 
+# 自证跑的是哪一份脚本。2026-11-05 排查 Intel 构建失败时，手上只有从「仓库根」
+# 开始的一段日志，缺 commit 也缺脚本指纹，只能靠输出措辞反推是旧版还是新版——
+# 这种反推不该再发生一次。以后日志第一屏就能直接看出代码版本。
+SELF_REV="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+SELF_SHA="$(shasum -a 256 "$ROOT/tools/ci/build-macos.sh" 2>/dev/null | cut -c1-12 || true)"
+printf '脚本：build-macos.sh @ %s（sha %s）\n' "${SELF_REV:-unknown}" "${SELF_SHA:-unknown}"
+
 # ---------------------------------------------------------------------------
 step 1/9 "环境自证（macOS 版本 / 架构 / Python）"
 # macOS 版本决定产物能不能跑在 12 上：构建机是 15 也必须如实记下来。
