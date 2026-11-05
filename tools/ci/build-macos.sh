@@ -75,6 +75,21 @@ if sys.version_info < (3, 10):
     sys.exit("需要 Python 3.10+（推荐 3.12，与 Windows/Linux 同口径）")
 EOF
 
+# 架构一致性硬断言：目标架构由 uname -m 决定，但如果调用方给了一个不同架构的
+# Python（比如在 M2 上忘了用 arch -x86_64），PyInstaller 打出来的就是宿主架构的
+# 包，而文件名却叫 macOS-Intel —— 这种"看起来对了"的错包最难发现。
+"$PYTHON" - "$APP_ARCH" <<'EOF'
+import platform, sys
+want = sys.argv[1]
+got = platform.machine()
+print(f"python 架构：{got}（目标 {want}）")
+if got != want:
+    sys.exit(
+        f"Python 架构 {got} 与目标 {want} 不一致。"
+        f"要打 Intel 包请用：arch -x86_64 env PYTHON=<x86_64 的 python> bash tools/ci/build-macos.sh"
+    )
+EOF
+
 # ---------------------------------------------------------------------------
 step 2/9 "安装 Python 依赖（requirements-build.txt → requirements-lock.txt）"
 "$PYTHON" -m pip install -q --disable-pip-version-check -r requirements-build.txt

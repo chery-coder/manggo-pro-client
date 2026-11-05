@@ -1,10 +1,12 @@
 # =============================================================================
-# Codemagic · macOS 安装包（.app → zip + dmg）
+# Codemagic · macOS 安装包（.app → zip + dmg），两个工作流
+#   manggo-macos         arm64 原生（macOS-AppleSilicon）
+#   manggo-macos-intel   x86_64（macOS-Intel），在 M2 机器上用 Rosetta 构建
 # =============================================================================
 # 为什么需要这个文件：macOS 的 .app/.dmg 只能在 macOS 上打（PyInstaller 不跨平台
 # 编译），而 2026-11-05 起 GitHub 账号被停用（仓库 API 404 / push 403），原来的
 # .github/workflows/build-packages.yml 跑不起来；Gitee Go 只有 Linux 镜像。
-# 于是 macOS 走 Codemagic 的免费 macOS 实例（Apple Silicon，500 分钟/月）。
+# 于是 macOS 走 Codemagic 的免费 macOS 实例（Mac mini M2，500 分钟/月，单并发）。
 #
 # 构建逻辑全部在 tools/ci/build-macos.sh 里，本文件只做：
 #   1. 指定实例与 Python 版本；
@@ -13,26 +15,55 @@
 #   4. 声明 artifacts（即使第 3 步失败，产物也能在构建页手动下载）。
 #
 # -----------------------------------------------------------------------------
+# 关于 Intel（x86_64）包
+# -----------------------------------------------------------------------------
+# Codemagic 只有 Apple Silicon 实例（mac_mini_m2 / mac_mini_m4），Intel 实例已随
+# 全行业退场。所以 Intel 包的做法是：在 M2 机器上装 Rosetta 2，再拉一份
+# python-build-standalone 的 **x86_64 macOS** 构建，用 `arch -x86_64` 跑整套构建。
+# build-macos.sh 靠 `uname -m` 判架构，在 `arch -x86_64` 下会得到 x86_64，
+# 于是自动切到 macOS-Intel 标签 + x86_64 的 numpy 老轮子，不需要改脚本。
+# 注意 PySide6 6.9.3 的 macOS 轮子是 universal2，x86_64 进程里读的是它的 x86_64
+# 切片，所以产物里的 Qt 库仍是 universal2 —— 这在 Intel 上正常工作，不必 lipo -thin
+# （thin 会破坏后面 codesign 的封印）。
+#
+# -----------------------------------------------------------------------------
 # 为什么上传用 --no-sums，而不是直接 --replace
 # -----------------------------------------------------------------------------
 # Gitee v5 的附件对象只返回 name / browser_download_url，**没有 id**，所以
 # "删掉一个附件再重传"这条路在 API 上不存在；要更新 SHA256SUMS 只能整体重建
-# 发行版（--replace）——而重建必须持有**全部**产物（Windows 安装器 + 两个分卷 +
-# 分卷整包摘要 + Linux deb/tar.gz + macOS zip/dmg），云端的 mac 实例手上只有自己
-# 这一份，一旦 --replace 就会把 Windows/Linux 的附件一起删掉。
+# 发行版（--replace）——而重建必须持有**全部**产物（Windows 安装器 + 分卷 +
+# Linux deb/tar.gz + macOS zip/dmg），云端的 mac 实例手上只有自己这一份，
+# 一旦 --replace 就会把 Windows/Linux 的附件一起删掉。
 # 所以：云端只做"追加附件"，校验清单统一由发版机在收齐全部产物后重建。
 # 中间这段时间 mac 包在清单里缺席，只影响这段时间内 mac 自动更新（会校验失败
 # 而拒绝安装，不会装进坏包），补齐后即恢复。
 #
 # -----------------------------------------------------------------------------
-# 需要在 Codemagic 网页端配的环境变量（Settings → Environment variables）
-#   GITEE_TOKEN    必填，分组选 secure/encrypted。Gitee 私人令牌，需 projects 写权限
-#   OUT_DIR        选填，默认 release-assets/macos
+# 需要在 Codemagic 网页端做的事
 # -----------------------------------------------------------------------------
+# 1) 仓库拉取：Gitee 对**海外 IP 的匿名 git 访问**会返回 401（本机匿名 ls-remote
+#    是通的，所以不是仓库私有），Codemagic 因此报 "Repository is not accessible"。
+#    两个办法，二选一：
+#      A. Repository URL 里内嵌只读凭据
+#         https://JingRuirui:<Gitee令牌>@gitee.com/JingRuirui/manggo-pro-client.git
+#         简单但令牌会明文存在应用配置里，且该令牌通常是全权限的。
+#      B. 推荐：用 SSH + Gitee 仓库的「部署公钥」（只读，且不受 IP 限制）
+#         - 本地 ssh-keygen -t ed25519 -C "codemagic" -f ./codemagic_key -N ""
+#         - 公钥 codemagic_key.pub 贴到 Gitee 仓库 → 管理 → 部署公钥（勾只读）
+#         - 私钥贴到 Codemagic → Settings → SSH keys
+#         - Repository URL 改成 git@gitee.com:JingRuirui/manggo-pro-client.git
+# 2) 环境变量（Settings → Environment variables）：
+#      GITEE_TOKEN   必填，分组选 secure。Gitee 私人令牌，需 projects 写权限
+#      OUT_DIR       选填，默认 release-assets/macos
+# =============================================================================
 
 workflows:
+
+  # ---------------------------------------------------------------------------
+  # arm64 原生
+  # ---------------------------------------------------------------------------
   manggo-macos:
-    name: Manggo Pro macOS 安装包
+    name: Manggo Pro macOS 安装包（Apple Silicon）
     instance_type: mac_mini_m2
     max_build_duration: 60
 
@@ -42,7 +73,6 @@ workflows:
       vars:
         OUT_DIR: release-assets/macos
         # 国内 pip 走阿里云会快很多；Codemagic 机器在海外，留默认源更稳。
-        # 需要时改成 https://mirrors.aliyun.com/pypi/simple
         PIP_INDEX_URL: https://pypi.org/simple
 
     cache:
@@ -72,15 +102,110 @@ workflows:
           python3 -m pip install --upgrade pip >/dev/null
           bash tools/ci/build-macos.sh
 
-      # 自签证书是可选的：配了 MACOS_SIGN_P12_BASE64_B64 就用固定身份签（TCC 授权
-      # 跨版本保留），没配就退化成 ad-hoc（每次身份都变，用户每次更新要重新授权）。
-      - name: 签名（可选，配了密钥才生效）
+      - name: 追加到 Gitee 发行版
         script: |
-          if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ]; then
-            echo "使用固定自签身份签名（在 build-macos.sh 内完成）"
-          else
-            echo "未配置自签证书，产物为 ad-hoc 签名；用户首次打开需去隔离属性"
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "未配置 GITEE_TOKEN，跳过上传；产物在本次构建的 artifacts 里"
+            exit 0
           fi
+          VERSION="$(tr -d ' \n\r' < packaging/VERSION)"
+          python3 tools/release_gitee.py \
+            --version "$VERSION" \
+            --assets "$OUT_DIR" \
+            --no-sums
+          echo "已追加 macOS(arm64) 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
+
+    artifacts:
+      - $OUT_DIR/*.dmg
+      - $OUT_DIR/*.zip
+
+  # ---------------------------------------------------------------------------
+  # x86_64（Intel Mac），在 M2 机器上用 Rosetta 构建
+  # ---------------------------------------------------------------------------
+  manggo-macos-intel:
+    name: Manggo Pro macOS 安装包（Intel）
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+
+    environment:
+      vars:
+        OUT_DIR: release-assets/macos
+        PIP_INDEX_URL: https://pypi.org/simple
+    # 注意：不要往 vars 里写 $HOME/... —— Codemagic 的 vars 是静态字符串，
+    # 不会展开，脚本里再引用就成了名为 "$HOME" 的字面目录。路径一律在脚本内定义。
+
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/pip
+        - $HOME/x64py
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: master
+          include: true
+        - pattern: feat/harmony-hap-build
+          include: true
+
+    scripts:
+      - name: 环境自证
+        script: |
+          echo "host macOS $(sw_vers -productVersion) | $(uname -m)"
+          echo "commit: ${CM_COMMIT:-unknown} (${CM_BRANCH:-unknown})"
+
+      - name: 准备 Rosetta 2
+        script: |
+          set -euo pipefail
+          # 已经有 Rosetta 就直接用（Codemagic 部分镜像预装），否则现装。
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Rosetta 已就绪"
+          else
+            echo "安装 Rosetta 2…"
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+
+      - name: 准备 x86_64 Python 3.12
+        script: |
+          set -euo pipefail
+          # 路径在这里定义而不是写进 vars：Codemagic 的 vars 不展开 $HOME。
+          X64_PY_ROOT="$HOME/x64py"
+          # 用 python-build-standalone 的 x86_64 macOS 独立构建：
+          # 解压即用、不需要 sudo、不污染宿主 pyenv。版本号带日期 tag，
+          # 所以走 GitHub API 取 latest，避免硬编码 URL 过期失效。
+          if [ -x "$X64_PY_ROOT/python/bin/python3.12" ]; then
+            echo "缓存命中：$X64_PY_ROOT"
+          else
+            mkdir -p "$X64_PY_ROOT"
+            URL=$(curl -fsSL https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
+              | grep -oE 'https://[^"]*cpython-3\.12\.[0-9]+\+[0-9]+-x86_64-apple-darwin-install_only\.tar\.gz' \
+              | head -1)
+            if [ -z "$URL" ]; then
+              echo "!! 没能从 GitHub API 解析出 x86_64 Python 3.12 的下载地址"
+              exit 1
+            fi
+            echo "下载：$URL"
+            curl -fsSL "$URL" -o /tmp/py-x64.tar.gz
+            tar -xzf /tmp/py-x64.tar.gz -C "$X64_PY_ROOT"
+          fi
+          X64PY="$X64_PY_ROOT/python/bin/python3.12"
+          [ -x "$X64PY" ] || { echo "!! $X64PY 不存在"; exit 1; }
+          # 架构自证：必须是 x86_64，否则后面打出来的还是 arm64 包
+          arch -x86_64 "$X64PY" -c 'import platform,sys; print("python:", sys.version.split()[0], "| machine:", platform.machine()); assert platform.machine()=="x86_64", "不是 x86_64"'
+
+      - name: 构建 zip + dmg（x86_64）
+        script: |
+          set -euo pipefail
+          # 每个 script 步骤是独立 shell，变量不跨步骤，这里重新定义。
+          X64_PY_ROOT="$HOME/x64py"
+          # 整个脚本在 x86_64 里跑：uname -m 返回 x86_64 →
+          # build-macos.sh 自动选 macOS-Intel 标签与 x86_64 的 numpy 老轮子。
+          arch -x86_64 env PYTHON="$X64_PY_ROOT/python/bin/python3.12" \
+            bash tools/ci/build-macos.sh
+          echo "---- 产物架构自证 ----"
+          lipo -archs "dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
 
       - name: 追加到 Gitee 发行版
         script: |
@@ -94,10 +219,8 @@ workflows:
             --version "$VERSION" \
             --assets "$OUT_DIR" \
             --no-sums
-          echo "已追加 macOS 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
+          echo "已追加 macOS(Intel) 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
 
     artifacts:
       - $OUT_DIR/*.dmg
       - $OUT_DIR/*.zip
-
-    # 不配 publishing：通知走 Codemagic 默认的构建页/邮件，发版状态以 Gitee 发行版为准。
