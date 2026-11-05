@@ -17,13 +17,19 @@ from core import updater
 class PrepareRoundTripTest(unittest.TestCase):
     def setUp(self):
         import tempfile
+        from unittest import mock
 
         self.tmp = tempfile.mkdtemp(prefix="upd-test-")
         self._orig_cache = updater.update_cache_dir
         self._orig_dl = updater.download_and_verify
         updater.update_cache_dir = lambda: self.tmp
+        # 这条用例走的是 Linux 的 deb 备包路径；在 Windows 上跑测试时
+        # select_asset 只会找 Windows 包，必须把平台钉成 linux，
+        # 否则测的就不是它想测的东西了。
+        self._platform = mock.patch.object(sys, "platform", "linux")
+        self._platform.start()
 
-        def fake_dl(url, dest, tag, progress_cb=None):
+        def fake_dl(url, dest, tag, progress_cb=None, download_base=None):
             with open(dest, "wb") as f:
                 f.write(b"fake-package-bytes")
             return dest
@@ -33,6 +39,7 @@ class PrepareRoundTripTest(unittest.TestCase):
     def tearDown(self):
         updater.update_cache_dir = self._orig_cache
         updater.download_and_verify = self._orig_dl
+        self._platform.stop()
 
     def _release(self, version="9.9.9"):
         return {

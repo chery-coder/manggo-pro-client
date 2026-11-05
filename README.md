@@ -84,6 +84,12 @@
 
 > macOS 版没有经过 Apple 公证，首次打开请 **右键 → 打开** 放行一次。
 
+> 便携版 zip 约 130MB，超过发布平台单附件上限时，发行版里会拆成
+> `ManggoProClient-Windows-x64.zip.part.aa` / `.part.ab` 等分卷：
+> 程序内更新会自动下载并拼回整包，手动下载则按顺序
+> `cat ManggoProClient-Windows-x64.zip.part.* > ManggoProClient-Windows-x64.zip`
+> 合并后再解压（Windows 可用 `copy /b`）。
+
 每个 Release 都附带 `SHA256SUMS`；程序内「检查更新」下载后会按文件名比对 SHA256，不一致或缺失都会拒绝安装。你也可以手动校验：
 
 ```bash

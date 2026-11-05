@@ -54,22 +54,56 @@ macOS 是两个独立包，不是 universal2 合并包：
 
 ## 发版与在线更新
 
-程序内“检查更新”查的是 GitHub Releases，不是 Actions 产物
-（产物 30 天过期，不能当更新源）。发版流程：
+程序内“检查更新”查的是发行版（Release）附件，不是 Actions 产物
+（产物 30 天过期，不能当更新源）。
+
+2026-11-05 起主源是 **Gitee**（`JingRuirui/manggo-pro-client`）：GitHub
+仓库账号被停用后，GitHub Releases 直连与镜像降级为回退源，逻辑保留。
+发版流程改为本地执行 `tools/release_gitee.py`：
 
 1. 改 `packaging/VERSION`，提交到 master；
-2. 打标签并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`
-   （标签必须与 VERSION 一致，否则发布 job 直接失败）；
-3. 工作流构建全部产物后自动创建 Release 并上传便携包 + 安装器。
+2. 打本地标签并推送：`git tag vX.Y.Z && git push gitee vX.Y.Z`
+   （标签必须与 VERSION 一致）；
+3. 构建产物后发布：
 
-更新行为（v1，不做静默自动安装、不做增量更新）：
+   ```
+   export GITEE_TOKEN=xxxx          # 私人令牌，需要 projects 写权限
+   python tools/release_gitee.py --version X.Y.Z \
+       release-assets/ManggoProClient-Setup.exe \
+       release-assets/ManggoProClient-Windows-x64.zip
+   ```
 
-- Windows 安装版：下载 Setup → 退出程序 → 启动安装器向导，
-  同一目录覆盖安装，历史和配置不受影响；
-- Windows 便携版：下载新版 zip 到 Downloads，退出后解压覆盖
+   脚本自动建发行版、上传附件、生成并上传 `SHA256SUMS`（客户端靠它
+   校验，缺了会拒绝安装）。
+
+Gitee 免费版单附件上限 100MB。便携版 zip 约 130MB，脚本会按 90MiB
+自动切成分卷 `<附件名>.part.aa/.ab`：客户端（1.0.50 起）在整包附件
+缺席时自动按序下载并拼回整包，再用整包的 SHA256 校验，用户侧无感。
+1.0.50 之前的老客户端不认识分卷，便携版用户需要手动下载一次。
+
+更新行为（v1，不做增量更新）：
+
+- Windows 安装版：下载 Setup → 退出程序 → 静默覆盖安装；
+- Windows 便携版：下载新版 zip（分卷则先拼接）→ 退出后解压覆盖
   （运行中的 exe 锁文件，程序无法自己覆盖自己）；
 - macOS：下载 DMG 并打开，拖到 Applications 覆盖；
 - Linux：下载 deb 并用系统默认方式打开。
+
+### 移动端（Android）
+
+App 内「检查更新」读的是滚动 tag `android-latest` 里的 `version.json`
+（字段与 `.github/workflows/android.yml` 一致）。发布同样走 Gitee：
+
+```
+python tools/release_gitee.py --version 1.0.4 --tag android-latest \
+    --assets release-assets/ManggoPro-1.0.4-24-app-release.apk \
+    --android-json release-assets/ManggoPro-1.0.4-24-app-release.apk
+```
+
+`--android-json` 会按 APK 文件名里的 `<版本>-<versionCode>` 生成
+`version.json`，`apkUrl` 指向本发行版里的 APK，一起上传。版本号改了
+`pubspec.yaml` 的 `version:` 才会跟着变，忘了提就会一直是同一个
+`versionCode`，客户端判定「无更新」。
 
 ## 数据文件放在哪（系统安装后）
 

@@ -1,7 +1,7 @@
 name: manggo_pro
 description: Manggo Pro 翻译 App —— Flutter 实现（iOS / Android）；HarmonyOS NEXT 为独立 ArkTS/ArkUI 工程，见 mobile/harmony。
 publish_to: 'none'
-version: 1.0.3+1
+version: 1.0.4+24
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
