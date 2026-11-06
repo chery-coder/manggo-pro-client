@@ -48,6 +48,17 @@ _RECORD_COLUMNS = (
 _WORD_FIELDS: tuple[str, ...] = ("kind", "note", "phonetic", "pos", "example")
 
 
+def _normalize_today(today: Any) -> str:
+    """把 ``date`` / ``datetime`` / 字符串统一成 ``YYYY-MM-DD`` 交给 review 层。
+
+    纯字符串比较即可满足 ``review_due <= today`` 的字典序（§6.7）；
+    自然日回溯由 ``core/review.py`` 用 ``datetime.date`` 完成。
+    """
+    if hasattr(today, "isoformat"):
+        return str(today.isoformat())[:10]
+    return str(today or "")[:10]
+
+
 class HistoryDB:
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
@@ -312,26 +323,52 @@ class HistoryDB:
         """返回缓存条数。"""
         return self._cache().count()
 
-    def due_records(self, today: Any) -> List[Dict[str, Any]]:
-        """T05 填实现：到期词卡查询，判定委托 ``core/review.py``。
+    def _all_records(self) -> List[Dict[str, Any]]:
+        """取全量记录（不带 ``list_records`` 的 200 条上限），只做 SELECT。"""
+        with self._get_conn() as conn:
+            rows = conn.cursor().execute(f"SELECT {_RECORD_COLUMNS} FROM history").fetchall()
+            return [self._row_to_dict(row) for row in rows]
 
-        骨架返回空列表（安全默认，**不代表已统计成功**）；本方法禁止 ALTER。
+    def _review_rows(self) -> List[Dict[str, Any]]:
+        """取全量复习日志（``review_log``），只做 SELECT；表缺失时安全返回空列表。"""
+        try:
+            with self._get_conn() as conn:
+                rows = conn.cursor().execute(
+                    "SELECT id, record_id, feedback, reviewed_at FROM review_log"
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"id": row[0], "record_id": row[1], "feedback": row[2], "reviewed_at": row[3]}
+            for row in rows
+        ]
+
+    def due_records(self, today: Any) -> List[Dict[str, Any]]:
+        """E / D 的到期词卡查询；到期判定一律委托 ``core/review.due_cards()``。
+
+        只取行、不做判定（架构 §1.3）；**禁止 ALTER / CREATE / 改 user_version**。
         """
-        return []
+        from core import review
+
+        return review.due_cards(self._all_records(), _normalize_today(today))
 
     def stats_daily(self, today: Any) -> Dict[str, Any]:
-        """T05 填实现：每日新词 / 复习完成 / 连续天数。
+        """E 的每日统计：新词 / 复习完成 / 连续天数，判定委托 ``core/review.py``。
 
-        骨架返回空字典（安全默认，**不代表已统计成功**）；本方法禁止 ALTER。
+        返回 ``{"new_words": int, "reviews_done": int, "streak": int}``；
+        无数据时三个值均为 0（不返回空字典冒充未统计）。只做 SELECT。
         """
-        return {}
+        from core import review
+
+        return review.daily_stats(
+            self._all_records(), self._review_rows(), _normalize_today(today)
+        )
 
     def stats_streak(self, today: Any) -> int:
-        """T05 填实现：连续复习天数。
+        """E 的连续复习天数，判定委托 ``core/review.streak_days()``。只做 SELECT。"""
+        from core import review
 
-        骨架返回 0（安全默认，**不代表已统计成功**）；本方法禁止 ALTER。
-        """
-        return 0
+        return review.streak_days(self._review_rows(), _normalize_today(today))
 
     def toggle_star(self, record_id: int) -> bool:
         with self._get_conn() as conn:

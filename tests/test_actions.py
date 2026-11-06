@@ -30,19 +30,29 @@ from core.styles import (
     style_prompt,
 )
 
-SETTINGS_SRC = open(os.path.join(ROOT, "ui", "settings_window.py"), encoding="utf-8").read()
+# T05：风格模板的**唯一数据源**已收敛到 core/styles.py，设置窗口只留 import
+# 别名、不再保留任何字面量镜像（PRD A12 / NFR-9）。守卫随之改读 core，并
+# 用 ast 提取字面量做逐字比对——既守住单一数据源，也守住文案没被改坏。
+STYLES_SRC = open(os.path.join(ROOT, "core", "styles.py"), encoding="utf-8").read()
 ACTIONS_SRC = open(os.path.join(ROOT, "core", "actions.py"), encoding="utf-8").read()
 
 
 def _module_dict(name: str) -> dict:
-    """从设置窗口源码里提取模块级字典字面量（不 import Qt 模块）。"""
-    tree = ast.parse(SETTINGS_SRC)
+    """从 core/styles.py 提取模块级字典字面量（零 Qt；兼容带类型注解的赋值）。"""
+    tree = ast.parse(STYLES_SRC)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(target, ast.Name) and target.id == name for target in node.targets
         ):
             return ast.literal_eval(node.value)
-    raise AssertionError(f"未找到模块级字典：{name}")
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+            and node.value is not None
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"core/styles.py 未找到模块级字典：{name}")
 
 
 class DetectLanguageTest(unittest.TestCase):
@@ -178,10 +188,24 @@ class StylesTest(unittest.TestCase):
         }
 
     def test_templates_downstairs_are_verbatim(self):
+        # 运行时值 == core/styles.py 里的字面量（确认没有第二份数据源）。
         self.assertEqual(PROMPT_TEMPLATES, _module_dict("PROMPT_TEMPLATES"))
         self.assertEqual(len(PROMPT_TEMPLATES), 4)
-        self.assertEqual(PROMPT_MIGRATION, _module_dict("_PROMPT_MIGRATION"))
+        self.assertEqual(PROMPT_MIGRATION, _module_dict("PROMPT_MIGRATION"))
         self.assertEqual(len(PROMPT_MIGRATION), 5)
+        # 再与 1.0.50 设置页原文逐字比对，防止「下沉」过程中悄悄改了文案。
+        self.assertEqual(PROMPT_TEMPLATES, {
+            "💼 职场商务 & 外企口语": "You are an expert bilingual business communicator. Translate the given text into natural, polite, and professional workplace language. Output ONLY the translated text.",
+            "🎓 学术论文 & 正式严谨": "You are an academic translation assistant. Translate the text into formal, precise academic language with rigorous terminology. Output ONLY the translation.",
+            "💬 社交日常 & 俚语口语": "You are a native speaker. Translate the text into casual, authentic, and modern spoken language. Output ONLY the translation.",
+            "💻 极简代码注释 & 变量": "You are a software engineer. Translate the text into concise, professional code comment or commit message format. Output ONLY the translated text.",
+        })
+        self.assertEqual(
+            PROMPT_MIGRATION[
+                "You are a professional translator. Translate the given Chinese text directly into idiomatic, natural English. Output ONLY the English translation without quotes or explanations."
+            ],
+            "You are a professional translator. Translate the given text accurately and naturally. Output ONLY the translation without quotes or explanations.",
+        )
 
     def test_style_keys_and_style_prompt(self):
         self.assertEqual(STYLE_KEYS, ("", "business", "academic", "social", "code"))

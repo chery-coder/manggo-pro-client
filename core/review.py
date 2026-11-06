@@ -1,11 +1,11 @@
 """D / E / F 的复习纯函数（架构 §3.5 / §2.1 N09）。
 
 波 1（T02）实现：阶段表 / 三档反馈调度 / 到期集合 / 完形填空 / 复习提示。
-``daily_stats`` / ``streak_days`` 只留签名骨架，由 **T05** 填充实现；骨架
-抛 ``NotImplementedError``，绝不返回占位数据冒充统计成功（NFR-6）。
+T05 补齐 ``daily_stats`` / ``streak_days``：每日新词 / 复习完成 / 连续天数，
+全部按本地自然日（``datetime.date``）运算，无数据返回 0 而不是抛异常。
 
 本模块零 Qt、零 SQL：所有记录以 ``list[dict]`` 传入，查询由
-``core/database.py`` 负责，判定一律在这里（架构 §1.3）。
+``core/database.py`` 负责，判定一律在这里（架构 §1.3 / §6.7）。
 """
 from __future__ import annotations
 
@@ -154,17 +154,119 @@ def review_hint(record: dict, today: date) -> str:
     return f"下次复习：{due} · {label} · 已复习 {count} 次"
 
 
-def daily_stats(records: list[dict], review_rows: list[dict], today: date) -> dict:
-    """E 的每日统计（每日新词 / 复习完成 / 连续天数）。
+# 复习日志里可能承载日期的字段名，按优先级取第一个有效值。
+# ``review_log.reviewed_at`` 是主字段；其余别名兼容内存表驱动测试与导出数据。
+_REVIEW_DATE_KEYS: tuple[str, ...] = ("reviewed_at", "date", "review_date", "created_at")
 
-    T05 填充实现；骨架阶段显式抛异常，**不返回占位数据冒充成功**。
+# 词卡 / 历史记录里承载创建日期的字段名。
+_RECORD_DATE_KEYS: tuple[str, ...] = ("created_at", "date", "review_date")
+
+
+def _date_text(value: object) -> str:
+    """把日期值规范成 ``YYYY-MM-DD``；无法解析返回空串（不冒充有效日期）。
+
+    兼容 ``datetime.date`` / ``datetime.datetime``、SQLite 的
+    ``YYYY-MM-DD HH:MM:SS``、ISO 的 ``YYYY-MM-DDTHH:MM:SS`` 等写法。
+    只取前 10 位，避免把时分秒当成日期的一部分参与自然日判定。
     """
-    raise NotImplementedError("daily_stats 由 T05 实现（统计查询与边界）")
+    if value is None:
+        return ""
+    if isinstance(value, date):
+        # datetime 是 date 的子类，isoformat() 会带时间，截断到日期即可。
+        return value.isoformat()[:10]
+    text = str(value).strip()[:10]
+    try:
+        return date.fromisoformat(text).isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _row_date(row: object, keys: tuple[str, ...]) -> str:
+    """从一行记录里取出规范化的自然日；非字典 / 无有效日期返回空串。"""
+    if not isinstance(row, dict):
+        return ""
+    for key in keys:
+        if key not in row:
+            continue
+        text = _date_text(row.get(key))
+        if text:
+            return text
+    return ""
+
+
+def _today_text(today: object) -> str:
+    """把 ``today`` 规范成 ``YYYY-MM-DD``；非法输入回退到本地今天（查询不可用不报错）。"""
+    return _date_text(today) or date.today().isoformat()
+
+
+def daily_stats(records: list[dict], review_rows: list[dict], today: date) -> dict:
+    """E 的每日统计（架构 §3.5 / §6.7，纯函数、零 Qt）。
+
+    Args:
+        records: 历史 / 词卡记录列表；按 ``created_at`` 的自然日统计「每日新词」。
+        review_rows: 复习日志列表；按 ``reviewed_at`` 的自然日统计「复习完成」，
+            同一批数据同时用于计算连续天数。
+        today: 本地日期（``date`` / ``datetime`` / ``YYYY-MM-DD`` 字符串均可）。
+
+    Returns:
+        ``{"new_words": int, "reviews_done": int, "streak": int}``。
+        无数据 / 非字典行 / 日期字段缺失时对应计数为 0，绝不抛异常，
+        也不返回占位文案冒充统计成功（NFR-6）。
+    """
+    today_str = _today_text(today)
+
+    new_words = 0
+    for record in records or []:
+        if _row_date(record, _RECORD_DATE_KEYS) == today_str:
+            new_words += 1
+
+    reviews_done = 0
+    for row in review_rows or []:
+        if _row_date(row, _REVIEW_DATE_KEYS) == today_str:
+            reviews_done += 1
+
+    return {
+        "new_words": new_words,
+        "reviews_done": reviews_done,
+        "streak": streak_days(review_rows, today),
+    }
 
 
 def streak_days(review_rows: list[dict], today: date) -> int:
     """E 的连续复习天数（按有复习记录的自然日计数）。
 
-    T05 填充实现；骨架阶段显式抛异常，**不返回 0 冒充已统计**。
+    口径（架构 §6.7）：从 ``today`` 起向前逐日回溯，遇到第一个没有复习记录
+    的自然日即停止；同一天多条复习只算一天。**今天没有复习记录就返回 0**，
+    不拿昨天的记录冒充今天的连续天数。逐日用 ``datetime.date`` 减
+    ``timedelta(days=1)``，跨月 / 跨年 / 闰日（2024-02-29）自动正确，
+    绝不用「减 86400 秒」这类会踩时区与闰秒的写法。
+
+    Args:
+        review_rows: 复习日志列表；``reviewed_at``（或 ``date`` / ``created_at``）
+            承载自然日。
+        today: 本地日期，接受 ``date`` / ``datetime`` / ``YYYY-MM-DD`` 字符串。
+
+    Returns:
+        连续天数；无数据返回 0，不报错。
     """
-    raise NotImplementedError("streak_days 由 T05 实现（跨月 / 闰日边界）")
+    today_str = _today_text(today)
+    try:
+        cursor = date.fromisoformat(today_str)
+    except ValueError:
+        return 0
+
+    active_days: set[str] = set()
+    for row in review_rows or []:
+        text = _row_date(row, _REVIEW_DATE_KEYS)
+        if text:
+            active_days.add(text)
+
+    if today_str not in active_days:
+        return 0
+
+    count = 0
+    one_day = timedelta(days=1)
+    while cursor.isoformat() in active_days:
+        count += 1
+        cursor -= one_day
+    return count

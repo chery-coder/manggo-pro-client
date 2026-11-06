@@ -194,10 +194,15 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(db.cache_clear(), 1)
         self.assertEqual(db.cache_count(), 0)
 
-    def test_stats_skeletons_return_safe_defaults(self):
+    def test_stats_queries_return_real_zero_defaults(self):
+        # T05：三个查询已实现，判定委托 core/review.py；无数据返回真实 0 值，
+        # 不再是骨架的空列表 / 空字典占位（更详尽的 DB 统计见 test_review_stats.py）。
         db = HistoryDB(self.path)
         self.assertEqual(db.due_records("2026-11-06"), [])
-        self.assertEqual(db.stats_daily("2026-11-06"), {})
+        self.assertEqual(
+            db.stats_daily("2026-11-06"),
+            {"new_words": 0, "reviews_done": 0, "streak": 0},
+        )
         self.assertEqual(db.stats_streak("2026-11-06"), 0)
 
     def test_source_guard_no_alter_outside_migrate(self):

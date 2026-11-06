@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QComboBox, QFrame, QSplitter,
 )
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QTextCursor
 import pyperclip
 
 from core.platform import IS_MAC
@@ -233,6 +233,8 @@ QLabel#StatusBarText {{
 
         self.cmb_src = QComboBox(body)
         self.cmb_src.addItems(["自动检测", "中文 (简体)", "英语 (English)"])
+        # T04：前 3 项文案 / index / _SRC_MAP 前 3 项逐字不变，只追加 6 种语言。
+        self.cmb_src.addItems(["日本語", "한국어", "Français", "Deutsch", "Español", "Русский"])
         lang_bar.addWidget(self.cmb_src)
 
         btn_swap = QPushButton(body)
@@ -253,7 +255,16 @@ QLabel#StatusBarText {{
 
         self.cmb_tgt = QComboBox(body)
         self.cmb_tgt.addItems(["自动检测 (目标)", "英语 (English)", "中文 (简体)"])
+        # T04：同样只追加，原 3 项与 _TGT_MAP 前 3 项保持逐字一致。
+        self.cmb_tgt.addItems(["日本語", "한국어", "Français", "Deutsch", "Español", "Русский"])
         lang_bar.addWidget(self.cmb_tgt)
+
+        # T04：润色模式开关（checkable），不改动 do_translate 的业务语义。
+        self.btn_polish_mode = QPushButton("润色模式", body)
+        self.btn_polish_mode.setCheckable(True)
+        self.btn_polish_mode.setToolTip("仅大模型通道可用；展示词级修改点")
+        self.btn_polish_mode.setFixedHeight(28)
+        lang_bar.addWidget(self.btn_polish_mode)
 
         lang_bar.addStretch(1)
         self._lbl_flow = make_status_capsule("通用流畅", parent=body)
@@ -307,10 +318,12 @@ QLabel#StatusBarText {{
         h_left_tools.addWidget(self.btn_clear)
         l_layout.addLayout(h_left_tools)
 
-        self.txt_source = QTextEdit(left_panel)
+        self.txt_source = _WordPickTextEdit(left_panel)
         self.txt_source.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
         self.txt_source.setPlaceholderText("在此键入要翻译的文字...")
         self.txt_source.document().setDocumentMargin(8)
+        # T04：双击取词（B 取词入口），不改 do_translate / keyPressEvent 语义。
+        self.txt_source.word_picked.connect(self._on_word_picked)
         l_layout.addWidget(self.txt_source, 1)
         splitter.addWidget(left_panel)
 
@@ -574,8 +587,9 @@ QLabel#StatusBarText {{
 
     # 下拉框索引 -> 翻译器语言码（2026-10-28 review：以前 do_translate
     # 根本不读这两个框，选了等于没选）。
-    _SRC_MAP = {0: "auto", 1: "zh-CN", 2: "en"}
-    _TGT_MAP = {0: "auto", 1: "en", 2: "zh-CN"}
+    # T04：原 3 项逐字不变，只追加 index 3..8 的 6 种语言（§6.2）。
+    _SRC_MAP = {0: "auto", 1: "zh-CN", 2: "en", 3: "ja", 4: "ko", 5: "fr", 6: "de", 7: "es", 8: "ru"}
+    _TGT_MAP = {0: "auto", 1: "en", 2: "zh-CN", 3: "ja", 4: "ko", 5: "fr", 6: "de", 7: "es", 8: "ru"}
 
     def set_hotkeys(self, hotkeys):
         """配置里的热键变了，刷新截图按钮文案。"""
@@ -624,9 +638,61 @@ QLabel#StatusBarText {{
             src_text, tgt_text, source_type="main_win",
             source_lang=src_lang, target_lang=tgt_lang,
         )
+        # T04：词级 diff 只写到右栏辅助标签，不改译文正文与历史链路。
+        self._show_word_diff(src_text, tgt_text)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and (event.modifiers() & Qt.ControlModifier):
             self.do_translate()
         else:
             super().keyPressEvent(event)
+
+    # ---- T04：双击取词（B）与词级 diff（C），不改上面的业务方法 ----
+    def _on_word_picked(self, word: str) -> None:
+        """双击取词：记住词并在右栏给出反馈，供词卡 / 取词链路使用。"""
+        self._last_picked_word = (word or "").strip()
+        label = getattr(self, "lbl_word_diff", None)
+        if label is not None and self._last_picked_word:
+            label.setText(
+                f"双击取词：{self._last_picked_word}"
+                "（仅大模型通道可查看词性和例句）"
+            )
+            label.setVisible(True)
+
+    def _show_word_diff(self, before: str, after: str) -> None:
+        """词级 diff 展示：调用 core.writing_coach.word_diff，不改译文正文。"""
+        from html import escape
+        from core.writing_coach import word_diff
+
+        if not hasattr(self, "lbl_word_diff"):
+            self.lbl_word_diff = QLabel("", self._vocab_host)
+            self.lbl_word_diff.setWordWrap(True)
+            self.lbl_word_diff.setObjectName("FieldDesc")
+            self._vocab_layout.addWidget(self.lbl_word_diff)
+        diff = word_diff(before or "", after or "")
+        parts: list[str] = []
+        for opcode, fragment in diff:
+            safe = escape(fragment)
+            if opcode in ("insert", "replace"):
+                parts.append(f'<span style="background:#DCFCE7;color:#166534;">{safe}</span>')
+            elif opcode == "delete":
+                parts.append(f'<span style="text-decoration:line-through;color:#991B1B;">{safe}</span>')
+            else:
+                parts.append(safe)
+        self.lbl_word_diff.setText("词级 diff：" + "".join(parts) if parts else "词级 diff：无改动")
+        polish_on = bool(getattr(self, "btn_polish_mode", None) and self.btn_polish_mode.isChecked())
+        self.lbl_word_diff.setVisible(bool(diff) or polish_on)
+
+
+class _WordPickTextEdit(QTextEdit):
+    """双击取词文本框：选中光标下的词并用信号抛出（B 取词入口）。"""
+
+    word_picked = Signal(str)
+
+    def mouseDoubleClickEvent(self, event):
+        super().mouseDoubleClickEvent(event)
+        cursor = self.textCursor()
+        cursor.select(QTextCursor.WordUnderCursor)
+        word = cursor.selectedText().strip()
+        if word:
+            self.word_picked.emit(word)

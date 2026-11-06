@@ -10,10 +10,14 @@ from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QCursor, QFon
 from ui import theme
 from core.logging import debug as _log_debug
 from core.platform import IS_MAC
+from core.overlay_layout import to_device_rect
+from ui.overlay_window import ScreenGeometry
 
 class SnippingWidget(QWidget):
-    screenshot_captured = Signal(object)  # 发射 PIL Image
+    screenshot_captured = Signal(object)  # 发射 PIL Image（载荷与下游链路不变）
     snipping_failed = Signal(str)  # 抓屏失败原因（接 toast，不弹遮罩）
+    # FR-3：同一次截图附带的几何纯数据（原点 / dpr / 多屏偏移）。
+    screenshot_geometry = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -105,20 +109,22 @@ class SnippingWidget(QWidget):
         return True
 
     def _to_device_rect(self, logical_rect):
-        """逻辑坐标矩形 → 设备像素矩形。
+        """逻辑坐标矩形 → 设备像素矩形（方法名保留，算法下沉到 core）。
 
         鼠标事件给的是逻辑坐标，但 QPixmap.copy 与 drawPixmap 的源矩形
         要的是设备像素；125%–200% 缩放下不换算，截到的就是错位区域
         （2026-10-28 review 小问题）。离屏 dpr=1 验不出，须真机验。
         多屏 DPI 不一致时以主屏 dpr 为准，是近似值。
+        T04：换算本身统一走 ``core.overlay_layout.to_device_rect``，
+        与覆盖层的坐标契约共用同一份纯函数，不再各自维护一份乘法。
         """
         dpr = self.full_screen_pixmap.devicePixelRatio()
-        return QRect(
-            int(logical_rect.x() * dpr),
-            int(logical_rect.y() * dpr),
-            int(logical_rect.width() * dpr),
-            int(logical_rect.height() * dpr),
+        x, y, w, h = to_device_rect(
+            (logical_rect.x(), logical_rect.y(),
+             logical_rect.width(), logical_rect.height()),
+            dpr,
         )
+        return QRect(x, y, w, h)
 
     def paintEvent(self, event):
         if not self.full_screen_pixmap:
@@ -444,4 +450,16 @@ class SnippingWidget(QWidget):
             "RGBA", (image.width(), image.height()), buf, "raw", "BGRA", 0, 1
         ).convert("RGB")
 
+        # FR-3：几何纯数据与图像一起发出，供覆盖层把译文贴回原位。
+        # 只含原点 / dpr / 多屏偏移，不含任何截图内容（NFR-3）。
+        total = QRect()
+        for screen in QGuiApplication.screens():
+            total = total.united(screen.geometry())
+        dpr = self.full_screen_pixmap.devicePixelRatio() or 1.0
+        geometry = ScreenGeometry(
+            crop_origin=(total.x() + select_rect.x(), total.y() + select_rect.y()),
+            dpr=float(dpr),
+            screen_origin=(float(total.x()), float(total.y())),
+        )
+        self.screenshot_geometry.emit(geometry)
         self.screenshot_captured.emit(pil_img)

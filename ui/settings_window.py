@@ -52,6 +52,71 @@ from core.logging import error as _log_error, debug as _log_debug
 from core.version import get_version, get_channel
 from core import updater
 from core.settings_search import section_matches
+from core.styles import PROMPT_TEMPLATES, PROMPT_MIGRATION as _PROMPT_MIGRATION
+# A12 / NFR-9 单一数据源：4 条模板与 5 条迁移条目只在 core/styles.py 定义一份，
+# 本文件不再保留任何模块级字典字面量。``_PROMPT_MIGRATION`` 是
+# PROMPT_MIGRATION 的 import 别名，供 load_config() 的
+# ``if old_prompt in _PROMPT_MIGRATION:`` 继续使用；旧调用点
+# ``_CORE_PROMPT_TEMPLATES.get(tpl_name)`` 已统一为
+# ``PROMPT_TEMPLATES.get(tpl_name)``，两者原本就指向同一对象、不复制数据。
+from core import languages
+from core.glossary import (
+    Glossary, GlossaryEntry, from_csv, load_glossary, save_glossary, to_csv,
+)
+from core.paths import data_file as _data_file
+from PySide6.QtWidgets import (
+    QTableWidget, QTableWidgetItem, QFileDialog, QHeaderView, QInputDialog,
+    QProgressBar,
+)
+
+
+# ---------------------------------------------------------------------------
+# T05：离线模型下载状态文案（架构 §3.6 / §6.4）。
+# DownloadStatus.state 的 6 个状态与 progress 一律映射到中文标签 / 进度条，
+# 不臆造状态、不把失败显示成就绪；core 模块仍在并行收口，读取全部容错。
+# ---------------------------------------------------------------------------
+_MODEL_STATE_LABELS = {
+    "NOT_INSTALLED": "未安装离线模型", "not_installed": "未安装离线模型",
+    "DOWNLOADING": "正在下载", "downloading": "正在下载",
+    "VERIFYING": "正在校验 SHA-256", "verifying": "正在校验 SHA-256",
+    "READY": "模型已就绪", "ready": "模型已就绪",
+    "FAILED": "下载失败", "failed": "下载失败",
+    "CANCELLED": "下载已取消", "cancelled": "下载已取消",
+}
+
+
+def _model_progress_percent(status) -> int:
+    """把 DownloadStatus.progress（0~1）夹成 0~100 的进度条百分比。"""
+    try:
+        value = float(getattr(status, "progress", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    return int(max(0.0, min(1.0, value)) * 100)
+
+
+def _format_model_status(status) -> str:
+    """把 DownloadStatus.state / progress / message 渲染成中文状态文案。"""
+    raw = getattr(status, "state", "")
+    name = str(getattr(raw, "name", "") or "")
+    value = str(getattr(raw, "value", raw) or "")
+    label = (_MODEL_STATE_LABELS.get(name)
+             or _MODEL_STATE_LABELS.get(value)
+             or "未安装离线模型")
+    message = str(getattr(status, "message", "") or "").strip()
+    parts = [f"{label}｜{_model_progress_percent(status)}%"]
+    if message:
+        parts.append(message)
+    return "｜".join(parts)
+
+
+def _refresh_model_progress(win, status) -> None:
+    """把真实 DownloadStatus 同步到状态标签与进度条（只在 UI 线程调用）。"""
+    label = getattr(win, "lbl_model_status", None)
+    if label is not None:
+        label.setText(_format_model_status(status))
+    bar = getattr(win, "bar_model_download", None)
+    if bar is not None:
+        bar.setValue(_model_progress_percent(status))
 
 
 def _display_hotkey(combo: str) -> str:
@@ -168,23 +233,434 @@ PRESETS = {
     }
 }
 
-PROMPT_TEMPLATES = {
-    "💼 职场商务 & 外企口语": "You are an expert bilingual business communicator. Translate the given text into natural, polite, and professional workplace language. Output ONLY the translated text.",
-    "🎓 学术论文 & 正式严谨": "You are an academic translation assistant. Translate the text into formal, precise academic language with rigorous terminology. Output ONLY the translation.",
-    "💬 社交日常 & 俚语口语": "You are a native speaker. Translate the text into casual, authentic, and modern spoken language. Output ONLY the translation.",
-    "💻 极简代码注释 & 变量": "You are a software engineer. Translate the text into concise, professional code comment or commit message format. Output ONLY the translated text."
-}
+# T05：风格模板与迁移表的**唯一数据源**是 core.styles（见文件头 import，
+# _PROMPT_MIGRATION 只是别名）。这里不再保留任何字面量镜像——否则改了 core
+# 忘了改镜像，业务与展示会悄悄分叉（PRD A12 / NFR-9）。
+# 「下沉是否逐字一致」改由 tests/test_actions.py 直接读 core/styles.py 校验。
 
-# 2026-10-28：旧提示词把方向写死为“中文→英文”，与翻译器按输入自动
-# 追加的方向冲突（英文输入时自相矛盾）。已保存的旧文案（默认/预设/
-# 风格模板原文）精确匹配时迁移到中性版；用户自己改过的提示词一律不动。
-_PROMPT_MIGRATION = {
-    "You are a professional translator. Translate the given Chinese text directly into idiomatic, natural English. Output ONLY the English translation without quotes or explanations.": "You are a professional translator. Translate the given text accurately and naturally. Output ONLY the translation without quotes or explanations.",
-    "You are an expert bilingual business communicator. Translate the given Chinese text into natural, polite, and professional workplace English. Output ONLY the translated text.": "You are an expert bilingual business communicator. Translate the given text into natural, polite, and professional workplace language. Output ONLY the translated text.",
-    "You are an academic translation assistant. Translate the text into formal, precise academic English with rigorous terminology. Output ONLY the translation.": "You are an academic translation assistant. Translate the text into formal, precise academic language with rigorous terminology. Output ONLY the translation.",
-    "You are a native English speaker. Translate the text into casual, authentic, and modern spoken English. Output ONLY the translation.": "You are a native speaker. Translate the text into casual, authentic, and modern spoken language. Output ONLY the translation.",
-    "You are a software engineer. Translate the text into concise, professional English code comment or commit message format. Output ONLY the translated text.": "You are a software engineer. Translate the text into concise, professional code comment or commit message format. Output ONLY the translated text.",
-}
+
+# ---------------------------------------------------------------------------
+# T04 新增配置控件：集中成模块级构造器，避免在 tab 方法里堆 200 行。
+# 所有实例名与 T01 骨架的 hasattr 保护一一对应；键集合一个不增不减。
+# ---------------------------------------------------------------------------
+_STYLE_CHOICES = (
+    ("跟随全局提示词", ""),
+    ("💼 职场商务 & 外企口语", "business"),
+    ("🎓 学术论文 & 正式严谨", "academic"),
+    ("💬 社交日常 & 俚语口语", "social"),
+    ("💻 极简代码注释 & 变量", "code"),
+)
+_EN_ACTION_CHOICES = (
+    ("翻译成中文（保持 1.0.50 行为）", "translate_zh"),
+    ("英文润色（保持原语言）", "polish"),
+    ("跳过英文文本", "skip"),
+)
+_TTS_RATE_CHOICES = (("慢速", "slow"), ("正常", "normal"), ("快速", "fast"))
+_OCR_DISPLAY_CHOICES = (("悬浮卡片（默认）", "card"), ("原位置覆盖层", "overlay"))
+
+
+def _fill_choices(combo, choices) -> None:
+    """给下拉加「显示文案 / 内部码」两项，``currentData()`` 即配置值。"""
+    for label, code in choices:
+        combo.addItem(label, code)
+
+
+def _select_code(combo, code, fallback: str = "") -> None:
+    """按内部码选中下拉；未知码回退到 fallback，再回退 index 0。"""
+    index = combo.findData(code)
+    if index < 0:
+        index = combo.findData(fallback)
+    combo.setCurrentIndex(max(0, index))
+
+
+def _lang_choices() -> tuple:
+    """8 语言下拉项一律取自 core.languages，不硬编码语言码。"""
+    return tuple((lang.name_zh, lang.code) for lang in languages.LANGUAGES)
+
+
+def _glossary_path() -> str:
+    """术语表落数据目录，与 TranslationManager._load_glossary 同口径。"""
+    default_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "glossary.json"
+    )
+    return _data_file(default_path)
+
+
+def _load_glossary_obj() -> Glossary:
+    return load_glossary(_glossary_path())
+
+
+def _refresh_glossary_table(win) -> None:
+    """从磁盘回填术语表；cellChanged 回写用 _glossary_loading 防递归。"""
+    table = win.tbl_glossary
+    win._glossary_loading = True
+    try:
+        glossary = _load_glossary_obj()
+        table.setRowCount(len(glossary.entries))
+        for row, entry in enumerate(glossary.entries):
+            table.setItem(row, 0, QTableWidgetItem(entry.source))
+            table.setItem(row, 1, QTableWidgetItem(entry.target))
+            table.setItem(row, 2, QTableWidgetItem("是" if entry.case_sensitive else "否"))
+    finally:
+        win._glossary_loading = False
+
+
+def _save_glossary_table(win) -> None:
+    """表格编辑落盘；条目内容绝不写日志（NFR-3）。"""
+    if getattr(win, "_glossary_loading", False):
+        return
+    existing = _load_glossary_obj()
+    glossary = Glossary(version=existing.version + 1, entries=[])
+    table = win.tbl_glossary
+    for row in range(table.rowCount()):
+        items = [table.item(row, column) for column in range(3)]
+        source = items[0].text().strip() if items[0] else ""
+        if not source:
+            continue
+        glossary.entries.append(GlossaryEntry(
+            source=source,
+            target=items[1].text().strip() if items[1] else "",
+            case_sensitive=(items[2].text().strip() in ("是", "1", "true", "True")) if items[2] else False,
+        ))
+    try:
+        save_glossary(_glossary_path(), glossary)
+    except OSError as e:
+        _log_error("GLOSSARY", f"术语表保存失败：{e}")
+
+
+def _on_glossary_add(win) -> None:
+    glossary = _load_glossary_obj()
+    glossary.version += 1
+    glossary.entries.append(
+        GlossaryEntry("新术语", "", win.chk_glossary_case.isChecked())
+    )
+    try:
+        save_glossary(_glossary_path(), glossary)
+    except OSError as e:
+        _log_error("GLOSSARY", f"术语表新增失败：{e}")
+    _refresh_glossary_table(win)
+    win._mark_dirty()
+
+
+def _on_glossary_remove(win) -> None:
+    row = win.tbl_glossary.currentRow()
+    if row < 0:
+        return
+    glossary = _load_glossary_obj()
+    if row >= len(glossary.entries):
+        return
+    glossary.version += 1
+    del glossary.entries[row]
+    try:
+        save_glossary(_glossary_path(), glossary)
+    except OSError as e:
+        _log_error("GLOSSARY", f"术语表删除失败：{e}")
+    _refresh_glossary_table(win)
+    win._mark_dirty()
+
+
+def _on_glossary_import(win) -> None:
+    path, _ = QFileDialog.getOpenFileName(
+        win, "导入术语表 CSV", "", "CSV 文件 (*.csv);;所有文件 (*)"
+    )
+    if not path:
+        return
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            glossary = from_csv(handle.read(), _load_glossary_obj())
+        glossary.version += 1
+        save_glossary(_glossary_path(), glossary)
+    except (OSError, ValueError) as e:
+        _log_error("GLOSSARY", f"术语表导入失败：{e}")
+    _refresh_glossary_table(win)
+    win._mark_dirty()
+
+
+def _on_glossary_export(win) -> None:
+    path, _ = QFileDialog.getSaveFileName(
+        win, "导出术语表 CSV", "glossary.csv", "CSV 文件 (*.csv)"
+    )
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+            handle.write(to_csv(_load_glossary_obj()))
+    except OSError as e:
+        _log_error("GLOSSARY", f"术语表导出失败：{e}")
+
+
+def _refresh_style_map(win) -> None:
+    """进程名→风格表回填；进程名只存在 UI 表格与配置里，不写日志。"""
+    table = win.tbl_style_map
+    mapping = dict(getattr(win, "config", {}).get("style_process_map") or {})
+    win._style_loading = True
+    try:
+        table.setRowCount(len(mapping))
+        for row, (process, style) in enumerate(mapping.items()):
+            table.setItem(row, 0, QTableWidgetItem(str(process)))
+            table.setItem(row, 1, QTableWidgetItem(str(style)))
+    finally:
+        win._style_loading = False
+
+
+def _read_style_map(win) -> dict:
+    """从表格读回 ``style_process_map``（空行 / 空键跳过）。"""
+    result: dict = {}
+    table = getattr(win, "tbl_style_map", None)
+    if table is None:
+        return dict(getattr(win, "config", {}).get("style_process_map") or {})
+    for row in range(table.rowCount()):
+        key_item, value_item = table.item(row, 0), table.item(row, 1)
+        key = key_item.text().strip() if key_item else ""
+        if not key:
+            continue
+        result[key] = value_item.text().strip() if value_item else ""
+    return result
+
+
+def _on_style_add(win) -> None:
+    row = win.tbl_style_map.rowCount()
+    win.tbl_style_map.insertRow(row)
+    win.tbl_style_map.setItem(row, 0, QTableWidgetItem("new.exe"))
+    win.tbl_style_map.setItem(row, 1, QTableWidgetItem(""))
+    win._mark_dirty()
+
+
+def _on_style_remove(win) -> None:
+    row = win.tbl_style_map.currentRow()
+    if row >= 0:
+        win.tbl_style_map.removeRow(row)
+    win._mark_dirty()
+
+
+def _on_clear_cache(win) -> None:
+    try:
+        from core.database import db as _db
+        removed = _db.cache_clear()
+        win.lbl_cache_count.setText(f"缓存条数：{_db.cache_count()}（已清空 {removed} 条）")
+    except Exception as e:
+        _log_error("CACHE", f"清空缓存失败：{e}")
+        win.lbl_cache_count.setText("缓存条数：读取失败")
+    win._mark_dirty()
+
+
+def _build_feature_controls(win, parent) -> QWidget:
+    """触发页扩展：多语言 / 英文处理 / 风格表 / 术语表 / 缓存 / 剪贴板 / 朗读。"""
+    card = QFrame(parent)
+    card.setObjectName("PlaceholderCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(20, 16, 20, 16)
+    layout.setSpacing(8)
+
+    def add_row(title, widget, desc=""):
+        row = QHBoxLayout()
+        label = QLabel(title, card)
+        label.setObjectName("FieldTitle")
+        row.addWidget(label)
+        row.addStretch(1)
+        row.addWidget(widget)
+        layout.addLayout(row)
+        if desc:
+            note = QLabel(desc, card)
+            note.setObjectName("FieldDesc")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            win._inline_desc_labels.append(note)
+
+    def add_table_buttons(table, on_add, on_remove):
+        row = QHBoxLayout()
+        btn_add = QPushButton("添加一行", card)
+        btn_add.clicked.connect(lambda: on_add(win))
+        btn_del = QPushButton("删除选中行", card)
+        btn_del.clicked.connect(lambda: on_remove(win))
+        row.addWidget(btn_add)
+        row.addWidget(btn_del)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+    layout.addWidget(make_section_bar("多语言 · 动作 · 风格（FR-1）"))
+    win.cmb_default_tgt = QComboBox(card)
+    _fill_choices(win.cmb_default_tgt, _lang_choices())
+    add_row("中文默认目标语言", win.cmb_default_tgt)
+
+    win.cmb_other_tgt = QComboBox(card)
+    _fill_choices(win.cmb_other_tgt, _lang_choices())
+    add_row("其他语言默认目标语言", win.cmb_other_tgt)
+
+    win.cmb_en_action = QComboBox(card)
+    _fill_choices(win.cmb_en_action, _EN_ACTION_CHOICES)
+    add_row("英文文本处理", win.cmb_en_action)
+
+    win.cmb_default_style = QComboBox(card)
+    _fill_choices(win.cmb_default_style, _STYLE_CHOICES)
+    add_row("默认翻译风格", win.cmb_default_style)
+
+    lbl_map = QLabel("按前台进程自动切风格（仅 Windows；进程名不会写入日志或历史）", card)
+    lbl_map.setObjectName("FieldDesc")
+    lbl_map.setWordWrap(True)
+    layout.addWidget(lbl_map)
+    win._inline_desc_labels.append(lbl_map)
+    win.tbl_style_map = QTableWidget(0, 2, card)
+    win.tbl_style_map.setHorizontalHeaderLabels(["进程名（如 wechat.exe）", "风格键"])
+    win.tbl_style_map.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    layout.addWidget(win.tbl_style_map)
+    add_table_buttons(win.tbl_style_map, _on_style_add, _on_style_remove)
+    _refresh_style_map(win)
+
+    layout.addWidget(make_section_bar("术语表子页（Glossary）"))
+    win.chk_glossary_case = QCheckBox("术语匹配区分大小写", card)
+    layout.addWidget(win.chk_glossary_case)
+    win.tbl_glossary = QTableWidget(0, 3, card)
+    win.tbl_glossary.setHorizontalHeaderLabels(["原文", "译文", "区分大小写"])
+    win.tbl_glossary.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    win.tbl_glossary.cellChanged.connect(lambda *_: _save_glossary_table(win))
+    win._glossary_loading = False
+    layout.addWidget(win.tbl_glossary)
+    glossary_buttons = QHBoxLayout()
+    for text, handler in (
+        ("新增术语", _on_glossary_add), ("删除术语", _on_glossary_remove),
+        ("导入 CSV", _on_glossary_import), ("导出 CSV", _on_glossary_export),
+    ):
+        button = QPushButton(text, card)
+        button.clicked.connect(lambda _checked=False, fn=handler: fn(win))
+        glossary_buttons.addWidget(button)
+    glossary_buttons.addStretch(1)
+    layout.addLayout(glossary_buttons)
+    _refresh_glossary_table(win)
+
+    layout.addWidget(make_section_bar("翻译缓存（FR-2）"))
+    win.chk_cache = QCheckBox("启用翻译缓存", card)
+    layout.addWidget(win.chk_cache)
+    win.spn_cache_max = QSpinBox(card)
+    win.spn_cache_max.setRange(100, 10000)
+    win.spn_cache_max.setSuffix(" 字")
+    add_row("单句最大缓存字数", win.spn_cache_max)
+    win.spn_cache_limit = QSpinBox(card)
+    win.spn_cache_limit.setRange(100, 50000)
+    add_row("缓存条数上限", win.spn_cache_limit)
+    cache_row = QHBoxLayout()
+    win.lbl_cache_count = QLabel("缓存条数：—", card)
+    win.btn_clear_cache = QPushButton("一键清空缓存", card)
+    win.btn_clear_cache.clicked.connect(lambda: _on_clear_cache(win))
+    cache_row.addWidget(win.lbl_cache_count)
+    cache_row.addStretch(1)
+    cache_row.addWidget(win.btn_clear_cache)
+    layout.addLayout(cache_row)
+    try:
+        from core.database import db as _db
+        win.lbl_cache_count.setText(f"缓存条数：{_db.cache_count()}")
+    except Exception:
+        pass
+
+    layout.addWidget(make_section_bar("剪贴板监听（P6）"))
+    win.chk_clipboard = QCheckBox("开启剪贴板自动翻译（默认关闭）", card)
+    layout.addWidget(win.chk_clipboard)
+    privacy = QLabel(
+        "隐私说明：开启后程序会定时读取系统剪贴板文本，仅用于语言判定与翻译；"
+        "剪贴板正文不会写入日志、历史记录或导出文件。关闭时不会进行任何剪贴板轮询，"
+        "重启后保持关闭。复制密码、验证码等敏感内容前请先暂停本功能。",
+        card,
+    )
+    privacy.setObjectName("FieldDesc")
+    privacy.setWordWrap(True)
+    layout.addWidget(privacy)
+    win._inline_desc_labels.append(privacy)
+    win.spn_throttle = QSpinBox(card)
+    win.spn_throttle.setRange(200, 10000)
+    win.spn_throttle.setSuffix(" ms")
+    add_row("最小触发间隔", win.spn_throttle)
+
+    layout.addWidget(make_section_bar("流式输出与朗读"))
+    win.chk_stream = QCheckBox("大模型通道启用流式输出", card)
+    layout.addWidget(win.chk_stream)
+    win.cmb_tts_rate = QComboBox(card)
+    _fill_choices(win.cmb_tts_rate, _TTS_RATE_CHOICES)
+    add_row("朗读语速", win.cmb_tts_rate)
+    win.cmb_tts_lang = QComboBox(card)
+    _fill_choices(win.cmb_tts_lang, (("自动", "auto"),) + _lang_choices())
+    add_row("朗读语言", win.cmb_tts_lang)
+
+    for combo in (
+        win.cmb_default_tgt, win.cmb_other_tgt, win.cmb_en_action,
+        win.cmb_default_style, win.cmb_tts_rate, win.cmb_tts_lang,
+    ):
+        combo.currentIndexChanged.connect(lambda *_: win._mark_dirty())
+    return card
+
+
+def _build_ocr_controls(win, parent) -> QWidget:
+    """OCR 页扩展：展示方式 / 模型语言 / 离线后端 / 下载入口占位。"""
+    card = QFrame(parent)
+    card.setObjectName("PlaceholderCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(20, 16, 20, 16)
+    layout.setSpacing(8)
+
+    def add_row(title, widget, desc=""):
+        row = QHBoxLayout()
+        label = QLabel(title, card)
+        label.setObjectName("FieldTitle")
+        row.addWidget(label)
+        row.addStretch(1)
+        row.addWidget(widget)
+        layout.addLayout(row)
+        if desc:
+            note = QLabel(desc, card)
+            note.setObjectName("FieldDesc")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            win._inline_desc_labels.append(note)
+
+    layout.addWidget(make_section_bar("结果展示与模型"))
+    win.cmb_ocr_display = QComboBox(card)
+    _fill_choices(win.cmb_ocr_display, _OCR_DISPLAY_CHOICES)
+    add_row("OCR 结果展示方式", win.cmb_ocr_display,
+            "默认「悬浮卡片」，老配置无此键时行为与 1.0.50 完全一致；覆盖层关闭后结果仍会进历史。")
+
+    win.cmb_ocr_lang = QComboBox(card)
+    _fill_choices(win.cmb_ocr_lang, _lang_choices())
+    add_row("OCR 识别语言", win.cmb_ocr_lang)
+
+    win.cmb_offline_backend = QComboBox(card)
+    _fill_choices(win.cmb_offline_backend, (("Ollama 本地", "ollama"),))
+    add_row("离线翻译后端", win.cmb_offline_backend)
+
+    win.txt_download_base = QLineEdit(card)
+    win.txt_download_base.setPlaceholderText("模型下载源（留空则手动放置权重到数据目录）")
+    add_row("模型下载源", win.txt_download_base)
+
+    win.lbl_review_stages = QLabel("复习阶段：1 / 2 / 4 / 7 / 15 / 30 天", card)
+    win.lbl_review_stages.setObjectName("FieldDesc")
+    layout.addWidget(win.lbl_review_stages)
+    win._inline_desc_labels.append(win.lbl_review_stages)
+
+    win.lbl_model_status = QLabel("未安装离线模型：可填写下载源，或把权重手动放到数据目录", card)
+    win.lbl_model_status.setObjectName("FieldDesc")
+    win.lbl_model_status.setWordWrap(True)
+    layout.addWidget(win.lbl_model_status)
+    win._inline_desc_labels.append(win.lbl_model_status)
+
+    # T05：DownloadStatus.progress 直接反映到进度条；state 显示到上方标签。
+    win.bar_model_download = QProgressBar(card)
+    win.bar_model_download.setRange(0, 100)
+    win.bar_model_download.setValue(0)
+    layout.addWidget(win.bar_model_download)
+
+    win.btn_model_download = QPushButton("检查 / 下载模型", card)
+    win.btn_model_download.setToolTip(
+        "按当前 OCR 语言检查模型状态；缺失时按下载源下载并做 SHA-256 校验"
+    )
+    win.btn_model_download.clicked.connect(lambda *_: win._on_model_download_clicked())
+    layout.addWidget(win.btn_model_download)
+
+    win.btn_learning_stats = QPushButton("学习统计", card)
+    win.btn_learning_stats.setToolTip("每日新词 / 复习完成 / 连续天数（数据全部来自本机历史库）")
+    win.btn_learning_stats.clicked.connect(lambda *_: win._on_learning_stats_clicked())
+    layout.addWidget(win.btn_learning_stats)
+
+    for combo in (win.cmb_ocr_display, win.cmb_ocr_lang, win.cmb_offline_backend):
+        combo.currentIndexChanged.connect(lambda *_: win._mark_dirty())
+    return card
 
 
 # 配置文件损坏时备份的路径（供启动时提示一次）；load_config 在损坏时设置，
@@ -1581,6 +2057,8 @@ QLabel#AppName {{
         c_layout.addWidget(r2)
 
         l.addWidget(card)
+        # T04：多语言 / 风格表 / 术语表 / 缓存 / 剪贴板 / 朗读控件。
+        l.addWidget(_build_feature_controls(self, container))
         l.addWidget(advanced)
         self._register_advanced(advanced)
         return container
@@ -1787,6 +2265,8 @@ QLabel#AppName {{
         c_layout.addWidget(lbl_desc)
         self._inline_desc_labels.append(lbl_desc)
         l.addWidget(card)
+        # T04：展示方式（默认 card）/ 模型语言 / 下载入口占位。
+        l.addWidget(_build_ocr_controls(self, container))
         l.addStretch(1)
         return container
 
@@ -2183,10 +2663,86 @@ QLabel#AppName {{
                 self.txt_prompt.setPlainText(cfg["prompt"])
             self.lbl_status.setText(f"已填入 {name} 预设模板，请输入您的 API Key 后保存")
 
+    def _on_model_download_clicked(self):
+        """T05：P7 / G 共用的模型状态检查与按需下载入口。
+
+        状态机、SHA-256 校验、重试与「未安装」显式提示全部由
+        ``core.offline_backend.ModelManager`` 负责；这里只把进度显示到界面，
+        不自行拼假 URL、不把校验失败当成成功。
+        """
+        def _say(text):
+            lbl = getattr(self, "lbl_model_status", None)
+            if lbl is not None:
+                lbl.setText(text)
+
+        try:
+            from core.offline_backend import ModelManager, ModelSpec
+        except ImportError:
+            _say("未安装离线模型：模型下载模块不可用")
+            return
+
+        lang = str(self.config.get("ocr_model_lang", "zh-CN") or "zh-CN")
+        base = str(self.config.get("model_download_base", "") or "").strip()
+        key = f"ocr-{lang}"
+        mgr = ModelManager(config=self.config)
+        spec = ModelSpec(
+            key=key,
+            kind="ocr",
+            url=f"{base.rstrip('/')}/{key}.onnx" if base else "",
+            # 校验值由下载源配套提供；留空时 ModelManager 会明确拒绝下载，
+            # 绝不做无校验的静默安装。
+            sha256=str(self.config.get("model_sha256", "") or ""),
+            filename=f"{key}.onnx",
+        )
+        try:
+            mgr.register(spec)
+            placed = mgr.manual_path(key)
+            if placed:
+                _say(f"模型已就绪（手动放置）：{placed}")
+                return
+            if not base:
+                st = mgr.status(key)
+                _refresh_model_progress(self, st)
+                _say(
+                    f"未安装离线模型（{_format_model_status(st)}）：请填写下载源，"
+                    f"或把 {spec.filename} 放到数据目录"
+                )
+                return
+
+            def _on_progress(st):
+                # DownloadStatus.state / progress 一律交给统一渲染，
+                # 六个状态与百分比同时落到标签和进度条（§3.6）。
+                _refresh_model_progress(self, st)
+
+            path = mgr.download(key, _on_progress)
+            _refresh_model_progress(self, mgr.status(key))
+            _say(f"模型已就绪：{path}")
+        except Exception as e:
+            # ModelNotInstalledError 自带可读指引，原样展示，不改成笼统报错。
+            _say(f"未安装离线模型：{e}")
+
+    def _on_learning_stats_clicked(self):
+        """T05：学习统计入口，数据全部来自本机历史库（无数据就是 0，不填充假值）。"""
+        try:
+            from datetime import date
+
+            from core.database import db
+            from ui.learning_dialog import LearningDialog
+
+            stats = dict(db.stats_daily(date.today()))
+            stats.setdefault("streak", db.stats_streak(date.today()))
+            dlg = LearningDialog()
+            dlg.show_stats(stats)
+            dlg.show()
+        except (ImportError, NotImplementedError, AttributeError, TypeError) as e:
+            # 项目约定：所有对话框统一走 ui.themed_dialog，不用平台原生弹窗。
+            themed_dialog.info(self, "学习统计", f"统计暂不可用：{e}")
+
     def _apply_prompt_template(self, idx: int):
         if idx == 0:
             return
         tpl_name = self.cmb_prompt_tpl.currentText()
+        # T05：业务一律用 core.styles 的单一数据源（import 别名，无本地镜像）。
         content = PROMPT_TEMPLATES.get(tpl_name)
         if content:
             self.txt_prompt.setPlainText(content)
@@ -2236,50 +2792,95 @@ QLabel#AppName {{
                 chk_auto.setChecked(False)
                 chk_auto.setEnabled(False)
                 chk_auto.setToolTip("正在磁盘映像中运行：请先把应用装到 Applications，开机自启才能生效")
-        # ---- 波 1（T01）骨架：19 个新键的回填占位 ----
-        # 控件由 T04 创建；骨架阶段一律用 hasattr 保护，只把配置值读进局部
-        # 变量，保证「加载 → 保存」链路不丢键。T04 把每个 ``_v = ...``
-        # 替换为对应控件的 setCurrentIndex / setChecked / setValue 即可，
-        # **不得增删键名**（键集合已在 T01 冻结）。
-        if hasattr(self, "cmb_default_tgt"):
-            _v = self.config.get("default_target_lang", DEFAULT_CONFIG["default_target_lang"])
-        if hasattr(self, "cmb_other_tgt"):
-            _v = self.config.get("other_lang_target", DEFAULT_CONFIG["other_lang_target"])
-        if hasattr(self, "cmb_en_action"):
-            _v = self.config.get("english_action", DEFAULT_CONFIG["english_action"])
-        if hasattr(self, "cmb_default_style"):
-            _v = self.config.get("default_style", DEFAULT_CONFIG["default_style"])
-        if hasattr(self, "tbl_style_map"):
-            _v = self.config.get("style_process_map", DEFAULT_CONFIG["style_process_map"])
-        if hasattr(self, "chk_glossary_case"):
-            _v = self.config.get("glossary_case_sensitive", DEFAULT_CONFIG["glossary_case_sensitive"])
-        if hasattr(self, "chk_cache"):
-            _v = self.config.get("cache_enabled", DEFAULT_CONFIG["cache_enabled"])
-        if hasattr(self, "spn_cache_max"):
-            _v = self.config.get("cache_max_chars", DEFAULT_CONFIG["cache_max_chars"])
-        if hasattr(self, "spn_cache_limit"):
-            _v = self.config.get("cache_limit", DEFAULT_CONFIG["cache_limit"])
-        if hasattr(self, "cmb_ocr_display"):
-            _v = self.config.get("ocr_display", DEFAULT_CONFIG["ocr_display"])
-        if hasattr(self, "chk_clipboard"):
-            _v = self.config.get("clipboard_watch_enabled", DEFAULT_CONFIG["clipboard_watch_enabled"])
-        if hasattr(self, "spn_throttle"):
-            _v = self.config.get("clipboard_throttle_ms", DEFAULT_CONFIG["clipboard_throttle_ms"])
-        if hasattr(self, "chk_stream"):
-            _v = self.config.get("llm_stream_enabled", DEFAULT_CONFIG["llm_stream_enabled"])
-        if hasattr(self, "cmb_tts_rate"):
-            _v = self.config.get("tts_rate", DEFAULT_CONFIG["tts_rate"])
-        if hasattr(self, "cmb_tts_lang"):
-            _v = self.config.get("tts_lang", DEFAULT_CONFIG["tts_lang"])
-        if hasattr(self, "cmb_offline_backend"):
-            _v = self.config.get("offline_backend", DEFAULT_CONFIG["offline_backend"])
-        if hasattr(self, "txt_download_base"):
-            _v = self.config.get("model_download_base", DEFAULT_CONFIG["model_download_base"])
-        if hasattr(self, "cmb_ocr_lang"):
-            _v = self.config.get("ocr_model_lang", DEFAULT_CONFIG["ocr_model_lang"])
-        if hasattr(self, "lbl_review_stages"):
-            _v = self.config.get("review_stages", DEFAULT_CONFIG["review_stages"])
+        # ---- T04：19 个新键回填到真实控件（键名与数量一个不变）----
+        # 仍保留 T01 的 hasattr 保护：任一控件缺席时该键继续由
+        # _gather_config 的兜底读配置，绝不丢键（NFR-5）。
+        self._loading = True
+        try:
+            if hasattr(self, "cmb_default_tgt"):
+                _select_code(self.cmb_default_tgt,
+                             self.config.get("default_target_lang", DEFAULT_CONFIG["default_target_lang"]), "en")
+            if hasattr(self, "cmb_other_tgt"):
+                _select_code(self.cmb_other_tgt,
+                             self.config.get("other_lang_target", DEFAULT_CONFIG["other_lang_target"]), "zh-CN")
+            if hasattr(self, "cmb_en_action"):
+                _select_code(self.cmb_en_action,
+                             self.config.get("english_action", DEFAULT_CONFIG["english_action"]), "translate_zh")
+            if hasattr(self, "cmb_default_style"):
+                _select_code(self.cmb_default_style,
+                             self.config.get("default_style", DEFAULT_CONFIG["default_style"]), "")
+            if hasattr(self, "tbl_style_map"):
+                self._style_seed = dict(self.config.get("style_process_map", DEFAULT_CONFIG["style_process_map"]))
+                _refresh_style_map(self)
+            if hasattr(self, "chk_glossary_case"):
+                self.chk_glossary_case.setChecked(bool(self.config.get(
+                    "glossary_case_sensitive", DEFAULT_CONFIG["glossary_case_sensitive"])))
+            if hasattr(self, "chk_cache"):
+                self.chk_cache.setChecked(bool(self.config.get("cache_enabled", DEFAULT_CONFIG["cache_enabled"])))
+            if hasattr(self, "spn_cache_max"):
+                self.spn_cache_max.setValue(int(self.config.get("cache_max_chars", DEFAULT_CONFIG["cache_max_chars"])))
+            if hasattr(self, "spn_cache_limit"):
+                self.spn_cache_limit.setValue(int(self.config.get("cache_limit", DEFAULT_CONFIG["cache_limit"])))
+            if hasattr(self, "cmb_ocr_display"):
+                _select_code(self.cmb_ocr_display,
+                             self.config.get("ocr_display", DEFAULT_CONFIG["ocr_display"]), "card")
+            if hasattr(self, "chk_clipboard"):
+                self.chk_clipboard.setChecked(bool(self.config.get(
+                    "clipboard_watch_enabled", DEFAULT_CONFIG["clipboard_watch_enabled"])))
+            if hasattr(self, "spn_throttle"):
+                self.spn_throttle.setValue(int(self.config.get(
+                    "clipboard_throttle_ms", DEFAULT_CONFIG["clipboard_throttle_ms"])))
+            if hasattr(self, "chk_stream"):
+                self.chk_stream.setChecked(bool(self.config.get(
+                    "llm_stream_enabled", DEFAULT_CONFIG["llm_stream_enabled"])))
+            if hasattr(self, "cmb_tts_rate"):
+                _select_code(self.cmb_tts_rate,
+                             self.config.get("tts_rate", DEFAULT_CONFIG["tts_rate"]), "normal")
+            if hasattr(self, "cmb_tts_lang"):
+                _select_code(self.cmb_tts_lang,
+                             self.config.get("tts_lang", DEFAULT_CONFIG["tts_lang"]), "auto")
+            if hasattr(self, "cmb_offline_backend"):
+                _select_code(self.cmb_offline_backend,
+                             self.config.get("offline_backend", DEFAULT_CONFIG["offline_backend"]), "ollama")
+            if hasattr(self, "txt_download_base"):
+                self.txt_download_base.setText(str(self.config.get(
+                    "model_download_base", DEFAULT_CONFIG["model_download_base"])))
+            if hasattr(self, "cmb_ocr_lang"):
+                _select_code(self.cmb_ocr_lang,
+                             self.config.get("ocr_model_lang", DEFAULT_CONFIG["ocr_model_lang"]), "zh-CN")
+            if hasattr(self, "lbl_review_stages"):
+                stages = self.config.get("review_stages", DEFAULT_CONFIG["review_stages"])
+                self.lbl_review_stages.setText(
+                    "复习阶段：" + " / ".join(str(stage) for stage in stages) + " 天")
+        finally:
+            self._loading = False
         self._sync_provider_cards()
+
+    # ---- T04：控件读取的统一兜底；控件缺席时仍读配置，绝不丢键 ----
+    def _cfg_combo(self, attr: str, key: str) -> str:
+        combo = getattr(self, attr, None)
+        if combo is None:
+            return self.config.get(key, DEFAULT_CONFIG[key])
+        value = combo.currentData()
+        return str(value) if value is not None else self.config.get(key, DEFAULT_CONFIG[key])
+
+    def _cfg_checked(self, attr: str, key: str) -> bool:
+        widget = getattr(self, attr, None)
+        if widget is None:
+            return bool(self.config.get(key, DEFAULT_CONFIG[key]))
+        return bool(widget.isChecked())
+
+    def _cfg_spin(self, attr: str, key: str) -> int:
+        widget = getattr(self, attr, None)
+        if widget is None:
+            return int(self.config.get(key, DEFAULT_CONFIG[key]))
+        return int(widget.value())
+
+    def _cfg_text(self, attr: str, key: str) -> str:
+        widget = getattr(self, attr, None)
+        if widget is None:
+            return str(self.config.get(key, DEFAULT_CONFIG[key]))
+        return widget.text().strip()
 
     def _gather_config(self) -> dict:
         return {
@@ -2293,27 +2894,25 @@ QLabel#AppName {{
             "llm_model": self.txt_model.text().strip(),
             "llm_prompt": self.txt_prompt.toPlainText().strip(),
             "allow_public_fallback": self.chk_public_fallback.isChecked() if hasattr(self, "chk_public_fallback") else bool(self.config.get("allow_public_fallback", False)),
-            # ---- 波 1（T01）冻结：19 个新键一次性写全，全部透传 ----
-            # 控件由 T04 创建；T04 / T05 只允许把下面的「透传」替换为
-            # 控件读取，**禁止增删任何键**（NFR-5 / 架构 §4.2）。
-            "default_target_lang": self.config.get("default_target_lang", DEFAULT_CONFIG["default_target_lang"]),
-            "other_lang_target": self.config.get("other_lang_target", DEFAULT_CONFIG["other_lang_target"]),
-            "english_action": self.config.get("english_action", DEFAULT_CONFIG["english_action"]),
-            "default_style": self.config.get("default_style", DEFAULT_CONFIG["default_style"]),
-            "style_process_map": dict(self.config.get("style_process_map", DEFAULT_CONFIG["style_process_map"])),
-            "glossary_case_sensitive": self.config.get("glossary_case_sensitive", DEFAULT_CONFIG["glossary_case_sensitive"]),
-            "cache_enabled": self.config.get("cache_enabled", DEFAULT_CONFIG["cache_enabled"]),
-            "cache_max_chars": self.config.get("cache_max_chars", DEFAULT_CONFIG["cache_max_chars"]),
-            "cache_limit": self.config.get("cache_limit", DEFAULT_CONFIG["cache_limit"]),
-            "ocr_display": self.config.get("ocr_display", DEFAULT_CONFIG["ocr_display"]),
-            "clipboard_watch_enabled": self.config.get("clipboard_watch_enabled", DEFAULT_CONFIG["clipboard_watch_enabled"]),
-            "clipboard_throttle_ms": self.config.get("clipboard_throttle_ms", DEFAULT_CONFIG["clipboard_throttle_ms"]),
-            "llm_stream_enabled": self.config.get("llm_stream_enabled", DEFAULT_CONFIG["llm_stream_enabled"]),
-            "tts_rate": self.config.get("tts_rate", DEFAULT_CONFIG["tts_rate"]),
-            "tts_lang": self.config.get("tts_lang", DEFAULT_CONFIG["tts_lang"]),
-            "offline_backend": self.config.get("offline_backend", DEFAULT_CONFIG["offline_backend"]),
-            "model_download_base": self.config.get("model_download_base", DEFAULT_CONFIG["model_download_base"]),
-            "ocr_model_lang": self.config.get("ocr_model_lang", DEFAULT_CONFIG["ocr_model_lang"]),
+            # ---- 波 1（T01）冻结：19 个键一个不增不减，透传已换成控件读取 ----
+            "default_target_lang": self._cfg_combo("cmb_default_tgt", "default_target_lang"),
+            "other_lang_target": self._cfg_combo("cmb_other_tgt", "other_lang_target"),
+            "english_action": self._cfg_combo("cmb_en_action", "english_action"),
+            "default_style": self._cfg_combo("cmb_default_style", "default_style"),
+            "style_process_map": _read_style_map(self),
+            "glossary_case_sensitive": self._cfg_checked("chk_glossary_case", "glossary_case_sensitive"),
+            "cache_enabled": self._cfg_checked("chk_cache", "cache_enabled"),
+            "cache_max_chars": self._cfg_spin("spn_cache_max", "cache_max_chars"),
+            "cache_limit": self._cfg_spin("spn_cache_limit", "cache_limit"),
+            "ocr_display": self._cfg_combo("cmb_ocr_display", "ocr_display"),
+            "clipboard_watch_enabled": self._cfg_checked("chk_clipboard", "clipboard_watch_enabled"),
+            "clipboard_throttle_ms": self._cfg_spin("spn_throttle", "clipboard_throttle_ms"),
+            "llm_stream_enabled": self._cfg_checked("chk_stream", "llm_stream_enabled"),
+            "tts_rate": self._cfg_combo("cmb_tts_rate", "tts_rate"),
+            "tts_lang": self._cfg_combo("cmb_tts_lang", "tts_lang"),
+            "offline_backend": self._cfg_combo("cmb_offline_backend", "offline_backend"),
+            "model_download_base": self._cfg_text("txt_download_base", "model_download_base"),
+            "ocr_model_lang": self._cfg_combo("cmb_ocr_lang", "ocr_model_lang"),
             "review_stages": list(self.config.get("review_stages", DEFAULT_CONFIG["review_stages"])),
         }
 

@@ -13,14 +13,23 @@ T04 只改展示层，业务契约逐字保留：
 数据模型直接复用 ``db.list_records()`` 返回的 ``List[Dict]``（零转接层、零 ORM、
 零新增 DB 字段）；卡片列表用 ``QScrollArea`` + 自绘 ``HistoryCard``，选中态由
 ``property("selected") + polish()`` 自控，避开 ``QListWidget.setItemWidget`` 坑。
+
+T05 增量（D / E / F）：仅替换模块级写死的假计数、把复习提示改为
+``core.review.review_hint()`` 数据驱动，并新增三档复习反馈 / 统计视图 /
+完形填空自测 / CSV 导出入口。双栏 ``QSplitter`` 主从视图、``refresh_data()``、
+``showEvent``、``_import_from_original``、``_clear_unstarred`` 逐字保留，
+没有重写窗口结构。
 """
-from datetime import datetime, timedelta
+import csv
+import io
+from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,16 +42,28 @@ from PySide6.QtWidgets import (
 )
 import pyperclip
 
+from core import exporters, review
 from core.database import db
 
 from core.platform import IS_MAC
 
 from ui import icons, theme
 from ui import themed_dialog
-from ui.components import make_action_button, make_pill_button
+from ui.components import make_action_button, make_pill_button, make_section_label
+from ui.learning_dialog import LearningDialog
 from ui.title_bar import CustomTitleBar
 
-_WINDOW_TITLE = "Manggo 历史记录与生词本 · 1,420 条存档"
+# 基础标题不含计数；真实条数由 _window_title() 在刷新时拼上。
+_WINDOW_TITLE = "Manggo 历史记录与生词本"
+
+# 三档复习反馈：键 → 稿面文案。键必须等于 core.review.next_review 的入参。
+_FEEDBACK_ITEMS: tuple[tuple[str, str], ...] = (
+    ("known", "认识"),
+    ("vague", "模糊"),
+    ("unknown", "不认识"),
+)
+_FEEDBACK_KEYS: tuple[str, ...] = tuple(key for key, _label in _FEEDBACK_ITEMS)
+_FEEDBACK_LABELS: dict[str, str] = dict(_FEEDBACK_ITEMS)
 
 # 4 类来源文案按稿；沿用现状 5 项并补 manggo_* 兜底（§1.5.1）。
 SOURCE_TYPE_LABELS: dict[str, str] = {
@@ -54,6 +75,45 @@ SOURCE_TYPE_LABELS: dict[str, str] = {
 }
 
 _FILTER_KEYS = ("all", "starred", "ocr")
+
+
+def _window_title(count: int) -> str:
+    """按真实存档条数生成窗口标题（替换模块级写死的假计数文案）。"""
+    return f"{_WINDOW_TITLE} · {max(0, int(count))} 条存档"
+
+
+def _record_counts() -> dict[str, int]:
+    """从 ``db.list_records()`` 的真实结果统计三类计数。
+
+    只读展示层已有的查询接口，不新增 DB 字段、不改 ``refresh_data()``；
+    查询不可用时返回全 0，由界面显式显示 0，绝不编造数字（并发容错）。
+    """
+    counts = {"all": 0, "starred": 0, "ocr": 0}
+    try:
+        records = db.list_records(keyword="", only_starred=False) or []
+    except (NotImplementedError, AttributeError, TypeError):
+        return counts
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        counts["all"] += 1
+        if bool(record.get("is_starred")):
+            counts["starred"] += 1
+        if str(record.get("source_type", "") or "").strip() == "ocr":
+            counts["ocr"] += 1
+    return counts
+
+
+def _stat_value(data: dict, keys: tuple[str, ...]) -> int:
+    """按候选键名读取非负整数统计值；缺失 / 非法返回 0（不编造）。"""
+    for key in keys:
+        if key not in data:
+            continue
+        try:
+            return max(0, int(data[key] or 0))
+        except (TypeError, ValueError):
+            return 0
+    return 0
 
 
 def _source_label(source_type: str) -> str:
@@ -213,12 +273,15 @@ class HistoryCard(QFrame):
 
 
 class HistoryDetailPanel(QFrame):
-    """右栏详情：徽标 / 创建时间 / 英文原文 / 浅绿译文卡 / 艾宾浩斯条。
+    """右栏详情：徽标 / 创建时间 / 英文原文 / 浅绿译文卡 / 复习提示条。
 
-    长文本全部 ``setWordWrap(True)``，不截断、不新增 DB 字段。
+    复习提示改由 ``core.review.review_hint()`` 按记录真实字段生成；下方
+    三枚反馈按钮只发信号，写回由 ``HistoryWindow`` 统一完成。长文本全部
+    ``setWordWrap(True)``，不截断、不新增 DB 字段。
     """
 
     copy_requested = Signal(str)
+    feedback_given = Signal(int, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -286,14 +349,29 @@ class HistoryDetailPanel(QFrame):
         trans_layout.addWidget(self._lbl_target)
         root.addWidget(self._trans_card)
 
-        self._lbl_review = QLabel(
-            "艾宾浩斯复习周期：第 3 阶段（已掌握）· 下次推荐复习：3 天后 · "
-            "连续答对 2 次将进入下一阶段",
-            self,
-        )
+        # 复习提示条：文案由 review_hint() 在 set_record() 里按真实字段生成，
+        # 这里只留空标签，不再写死任何阶段 / 天数文案。
+        self._lbl_review = QLabel("", self)
         self._lbl_review.setObjectName("ReviewHint")
         self._lbl_review.setWordWrap(True)
         root.addWidget(self._lbl_review)
+
+        # 三档复习反馈：共享构造器（SecondaryBtn）+ 公共 QSS，不另写样式。
+        self._lbl_feedback_head = make_section_label("复习反馈", "field", self)
+        root.addWidget(self._lbl_feedback_head)
+        self._feedback_row = QWidget(self)
+        feedback_layout = QHBoxLayout(self._feedback_row)
+        feedback_layout.setContentsMargins(0, 0, 0, 0)
+        feedback_layout.setSpacing(theme.SPACE_CTRL)
+        for key, label in _FEEDBACK_ITEMS:
+            button = make_action_button(label, "secondary", self._feedback_row)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(
+                lambda _checked=False, k=key: self._emit_feedback(k)
+            )
+            feedback_layout.addWidget(button)
+        feedback_layout.addStretch(1)
+        root.addWidget(self._feedback_row)
 
         self._placeholder = QLabel("从左侧选择一条记录查看详情", self)
         self._placeholder.setObjectName("DetailPlaceholder")
@@ -305,7 +383,11 @@ class HistoryDetailPanel(QFrame):
         self.apply_mode(self._mode)
 
     def set_record(self, record: dict | None) -> None:
-        """渲染一条记录；``None`` 显示空态占位。"""
+        """渲染一条记录；``None`` 显示空态占位。
+
+        复习提示由 ``review.review_hint(record, today)`` 数据驱动生成，
+        ``review_due`` 为空时该纯函数返回「未加入复习计划」。
+        """
         self._record = dict(record) if record else None
         has_record = self._record is not None
 
@@ -314,18 +396,22 @@ class HistoryDetailPanel(QFrame):
         self._lbl_source.setVisible(has_record)
         self._trans_card.setVisible(has_record)
         self._lbl_review.setVisible(has_record)
+        self._lbl_feedback_head.setVisible(has_record)
+        self._feedback_row.setVisible(has_record)
         self._placeholder.setVisible(not has_record)
 
         if not has_record:
             self._lbl_created.setText("")
             self._lbl_source.setText("")
             self._lbl_target.setText("")
+            self._lbl_review.setText("")
             return
 
         created = str(self._record.get("created_at", "") or "")[:16]
         self._lbl_created.setText(f"创建于 {created}" if created else "")
         self._lbl_source.setText(str(self._record.get("source_text", "") or ""))
         self._lbl_target.setText(str(self._record.get("target_text", "") or ""))
+        self._lbl_review.setText(review.review_hint(self._record, date.today()))
 
     def apply_mode(self, mode: str) -> None:
         """橙徽标走行内样式（``theme.WARM_ACCENT``），不写进公共 QSS。"""
@@ -338,6 +424,11 @@ class HistoryDetailPanel(QFrame):
             f"padding: 4px 12px; font-size: {theme.FS_BADGE}px; font-weight: 700;"
         )
         self.style().polish(self)
+
+    def _emit_feedback(self, feedback: str) -> None:
+        """三档按钮 → ``feedback_given(记录 id, 反馈键)``；本面板不写库。"""
+        record = self._record or {}
+        self.feedback_given.emit(int(record.get("id", 0) or 0), str(feedback))
 
 
 class HistoryWindow(QWidget):
@@ -360,6 +451,9 @@ class HistoryWindow(QWidget):
         self._current_record: dict | None = None
         self._cards: list[HistoryCard] = []
         self._cards_by_id: dict[int, HistoryCard] = {}
+        # 学习窗口懒加载：仅在用户点「复习 / 自测 / 统计」时创建，
+        # 避免离屏预览与纯展示路径多构造一个顶层窗口。
+        self._learning_dialog: LearningDialog | None = None
 
         self.title_bar = CustomTitleBar(
             self, _WINDOW_TITLE,
@@ -538,10 +632,11 @@ QLabel#HistoryStatus {{
         self._filter_group = QButtonGroup(self)
         self._filter_group.setExclusive(True)
         self._filter_pills: dict[str, QPushButton] = {}
+        counts = _record_counts()
         pill_labels = (
-            ("all", "全部 (1420)"),
-            ("starred", "★ 生词本 (128)"),
-            ("ocr", "截图 (310)"),
+            ("all", f"全部 ({counts['all']})"),
+            ("starred", f"★ 生词本 ({counts['starred']})"),
+            ("ocr", f"截图 ({counts['ocr']})"),
         )
         for index, (key, text) in enumerate(pill_labels):
             pill = make_pill_button(text, checked=(key == "all"), parent=left)
@@ -590,6 +685,35 @@ QLabel#HistoryStatus {{
         foot.addStretch(1)
         left_layout.addLayout(foot)
 
+        # T05：学习功能工具行（全部复用共享构造器，不另写一套样式）。
+        learn_row = QHBoxLayout()
+        learn_row.setSpacing(theme.SPACE_CTRL)
+        self.btn_due = make_action_button("今日复习", "secondary", left)
+        self.btn_due.clicked.connect(lambda _checked=False: self._open_due())
+        self.btn_quiz = make_action_button("完形填空", "secondary", left)
+        self.btn_quiz.clicked.connect(lambda _checked=False: self._open_quiz())
+        self.btn_stats = make_action_button("学习统计", "secondary", left)
+        self.btn_stats.clicked.connect(lambda _checked=False: self._open_stats())
+        self.btn_export = make_action_button("导出 CSV", "primary", left)
+        self.btn_export.clicked.connect(lambda _checked=False: self._on_export_csv())
+        for button in (self.btn_due, self.btn_quiz, self.btn_stats, self.btn_export):
+            button.setCursor(Qt.PointingHandCursor)
+            learn_row.addWidget(button)
+        learn_row.addStretch(1)
+        left_layout.addLayout(learn_row)
+
+        # 统计小结：常驻可读展示；数据层未就绪时显式说明，不显示假数据。
+        self.lbl_stats = QLabel("", left)
+        self.lbl_stats.setObjectName("HistoryStatus")
+        self.lbl_stats.setWordWrap(True)
+        left_layout.addWidget(self.lbl_stats)
+        self._refresh_stats_label()
+
+        # 导入 / 清空后原槽会调 refresh_data()，这里只补一次计数同步，
+        # 不改动那两个业务方法本体。
+        self.btn_import.clicked.connect(lambda _checked=False: self._refresh_counts())
+        self.btn_clear.clicked.connect(lambda _checked=False: self._refresh_counts())
+
         # 复制反馈行 + 旧提示行（实例保留，提示按稿隐藏）
         self.lbl_status = QLabel("", left)
         self.lbl_status.setObjectName("HistoryStatus")
@@ -602,6 +726,7 @@ QLabel#HistoryStatus {{
         # 5. 右栏详情
         self.detail = HistoryDetailPanel(splitter)
         self.detail.copy_requested.connect(self._on_copy_requested)
+        self.detail.feedback_given.connect(self._on_review_feedback)
 
         splitter.addWidget(left)
         splitter.addWidget(self.detail)
@@ -651,7 +776,12 @@ QLabel#HistoryStatus {{
         self.refresh_data()
 
     def _render_cards(self, records: list[dict]) -> None:
-        """清空旧卡 → 逐条 new HistoryCard(record)。"""
+        """清空旧卡 → 逐条 new HistoryCard(record)。
+
+        渲染前顺带刷新真实计数：``refresh_data()`` / ``showEvent`` / 导入 /
+        清空都会走到这里，因此无需改动那些业务方法本体。
+        """
+        self._refresh_counts()
         while self._cards_layout.count():
             item = self._cards_layout.takeAt(0)
             widget = item.widget()
@@ -731,10 +861,235 @@ QLabel#HistoryStatus {{
         self.detail.apply_mode(resolved)
         for card in self._cards:
             card.apply_mode(resolved)
+        if self._learning_dialog is not None:
+            self._learning_dialog.on_theme_changed(resolved)
         self.style().polish(self)
 
     def on_app_state_changed(self) -> None:
         self.title_bar.refresh_status()
+
+    # ------------------------------------------------------------------
+    # T05 · 学习功能：真实计数 / 复习反馈 / 统计 / 自测 / CSV 导出
+    #
+    # 并发容错：db.stats_daily / db.stats_streak / db.due_records 由另一批
+    # 并行填充，此刻可能仍是抛 NotImplementedError 的骨架，或假库里缺该
+    # 方法（AttributeError）。一律用 try/except (NotImplementedError,
+    # AttributeError) 兜底显示 0 或「统计暂不可用」；TypeError 仅为兼容
+    # 对方 today 参数类型，同样不冒充成功、不让窗口崩溃。
+    # ------------------------------------------------------------------
+
+    def _refresh_counts(self) -> dict[str, int]:
+        """用真实记录刷新三枚胶囊与窗口标题（替换模块级写死的假计数）。
+
+        计数来自 ``db.list_records()`` 的返回条数，与 ``refresh_data()``
+        同源；查询不可用时显式显示 0，绝不编造数字。
+        """
+        counts = _record_counts()
+        labels = {
+            "all": f"全部 ({counts['all']})",
+            "starred": f"★ 生词本 ({counts['starred']})",
+            "ocr": f"截图 ({counts['ocr']})",
+        }
+        for key, pill in self._filter_pills.items():
+            if key in labels:
+                pill.setText(labels[key])
+        title = _window_title(counts["all"])
+        self.setWindowTitle(title)
+        self.title_bar.set_title(title)
+        return counts
+
+    def _all_records(self) -> list[dict]:
+        """安全读取全量记录；数据层未就绪返回空列表（不冒充成功）。"""
+        try:
+            return list(db.list_records(keyword="", only_starred=False) or [])
+        except (NotImplementedError, AttributeError, TypeError):
+            return []
+
+    def _collect_stats(self) -> dict:
+        """汇总 E 的三项统计；并行批次骨架未填完时标记 ``available=False``。
+
+        空字典 / 0 都只是骨架的安全默认值，**不代表已统计成功**（NFR-6），
+        因此只有拿到非空 daily 字典才认为可用，并显式返回「统计暂不可用」。
+        """
+        today = date.today()
+        result: dict = {
+            "available": False,
+            "new_words": 0,
+            "reviews_done": 0,
+            "streak_days": 0,
+        }
+        try:
+            daily = db.stats_daily(today)
+        except (NotImplementedError, AttributeError, TypeError):
+            daily = None
+        try:
+            streak = db.stats_streak(today)
+        except (NotImplementedError, AttributeError, TypeError):
+            streak = None
+        if isinstance(daily, dict) and daily:
+            result["available"] = True
+            result["new_words"] = _stat_value(
+                daily, ("new_words", "new_today", "new_cards", "new")
+            )
+            result["reviews_done"] = _stat_value(
+                daily, ("reviews_done", "reviewed_today", "review_count", "reviews")
+            )
+            result["streak_days"] = _stat_value(
+                daily, ("streak_days", "streak", "continuous_days")
+            )
+        if isinstance(streak, (int, float)) and not isinstance(streak, bool):
+            result["streak_days"] = max(0, int(streak))
+        return result
+
+    def _refresh_stats_label(self, stats: dict | None = None) -> dict:
+        """刷新左栏常驻统计小结；不可用显示「统计暂不可用」。"""
+        data = stats if stats is not None else self._collect_stats()
+        if data.get("available"):
+            text = (
+                f"今日新词 {data['new_words']} · "
+                f"复习完成 {data['reviews_done']} · "
+                f"连续 {data['streak_days']} 天"
+            )
+        else:
+            text = "统计暂不可用（数据层尚未就绪）"
+        self.lbl_stats.setText(text)
+        return data
+
+    def _due_records(self, today: date) -> list[dict]:
+        """到期词卡：优先数据层查询，骨架期回退 ``review.due_cards`` 纯函数。"""
+        try:
+            due = list(db.due_records(today) or [])
+        except (NotImplementedError, AttributeError, TypeError):
+            due = []
+        if due:
+            return due
+        return review.due_cards(self._all_records(), today)
+
+    def _ensure_learning_dialog(self) -> LearningDialog:
+        """懒加载学习窗口；两个信号统一接到本窗口的业务槽。"""
+        if self._learning_dialog is None:
+            dialog = LearningDialog()
+            dialog.feedback_given.connect(self._on_review_feedback)
+            dialog.export_requested.connect(self._on_export_csv)
+            self._learning_dialog = dialog
+        return self._learning_dialog
+
+    @staticmethod
+    def _show_learning_dialog(dialog: LearningDialog) -> None:
+        """把学习窗口提到前台（重复点击不重建窗口）。"""
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _open_due(self) -> None:
+        """「今日复习」→ 真实到期集合 → LearningDialog.show_due()。"""
+        dialog = self._ensure_learning_dialog()
+        dialog.show_due(self._due_records(date.today()))
+        self._show_learning_dialog(dialog)
+
+    def _open_quiz(self) -> None:
+        """「完形填空」→ 本地词卡池 → LearningDialog.start_quiz()。"""
+        dialog = self._ensure_learning_dialog()
+        due = self._due_records(date.today())
+        pool = due or [r for r in self._all_records() if r.get("is_starred")]
+        dialog.start_quiz(pool)
+        self._show_learning_dialog(dialog)
+
+    def _open_stats(self) -> None:
+        """「学习统计」→ db.stats_daily / db.stats_streak → show_stats()。"""
+        dialog = self._ensure_learning_dialog()
+        stats = self._collect_stats()
+        self._refresh_stats_label(stats)
+        dialog.show_stats(stats)
+        self._show_learning_dialog(dialog)
+
+    def _on_export_csv(self, name: str = "csv") -> None:
+        """导出 CSV：列名必须是冻结的 ``CSV_COLUMNS``，只写本地文件。
+
+        ``core.exporters.export(records)`` 默认走已注册的 ``CSVExporter``；
+        导出前用 ``csv.reader`` 复核表头，防止后续换导出器破坏列名契约。
+        文件用 ``UTF8_BOM`` 保证 Excel 中文不乱码，且不写日志、不进更新包。
+        """
+        if str(name or "csv") != exporters.CSVExporter.name:
+            themed_dialog.error(self, "导出失败", "当前只支持 CSV 导出。")
+            return
+        records = self._all_records()
+        try:
+            text = exporters.export(records)
+        except (KeyError, ValueError) as exc:
+            themed_dialog.error(self, "导出失败", f"CSV 导出器不可用：{exc}")
+            return
+        header = next(csv.reader(io.StringIO(text)), [])
+        if list(header) != list(exporters.CSV_COLUMNS):
+            themed_dialog.error(self, "导出失败", "CSV 列名与冻结列名不一致，已取消导出。")
+            return
+        path, _selected_filter = QFileDialog.getSaveFileName(
+            self, "导出生词本 CSV", "manggo_vocabulary.csv", "CSV 文件 (*.csv)"
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(exporters.UTF8_BOM + text)
+        except OSError as exc:
+            themed_dialog.error(self, "导出失败", f"写入文件失败：{exc}")
+            return
+        themed_dialog.success(
+            self, "导出完成",
+            f"已按冻结列名导出 {len(records)} 条记录到：{path}",
+        )
+
+    def _on_review_feedback(self, rec_id: int, feedback: str) -> None:
+        """三档反馈写回：``next_review`` 算日期 → 写 DB → 刷新详情与统计。
+
+        右栏三档按钮与学习窗口的 ``feedback_given`` 共用同一个槽，
+        避免两处各写一套持久化实现；下一复习日期一律由纯函数计算。
+        """
+        if feedback not in _FEEDBACK_KEYS:
+            self.lbl_status.setText("未知的复习反馈，未写回。")
+            return
+        record = self._current_record
+        if not record or int(record.get("id", 0) or 0) != int(rec_id or 0):
+            card = self._cards_by_id.get(int(rec_id or 0))
+            record = card.record if card is not None else None
+        if not record:
+            record = dict(self._current_record or {})
+        if not record:
+            self.lbl_status.setText("请先选择一条记录再给出复习反馈。")
+            return
+        target_id = int(record.get("id", 0) or 0)
+        if target_id <= 0:
+            self.lbl_status.setText("该记录尚未入库，无法写回复习反馈。")
+            return
+        try:
+            stage = int(record.get("review_stage", 0) or 0)
+        except (TypeError, ValueError):
+            stage = 0
+        new_stage, due = review.next_review(stage, feedback, date.today())
+        try:
+            db.update_review(target_id, new_stage, due, feedback)
+            db.add_review_log(target_id, feedback)
+        except (NotImplementedError, AttributeError, TypeError):
+            self.lbl_status.setText("复习写回暂不可用（数据层尚未就绪）")
+            return
+        # 本地记录同步，避免为了刷新一条文案再查一次库。
+        record["review_stage"] = new_stage
+        record["review_due"] = due
+        try:
+            record["review_count"] = int(record.get("review_count", 0) or 0) + 1
+        except (TypeError, ValueError):
+            record["review_count"] = 1
+        if (self._current_record is not None
+                and int(self._current_record.get("id", 0) or 0) == target_id):
+            self._current_record = record
+        card = self._cards_by_id.get(target_id)
+        if card is not None:
+            card.record = dict(record)
+        self.detail.set_record(record)
+        self._refresh_stats_label()
+        self.lbl_status.setText(
+            f"已记录「{_FEEDBACK_LABELS[feedback]}」，下次复习：{due}"
+        )
 
     # ------------------------------------------------------------------
     # 以下业务方法一字未改（T04 硬约束）

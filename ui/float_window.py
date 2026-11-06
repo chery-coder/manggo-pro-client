@@ -17,7 +17,7 @@
 from PySide6.QtCore import Qt, QSize, QTimer, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
-    QPushButton, QFrame, QGraphicsDropShadowEffect,
+    QPushButton, QFrame, QGraphicsDropShadowEffect, QComboBox,
 )
 from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument
 import pyperclip
@@ -243,6 +243,31 @@ class FloatResultWindow(QWidget):
         actions.addWidget(self.btn_star)
         self._refresh_star()
 
+        # ---- T04：语速 / 重播 / 词卡 / 润色对比（旧四按钮与精确签名全部保留）----
+        self.cmb_rate = QComboBox(self.card)
+        self.cmb_rate.addItem("正常语速", "normal")
+        self.cmb_rate.addItem("慢速", "slow")
+        self.cmb_rate.addItem("快速", "fast")
+        self.cmb_rate.setFixedWidth(96)
+        self.cmb_rate.setToolTip("朗读语速")
+        actions.addWidget(self.cmb_rate)
+
+        self.btn_replay = QPushButton("重播本句", self.card)
+        self.btn_replay.setStyleSheet(_PILL_QSS)
+        self.btn_replay.clicked.connect(self._on_replay)
+        actions.addWidget(self.btn_replay)
+
+        self.btn_word_card = QPushButton("词卡", self.card)
+        self.btn_word_card.setStyleSheet(_PILL_QSS)
+        self.btn_word_card.clicked.connect(self._on_word_card)
+        actions.addWidget(self.btn_word_card)
+
+        self.btn_polish_diff = QPushButton("润色对比", self.card)
+        self.btn_polish_diff.setStyleSheet(_PILL_QSS)
+        self.btn_polish_diff.setCheckable(True)
+        self.btn_polish_diff.clicked.connect(self._on_polish_diff_clicked)
+        actions.addWidget(self.btn_polish_diff)
+
         actions.addStretch(1)
         self.lbl_engine = QLabel("DeepSeek-V3 · 0.8 s", self.card)
         self.lbl_engine.setStyleSheet(
@@ -250,6 +275,15 @@ class FloatResultWindow(QWidget):
         )
         actions.addWidget(self.lbl_engine)
         card_layout.addLayout(actions)
+
+        # 「来自缓存」/「术语未命中」状态条；默认隐藏，由 set_meta / 流式回调填。
+        self.lbl_meta = QLabel("", self.card)
+        self.lbl_meta.setStyleSheet(
+            f"color: {theme.BRAND_GREEN_DEEP}; font-size: {theme.FS_BADGE}px; "
+            "background: transparent;"
+        )
+        self.lbl_meta.setVisible(False)
+        card_layout.addWidget(self.lbl_meta)
 
         root_layout.addWidget(self.card)
 
@@ -405,3 +439,132 @@ class FloatResultWindow(QWidget):
         if self.current_record_id > 0:
             self.is_starred = db.toggle_star(self.current_record_id)
             self._refresh_star()
+
+    # ---- T04：语速 / 重播 / 词卡 / 润色对比 / 流式 / 元信息 ----
+    def _current_rate(self) -> str:
+        """语速下拉的当前内部值；控件未就绪时回退 normal（老行为）。"""
+        combo = getattr(self, "cmb_rate", None)
+        return str(combo.currentData() or "normal") if combo is not None else "normal"
+
+    def _on_replay(self):
+        """重播本句：带语速朗读，复用 _speak_done 完成态。"""
+        text = self.current_target_text or self.current_source_text
+        if not (text or "").strip() or self._speaking_btn is not None:
+            return
+        self._speaking_btn = self.btn_replay
+        self.btn_replay.setProperty("_orig_text", self.btn_replay.text())
+        self.btn_replay.setText("朗读中…")
+        try:
+            tts_player.speak(
+                text,
+                on_done=lambda: self._speak_done.emit(),
+                rate=self._current_rate(),
+                lang=None,
+            )
+        except TypeError:
+            # 兼容未升级的 TTS：降级为老双参数调用，完成态仍会收掉。
+            tts_player.speak(text, on_done=lambda: self._speak_done.emit())
+
+    def set_meta(self, from_cache: bool = False, glossary_missed=None) -> None:
+        """固定文案「来自缓存」/「术语未命中」（架构 §6.4，逐字一致）。"""
+        parts: list[str] = []
+        if from_cache:
+            parts.append("来自缓存")
+        if glossary_missed:
+            parts.append("术语未命中")
+        label = getattr(self, "lbl_meta", None)
+        if label is None:
+            return
+        label.setText(" · ".join(parts))
+        label.setVisible(bool(parts))
+
+    def append_delta(self, chunk: str) -> None:
+        """P5 流式增量渲染：只追加片段，不重建文档、不写历史。"""
+        if not chunk:
+            return
+        from PySide6.QtGui import QTextCursor
+
+        cursor = self.txt_target.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(chunk)
+        self.txt_target.setTextCursor(cursor)
+        self.current_target_text = self.txt_target.toPlainText()
+
+    def start_stream(self, title: str, source_text: str) -> None:
+        """开始一次流式展示；历史仍由结束时的 display() 统一写入。"""
+        self.current_source_text = source_text or ""
+        self.current_target_text = ""
+        self.txt_source.setPlainText(self.current_source_text)
+        self.txt_target.setPlainText("")
+        self.lbl_title.setText(title)
+        self.set_meta(False, None)
+        self.show()
+
+    def set_word_card_provider(self, provider) -> None:
+        """注入词卡数据源；未注入时按钮只展示本地占位（不发请求）。"""
+        self._word_card_provider = provider
+
+    def show_word_card(self, card: dict) -> None:
+        """B 词卡：JSON 解析失败退化为纯文本显示，绝不抛错（§6.3）。"""
+        text = ""
+        if isinstance(card, dict):
+            text = "\n".join(f"{key}：{value}" for key, value in card.items() if value)
+        elif card:
+            text = str(card)
+        label = getattr(self, "lbl_meta", None)
+        if label is None:
+            return
+        label.setText(text or "暂无词卡信息")
+        label.setVisible(True)
+
+    def _on_word_card(self):
+        """取当前选中的词（或原文首词），经 provider 生成词卡。"""
+        word = (self.txt_target.textCursor().selectedText() or "").strip()
+        if not word:
+            tokens = (self.current_source_text or "").split()
+            word = tokens[0] if tokens else ""
+        if not word:
+            self._flash_button(self.btn_word_card, "请先选中词")
+            return
+        provider = getattr(self, "_word_card_provider", None)
+        card = None
+        if callable(provider):
+            try:
+                card = provider(word)
+            except Exception as e:
+                _log_error("FLOAT", f"词卡生成失败：{e}")
+        self.show_word_card(card or {"词语": word, "说明": "仅大模型通道可用"})
+
+    def show_polish_diff(self, before: str, after: str, edits=None) -> None:
+        """C 润色对比：词级 diff 高亮，修改理由挂在按钮 tooltip 上。"""
+        from html import escape
+        from core.writing_coach import explain_note, word_diff
+
+        parts: list[str] = []
+        for opcode, fragment in word_diff(before or "", after or ""):
+            safe = escape(fragment)
+            if opcode == "insert":
+                parts.append(f'<span style="background:#DCFCE7;color:#166534;">{safe}</span>')
+            elif opcode == "replace":
+                parts.append(f'<span style="background:#FEF3C7;color:#92400E;">{safe}</span>')
+            elif opcode == "delete":
+                parts.append(f'<span style="text-decoration:line-through;color:#991B1B;">{safe}</span>')
+            else:
+                parts.append(safe)
+        self.txt_target.setHtml("".join(parts))
+        note = explain_note(edits or [])
+        self.btn_polish_diff.setToolTip(note or "悬停查看词级修改点说明")
+        self.lbl_meta.setText("词级修改点已高亮（悬停「润色对比」看理由）")
+        self.lbl_meta.setVisible(True)
+
+    def _on_polish_diff_clicked(self):
+        """点一下在「润色对比 / 纯译文」之间切换。"""
+        if not self.current_source_text or not self.current_target_text:
+            return
+        if self.btn_polish_diff.isChecked():
+            self.txt_target.setPlainText(self.current_target_text)
+            self.btn_polish_diff.setChecked(False)
+            self.lbl_meta.setVisible(False)
+            return
+        self.btn_polish_diff.setChecked(True)
+        self.show_polish_diff(self.current_source_text, self.current_target_text)
