@@ -71,15 +71,23 @@ note "arch: $(uname -m)"
 XCODE_VERSION="$(xcodebuild -version 2>/dev/null | head -1 || true)"
 [ -n "$XCODE_VERSION" ] || die "xcodebuild 不可用：这台机器没装 Xcode（只有 CLT 也不行）"
 note "$XCODE_VERSION"
-case "$XCODE_VERSION" in
-    *"Xcode 1"[0-6]*) note "Xcode 大版本在支持范围内（15–16）" ;;
-    *) note "注意：Xcode 版本不在 15–16，若后续步骤报 SDK 相关错误，优先怀疑这里" ;;
+# 只拦"太老"，不拦"太新"：2026-11 实测 Codemagic 的 mac_mini_m2 上是 Xcode 26.6，
+# 构建完全正常（Flutter 3.47.9 已适配）。硬钉 15–16 只会让镜像轮换后误报。
+XCODE_MAJOR="$(printf '%s' "$XCODE_VERSION" | sed -nE 's/^Xcode ([0-9]+).*/\1/p')"
+case "${XCODE_MAJOR:-0}" in
+    ''|*[!0-9]*) note "无法解析 Xcode 主版本，跳过版本检查" ;;
+    *)
+        if [ "$XCODE_MAJOR" -lt 15 ]; then
+            die "Xcode ${XCODE_VERSION} 太老：Flutter 3.47 的 iOS 模板要求 Xcode 15+"
+        fi
+        note "Xcode 主版本 ${XCODE_MAJOR}（≥15，可用）"
+        ;;
 esac
 
-command -v "$FLUTTER" >/dev/null 2>&1 || die "找不到 flutter（$FLUTTER）：把它放进 PATH 或用 FLUTTER= 指定"
+command -v "$FLUTTER" >/dev/null 2>&1 || die "找不到 flutter（${FLUTTER}）：把它放进 PATH 或用 FLUTTER= 指定"
 note "flutter: $("$FLUTTER" --version 2>/dev/null | head -1 | tr -d '\r')"
 note "dart:    $("$FLUTTER" --version 2>/dev/null | sed -n '2p' | tr -d '\r')"
-note "xcodebuild 全量版本：" 
+note "xcodebuild 全量版本："
 xcodebuild -version | sed 's/^/        /'
 
 # ---------------------------------------------------------------------------
@@ -101,7 +109,7 @@ step 3/7 "工程结构自检（Xcode 能不能读懂这个工程）"
     | sed 's/^/        /' || die "xcodebuild -list 失败：Runner.xcodeproj 有问题（先跑完 pub get）"
 for t in Runner ManggoKeyboard; do
     ( cd "$APP_DIR/ios" && xcodebuild -list -project Runner.xcodeproj ) \
-        | grep -qx "        $t" || note "（提示）scheme 列表里没看到 $t，若 build 报 scheme 不存在再看这里"
+        | grep -qx "        $t" || note "（提示）scheme 列表里没看到 ${t}，若 build 报 scheme 不存在再看这里"
 done
 
 # ---------------------------------------------------------------------------
@@ -130,9 +138,9 @@ GOT_BUNDLE="$(plist "$APP" CFBundleIdentifier)"
 GOT_SHORT="$(plist "$APP" CFBundleShortVersionString)"
 GOT_BUILD="$(plist "$APP" CFBundleVersion)"
 GOT_MINOS="$(plist "$APP" MinimumOSVersion)"
-[ "$GOT_BUNDLE" = "$EXPECT_BUNDLE_ID" ] || die "Bundle ID 不符：期望 $EXPECT_BUNDLE_ID，实际 $GOT_BUNDLE"
-[ "$GOT_SHORT" = "$VERSION" ] || die "版本号不符：期望 $VERSION，实际 $GOT_SHORT"
-[ "$GOT_BUILD" = "$BUILD_NUMBER" ] || die "构建号不符：期望 $BUILD_NUMBER，实际 $GOT_BUILD（会被 TestFlight 拒收）"
+[ "$GOT_BUNDLE" = "$EXPECT_BUNDLE_ID" ] || die "Bundle ID 不符：期望 ${EXPECT_BUNDLE_ID}，实际 $GOT_BUNDLE"
+[ "$GOT_SHORT" = "$VERSION" ] || die "版本号不符：期望 ${VERSION}，实际 $GOT_SHORT"
+[ "$GOT_BUILD" = "$BUILD_NUMBER" ] || die "构建号不符：期望 ${BUILD_NUMBER}，实际 ${GOT_BUILD}（会被 TestFlight 拒收）"
 note "Bundle ID : $GOT_BUNDLE"
 note "版本/构建号: $GOT_SHORT ($GOT_BUILD)"
 note "最低系统   : iOS ${GOT_MINOS:-未知}"
@@ -143,7 +151,7 @@ ARCHS="$(lipo -archs "$EXEC" 2>/dev/null || true)"
 note "可执行架构 : ${ARCHS:-未知}"
 case "$ARCHS" in
     *arm64*) : ;;
-    *) die "产物不含 arm64，真机装不上（实际：$ARCHS）" ;;
+    *) die "产物不含 arm64，真机装不上（实际：${ARCHS}）" ;;
 esac
 case "$ARCHS" in
     *x86_64*|*i386*) note "提示：产物含模拟器架构，体积偏大但对真机无害" ;;
@@ -188,7 +196,7 @@ rm -rf "$OUT_DIR/Payload"
 IPA="$OUT_DIR/$IPA_NAME"
 [ -f "$IPA" ] || die "IPA 没生成：$IPA"
 IPA_BYTES="$(/usr/bin/stat -f%z "$IPA")"
-note "IPA：$IPA_NAME（$(awk -v b="$IPA_BYTES" 'BEGIN{printf "%.1f MiB", b/1048576}')）"
+note "IPA：${IPA_NAME}（$(awk -v b="$IPA_BYTES" 'BEGIN{printf "%.1f MiB", b/1048576}')）"
 
 # 自证这个 zip 真是 IPA：顶层必须是 Payload/，且能读到主 Info.plist
 unzip -l "$IPA" | grep -q "Payload/Runner.app/Info.plist" \
