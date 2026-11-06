@@ -603,7 +603,8 @@ class TranslationManager:
                     missed.append(entry.source)
 
         max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
-        if result and len(clean) <= max_chars:
+        # 关闭缓存时连 put 都不调用：零 SQL、零写入尝试（NFR-1 / A9）。
+        if result and self.cache.enabled and len(clean) <= max_chars:
             self.cache.put(
                 key, clean, result,
                 {
