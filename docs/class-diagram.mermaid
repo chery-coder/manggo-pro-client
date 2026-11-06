@@ -1,0 +1,225 @@
+classDiagram
+    class Language {
+        +str code
+        +str name_zh
+        +str prompt_name
+        +str google
+        +str mymemory
+        +str tts
+        +str ocr_model
+        +bool has_spaces
+    }
+    class LanguageTable {
+        +tuple~Language~ LANGUAGES
+        +by_code(code) Language
+        +all_codes() list~str~
+        +channel_code(code, channel) str
+        +prompt_name(code) str
+    }
+    class LangDetect {
+        +detect_language(text) str
+        +script_ratios(text) dict
+    }
+    class Styles {
+        +dict PROMPT_TEMPLATES
+        +dict PROMPT_MIGRATION
+        +normalize_process_name(name) str
+        +resolve_style(process_name, config) str
+        +style_prompt(style_key) str
+        +migrate_prompt(text) str
+    }
+    class Action {
+        <<Enum>>
+        TRANSLATE
+        POLISH
+        SKIP
+        UNSUPPORTED
+    }
+    class Decision {
+        +Action action
+        +str source_lang
+        +str target_lang
+        +str style
+        +str message
+    }
+    class Actions {
+        +decide_action(text, config, process_name) Decision
+    }
+    class GlossaryEntry {
+        +str source
+        +str target
+        +bool case_sensitive
+    }
+    class Glossary {
+        +int version
+        +list~GlossaryEntry~ entries
+    }
+    class GlossaryService {
+        +load_glossary(path) Glossary
+        +save_glossary(path, g)
+        +match_entries(text, g) list
+        +build_glossary_prompt(matched) str
+        +to_csv(g) str
+        +from_csv(text, g) Glossary
+    }
+    class TranslationCache {
+        +get(key) str
+        +put(key, source, target, meta)
+        +clear() int
+        +count() int
+        +evict(limit) int
+    }
+    class CacheKey {
+        +channel_fingerprint(config) str
+        +make_cache_key(text, target_lang, channel, style, version) str
+    }
+    class TranslateResult {
+        +str text
+        +bool from_cache
+        +list~str~ glossary_missed
+        +str channel
+    }
+    class TranslationError {
+        <<Exception>>
+    }
+    class BaseTranslator {
+        <<interface>>
+        +translate(text, source_lang, target_lang) str
+    }
+    class FreeTranslator {
+        +_translate_once(text, sl, tl) str
+    }
+    class LLMTranslator {
+        +translate(text, sl, tl, style, glossary_prompt, action) str
+        +translate_stream(text, on_delta, cancel) str
+        +request_json(prompt) str
+    }
+    class TranslationManager {
+        +dict config
+        +translate_with_meta(text, sl, tl, style, action, on_delta, cancel) TranslateResult
+        +translate(text, sl, tl, style, action) str
+        +translate_to_en(text) str
+        +update_config(new_config)
+    }
+    class HistoryDB {
+        +str db_path
+        +_migrate_v1()
+        +add_record(src, tgt, kind, note, phonetic, pos, example) int
+        +list_records(keyword, only_starred, limit) list~dict~
+        +update_word_fields(id, fields)
+        +update_review(id, stage, due, feedback)
+        +add_review_log(record_id, feedback)
+        +due_records(today) list~dict~
+        +stats_daily(today) dict
+        +cache_get(key) str
+        +cache_put(key, src, tgt, meta)
+        +cache_clear() int
+    }
+    class OCREngine {
+        +recognize_boxes(image) list~OcrRow~
+        +recognize_image(image) str
+        +_engine_kwargs() dict
+        +preload_async()
+    }
+    class OverlayLayout {
+        +merge_lines(rows) list~Paragraph~
+        +estimate_font_size(box_h) int
+        +wrap_text(text, width, measure) list~str~
+        +to_device_rect(rect, dpr) tuple
+        +box_to_screen_rect(box, origin, dpr, screen_origin) tuple
+    }
+    class Review {
+        +tuple REVIEW_STAGES
+        +next_review(stage, feedback, today) tuple
+        +due_cards(records, today) list
+        +make_cloze(record, pool) dict
+        +daily_stats(records, rows, today) dict
+        +streak_days(rows, today) int
+        +review_hint(record, today) str
+    }
+    class Exporter {
+        <<interface>>
+        +str name
+        +str extension
+        +export(records) str
+    }
+    class CSVExporter {
+        +export(records) str
+    }
+    class ModelSpec {
+        +str key
+        +str kind
+        +str url
+        +str sha256
+        +str filename
+    }
+    class DownloadStatus {
+        +str key
+        +DownloadState state
+        +float progress
+        +str message
+        +str local_path
+    }
+    class ModelManager {
+        +register(spec)
+        +status(key) DownloadStatus
+        +ensure(key) str
+        +download(key, on_progress, retries) str
+        +manual_path(key) str
+        +cancel(key)
+    }
+    class BackendRegistry {
+        +register(backend)
+        +unregister(key)
+        +select(key)
+        +active() OfflineBackend
+    }
+    class TTSPlayer {
+        +bool is_speaking
+        +speak(text, on_done, lang, rate)
+        +select_voice(voices, lang) str
+    }
+    class InPlaceReplacer {
+        +decide_action(text, config, process_name) Decision
+        +contains_chinese(text) bool
+        +trigger_triple_space_replace()
+    }
+    class AppCoordinator {
+        +TranslationManager trans_mgr
+        +HistoryDB db
+        +ModelManager offline_mgr
+        +_inplace_translate(text, process_name) str
+        +_handle_screenshot(pil_img)
+        +_on_config_changed(new_cfg)
+    }
+
+    LanguageTable "1" *-- "8" Language
+    Styles ..> LanguageTable : 风格键到提示词
+    Actions ..> LangDetect : 调用
+    Actions ..> Styles : 调用 resolve_style
+    Actions ..> Decision : 产出
+    Decision --> Action
+    Glossary "1" *-- "0..*" GlossaryEntry
+    GlossaryService ..> Glossary : 读写
+    CacheKey ..> Glossary : version 入键
+    TranslationManager "1" *-- "1" BaseTranslator
+    BaseTranslator <|.. FreeTranslator
+    BaseTranslator <|.. LLMTranslator
+    TranslationManager ..> TranslationCache : 前后置
+    TranslationManager ..> GlossaryService : 命中条目
+    TranslationManager ..> TranslateResult : 产出
+    TranslationManager ..> TranslationError : 失败显式化
+    TranslationManager ..> BackendRegistry : 离线路由
+    AppCoordinator "1" *-- "1" TranslationManager
+    AppCoordinator "1" *-- "1" HistoryDB
+    AppCoordinator "1" *-- "1" ModelManager
+    AppCoordinator ..> InPlaceReplacer : 三端接线
+    InPlaceReplacer ..> Actions : 唯一决策入口
+    OCREngine ..> OverlayLayout : 框坐标
+    OCREngine ..> ModelManager : 语言模型
+    HistoryDB "1" *-- "1" TranslationCache : 同库不同表
+    HistoryDB ..> Review : 到期/统计查询
+    CSVExporter ..|> Exporter
+    ModelManager "1" *-- "0..*" ModelSpec
+    ModelManager ..> DownloadStatus : 进度状态
+    BackendRegistry "1" *-- "0..*" ModelManager

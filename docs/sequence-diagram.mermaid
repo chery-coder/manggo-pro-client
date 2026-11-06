@@ -1,0 +1,61 @@
+sequenceDiagram
+    autonumber
+    participant HK as GlobalKeyboardHook
+    participant RP as InPlaceReplacer(Win/Mac/Linux)
+    participant AC as core/actions.py
+    participant LD as core/lang_detect.py
+    participant ST as core/styles.py
+    participant TM as TranslationManager
+    participant TC as TranslationCache
+    participant GL as GlossaryService
+    participant LT as LLMTranslator
+    participant DB as HistoryDB
+    participant UI as FloatResultWindow
+
+    HK->>RP: trigger_triple_space_replace()
+    RP->>RP: 抓选区 → clean_text
+    RP->>RP: _fg_process_name(pid) → process_name（仅 Windows）
+    Note over RP: 进程名只在本次函数栈内使用<br/>不写日志 / 历史 / payload（NFR-2）
+    RP->>AC: decide_action(clean_text, config, process_name)
+    AC->>LD: detect_language(clean_text)
+    LD-->>AC: "zh-CN" / "en" / "ja" / "und"
+    AC->>ST: resolve_style(process_name, config)
+    ST-->>AC: style_key（不含进程名）
+    AC-->>RP: Decision(action, source_lang, target_lang, style, message)
+
+    alt Action.UNSUPPORTED / SKIP
+        RP->>UI: notify("当前语言不在支持范围")
+        RP->>RP: 按 Right 收起选区，不发请求
+    else Action.TRANSLATE / POLISH
+        RP->>TM: translate_with_meta(text, src, tgt, style, action)
+        TM->>TC: make_cache_key(text, tgt, channel, style, glossary.version)
+        TC-->>TM: cache_key
+        TM->>TC: get(cache_key)（cache_enabled=false 时直接返回 None）
+        alt 命中缓存
+            TC-->>TM: target_text
+            TM-->>RP: TranslateResult(text, from_cache=True)
+            Note over UI: 显示「来自缓存」，不算静默回退
+        else 未命中
+            TM->>GL: match_entries(text, glossary)
+            GL-->>TM: 命中条目（仅本次命中的进 prompt）
+            alt 通道 = LLM 且 llm_stream_enabled
+                TM->>LT: translate_stream(text, on_delta, cancel)
+                loop 每个 SSE 块
+                    LT-->>UI: on_delta(增量文本)
+                end
+                LT-->>TM: 完整文本
+            else 免费通道 / 流式关闭
+                TM->>LT: translate(text, style, glossary_prompt, action)
+                LT-->>TM: 完整文本
+            end
+            alt 免费通道且指定译法未出现在译文
+                TM-->>UI: 提示「术语未命中」，译文原样返回（不改写）
+            end
+            TM->>TC: put(cache_key, 完整文本)（失败/中断/超长不写）
+            TM-->>RP: TranslateResult(text, from_cache=False)
+        end
+        RP->>RP: 校验：为空 / 与原文相同 → 放弃并按 Right 收起
+        RP->>RP: 前台窗口未变 → Ctrl/Cmd+V 就地替换
+        RP->>DB: add_record(..., note=讲解)（C 的润色讲解写 note）
+        RP->>UI: display(结果 / 来自缓存 / 术语未命中)
+    end
