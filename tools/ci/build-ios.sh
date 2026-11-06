@@ -190,6 +190,9 @@ IPA_NAME="ManggoPro-${VERSION}-${BUILD_NUMBER}-ios-unsigned.ipa"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/Payload"
 cp -R "$APP" "$OUT_DIR/Payload/"
+# 先在磁盘上落一次判据：zip 之前这里就是 ground truth，比事后翻 zip 清单可靠。
+[ -f "$OUT_DIR/Payload/Runner.app/PlugIns/ManggoKeyboard.appex/Info.plist" ] \
+    || die "复制到 Payload 之后键盘扩展不见了：cp -R 没把 PlugIns 带过来"
 ( cd "$OUT_DIR" && zip -qry "$IPA_NAME" Payload )
 rm -rf "$OUT_DIR/Payload"
 
@@ -198,11 +201,22 @@ IPA="$OUT_DIR/$IPA_NAME"
 IPA_BYTES="$(/usr/bin/stat -f%z "$IPA")"
 note "IPA：${IPA_NAME}（$(awk -v b="$IPA_BYTES" 'BEGIN{printf "%.1f MiB", b/1048576}')）"
 
-# 自证这个 zip 真是 IPA：顶层必须是 Payload/，且能读到主 Info.plist
-unzip -l "$IPA" | grep -q "Payload/Runner.app/Info.plist" \
-    || die "IPA 结构不对：缺少 Payload/Runner.app/Info.plist"
-unzip -l "$IPA" | grep -q "Payload/Runner.app/PlugIns/ManggoKeyboard.appex" \
-    || die "IPA 结构不对：键盘扩展没进 Payload"
+# 自证这个 zip 真是 IPA。
+# 注意：清单必须先落到变量再 grep，不能 `unzip -l | grep -q`——`grep -q` 命中即退出，
+# unzip 会被 SIGPIPE 打断返回 141，加上 pipefail 整条管道就算失败，
+# 于是"文件明明在"也会报结构不对（build-deb-linux.sh 里踩过同一个坑）。
+LISTING="$(unzip -l "$IPA")"
+printf '%s\n' "$LISTING" | grep "Payload/Runner.app/Info.plist" >/dev/null || {
+    printf '%s\n' "$LISTING" | head -20
+    die "IPA 结构不对：缺少 Payload/Runner.app/Info.plist"
+}
+# 扩展是目录，zip 存的名字带尾斜杠，这里只匹配到 .appex 为止，避免格式细节。
+printf '%s\n' "$LISTING" | grep "ManggoKeyboard.appex" >/dev/null || {
+    printf '        实际 PlugIns 条目：\n'
+    printf '%s\n' "$LISTING" | grep -i "PlugIns" | sed 's/^/          /' || note "（一条 PlugIns 条目都没有）"
+    die "IPA 结构不对：键盘扩展没进 Payload"
+}
+note "条目数      : $(printf '%s\n' "$LISTING" | tail -1 | awk '{print $(NF-1)}')"
 
 # ---------------------------------------------------------------------------
 step 7/7 "摘要与产物清单"
