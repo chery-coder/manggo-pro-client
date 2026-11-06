@@ -2,8 +2,10 @@
 现代化划词/截图翻译悬浮结果卡片（设计稿页 6：紧凑单行译文卡）。
 
 展示层改造约定：
-- 紧凑 380×160、16px 圆角、投影、**无原文区**（``txt_source`` 实例保留
-  但不加入布局，``display()`` 里的 ``setPlainText`` / ``db.add_record`` 一行不动）。
+- 默认宽 520、高度按译文排版自适应（下限 200 / 上限 460）、16px 圆角、投影、
+  **无原文区**（``txt_source`` 实例保留但不加入布局，``display()`` 里的
+  ``setPlainText`` / ``db.add_record`` 一行不动）。
+  旧的固定 380×160 实测偏小，长译文两行就被挤到滚动条，故改为自适应。
 - 三枚浅灰全圆角胶囊分别接**现有** ``_on_speak`` / ``_on_copy`` /
   ``_toggle_star``；``_flash_button`` 按压与完成态反馈不丢。
 - 四个旧小按钮实例（``btn_speak_src`` / ``btn_copy_src`` /
@@ -17,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QFrame, QGraphicsDropShadowEffect,
 )
-from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication
+from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument
 import pyperclip
 
 from ui import theme
@@ -78,6 +80,14 @@ QPushButton:pressed {{
 }}
 """
 
+# 结果卡片尺寸：宽度固定，高度由 ``_fit_height()`` 按译文排版自适应。
+# 旧的 380×160 实测偏小（用户反馈「截图翻译窗口太小了」），放大到 520 宽，
+# 并给短译文留舒适下限、给长译文设上限（超出部分交给正文滚动条）。
+FLOAT_W = 520
+FLOAT_MIN_W = 420
+FLOAT_MIN_H = 200
+FLOAT_MAX_H = 460
+
 
 class FloatResultWindow(QWidget):
     _speak_done = Signal()
@@ -90,9 +100,9 @@ class FloatResultWindow(QWidget):
             Qt.Tool
         )
         self.setAttribute(Qt.WA_TranslucentBackground)
-        # 页 6：紧凑单行译文卡；无边框窗口不再放 QSizeGrip。
-        self.resize(380, 160)
-        self.setMinimumSize(340, 140)
+        # 无边框窗口不再放 QSizeGrip；每次 display() 会按译文量重设高度。
+        self.resize(FLOAT_W, FLOAT_MIN_H)
+        self.setMinimumSize(FLOAT_MIN_W, FLOAT_MIN_H)
         self._drag_pos = None
 
         self.current_source_text = ""
@@ -160,6 +170,7 @@ class FloatResultWindow(QWidget):
         btn_close.setFixedSize(20, 20)
         btn_close.setFlat(True)
         btn_close.setToolTip("关闭")
+        btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.setStyleSheet(
             f"QPushButton {{ border: none; background: transparent; border-radius: 10px; }}"
             f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; }}"
@@ -241,6 +252,25 @@ class FloatResultWindow(QWidget):
         card_layout.addLayout(actions)
 
         root_layout.addWidget(self.card)
+
+    def _fit_height(self, text: str) -> int:
+        """按译文在当前卡片宽度下的排版高度推算窗口高度。
+
+        用独立 ``QTextDocument`` 做布局，不依赖尚未显示的 ``QTextEdit`` 几何；
+        短译文不低于 ``FLOAT_MIN_H``，长译文封顶 ``FLOAT_MAX_H``，超出部分
+        由正文自带的自绘滚动条接管，避免把窗口撑到屏幕外。
+        """
+        # 可用正文宽 = 卡片宽 - root 边距(10*2) - card 边距(16*2) - 滚动条(12)
+        avail_w = FLOAT_W - 10 * 2 - 16 * 2 - 12
+        doc = QTextDocument()
+        doc.setDefaultFont(self.txt_target.font())
+        doc.setTextWidth(max(80, avail_w))
+        doc.setPlainText(text or "")
+        body_h = doc.size().height()
+        # 固定框架：root 20 + card 24 + 两处 spacing 16 + 标题行 ~20 + 操作行 ~26
+        chrome_h = 20 + 24 + 16 + 20 + 26
+        wanted = int(body_h + chrome_h + 12)
+        return max(FLOAT_MIN_H, min(FLOAT_MAX_H, wanted))
 
     # ---- 按钮反馈：复制要有“已复制”，朗读要有进行态 ----
     # 此前四个小按钮点了之后界面毫无变化（样式无 :hover/:pressed、
@@ -327,6 +357,10 @@ class FloatResultWindow(QWidget):
 
         # 记录到 SQLite 数据库
         self.current_record_id = db.add_record(source_text, target_text, source_type=source_type)
+
+        # 按译文量长高/收短，必须在下面的边界钳制与 move() 之前完成，
+        # 否则定位仍按旧尺寸算，会贴着屏幕右下角被裁。
+        self.resize(FLOAT_W, self._fit_height(target_text))
 
         # 智能跟随鼠标光标位置弹出
         cursor_pos = QCursor.pos()

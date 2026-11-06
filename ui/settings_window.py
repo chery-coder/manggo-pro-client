@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QComboBox, QSpinBox, QSlider, QPushButton, QCheckBox, QFrame,
     QTextEdit, QStackedWidget, QListWidget, QListWidgetItem,
-    QGraphicsDropShadowEffect, QScrollArea, QSizePolicy, QListView,
+    QGraphicsDropShadowEffect, QScrollArea, QSizePolicy, QListView, QLayout,
     QButtonGroup, QRadioButton, QTextBrowser,
 )
 from PySide6.QtGui import QFont, QIcon, QColor, QPainter, QPixmap
@@ -553,8 +553,10 @@ _NAV_ITEMS: list[tuple[str, str, str, str]] = [
     ("info", "关于与在线更新", "SHA256 安全校验 · 自动更新", _NAV_BLUE),
 ]
 
-# 3 张服务商卡：preset_key 必须与 PRESETS 的 key 精确一致，
+# 服务商卡：preset_key 必须与 PRESETS 的 key 精确一致，
 # 供 _on_provider_selected() 反查 cmb_preset.setCurrentIndex() → 既有 _apply_preset()。
+# 卡片放进横向滑动条（_HScrollArea），选项多于可视宽度即出现滚动条；
+# 下方补了 DeepSeek-R1 / OpenAI 两张（PRESETS 里本就有，之前没收进卡片）。
 _PROVIDERS: list[tuple[str, str, str, str, str]] = [
     ("DeepSeek V3 / R1", "极高性价比与卓越的中文润色质量", "186ms",
      "bolt", "DeepSeek (官方)"),
@@ -562,7 +564,23 @@ _PROVIDERS: list[tuple[str, str, str, str, str]] = [
      "diamond", "通义千问 (DashScope)"),
     ("Ollama 本地", "本地离线运行，数据不出设备，零 API 成本", "—",
      "terminal", "本地 Ollama (Qwen2.5)"),
+    ("DeepSeek-R1 推理版", "深度推理，复杂长句翻译更稳", "—",
+     "bolt", "DeepSeek-R1 (推理版)"),
+    ("OpenAI GPT-4o", "全球通用模型，多语言质量稳定", "—",
+     "sparkle", "OpenAI (GPT-4o-mini)"),
 ]
+
+
+class _HScrollArea(QScrollArea):
+    """横向卡片滑动条：竖向滚轮转成横向滚动（触控板左右滑原样处理）。"""
+
+    def wheelEvent(self, event):  # noqa: N802
+        if event.angleDelta().x() == 0 and event.angleDelta().y() != 0:
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - event.angleDelta().y())
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
 
 class NavItemWidget(QWidget):
@@ -714,9 +732,27 @@ QWidget#NavItemText {{ background: transparent; border: none; }}
 QLabel#NavItemIcon {{ background: transparent; border: none; }}
 QFrame#GeneralCard, QFrame#ConnCard, QFrame#AboutCard,
 QFrame#PlaceholderCard, QFrame#HotkeyCard, QFrame#TriggerCard,
-QFrame#ProviderRow, QWidget#AdvancedPane {{
+QWidget#AdvancedPane {{
     background-color: transparent;
     border: none;
+}}
+QScrollArea#ProviderScroll {{ background: transparent; border: none; }}
+QScrollArea#ProviderScroll QWidget#ProviderScrollContent {{ background: transparent; }}
+QScrollArea#ProviderScroll QScrollBar:horizontal {{
+    height: 8px;
+    background: {P['surface_muted']};
+    border-radius: 4px;
+    /* 上边距拉开与卡片的竖向间隙；左右内缩，不让轨道贴到卡片边缘 */
+    margin: 8px 6px 2px 6px;
+}}
+QScrollArea#ProviderScroll QScrollBar::handle:horizontal {{
+    background: {theme.SECONDARY};
+    border-radius: 4px;
+    min-width: 40px;
+}}
+QScrollArea#ProviderScroll QScrollBar::add-page:horizontal,
+QScrollArea#ProviderScroll QScrollBar::sub-page:horizontal {{
+    background: transparent;
 }}
 QFrame#GeneralCard, QFrame#ConnCard, QFrame#AboutCard,
 QFrame#PlaceholderCard, QFrame#HotkeyCard, QFrame#TriggerCard {{
@@ -1519,29 +1555,51 @@ QLabel#AppName {{
         l.setContentsMargins(24, 20, 24, 20)
         l.setSpacing(14)
 
-        # 服务商卡片区
+        # 服务商卡片区：横向滑动条。卡片固定宽度，不挤压/截断，
+        # 选项多于可视宽度时自动出现横向滚动条（鼠标滚轮亦可横向滑动）。
         l.addWidget(make_section_bar("预设 AI 翻译通道服务商"))
-        provider_row = QFrame(container)
-        provider_row.setObjectName("ProviderRow")
-        pr_layout = QHBoxLayout(provider_row)
-        pr_layout.setContentsMargins(0, 0, 0, 0)
-        pr_layout.setSpacing(12)
+        provider_scroll = _HScrollArea(container)
+        provider_scroll.setObjectName("ProviderScroll")
+        # widgetResizable=False：内容保持自身宽度（各卡固定宽之和），比视口宽时由
+        # 内部横向滚动条接管；若为 True 会把内容压成视口宽、卡片被挤扁且无滚动。
+        provider_scroll.setWidgetResizable(False)
+        provider_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        provider_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        provider_scroll.setFrameShape(QFrame.NoFrame)
+        # 横向撑满父容器：min width 0 允许被父布局压到视口宽（否则卡片固定宽会撑破
+        # 父容器、直接被窗口边缘裁掉）；竖向固定一卡高度，避免卡片被纵向裁切。
+        provider_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # 高度留出“卡片下方 → 滚动条”的间隙（见下方 QSS 的 scrollbar margin-top），
+        # 否则滚动条会紧贴卡片底部。
+        provider_scroll.setFixedHeight(128)
+        provider_scroll.setMinimumWidth(0)
+
+        scroll_content = QWidget(provider_scroll)
+        scroll_content.setObjectName("ProviderScrollContent")
+        scroll_layout = QHBoxLayout(scroll_content)
+        # 左右 14px 内边距：首/末张卡片与滚动条左右两端不贴边；
+        # 上下留白让卡片与底部滚动条之间有明显间隙。
+        scroll_layout.setContentsMargins(14, 10, 14, 10)
+        scroll_layout.setSpacing(12)
 
         self._provider_cards = []
         for title, subtitle, latency, icon_kind, preset_key in _PROVIDERS:
             card = make_provider_card(
                 title, subtitle, latency,
-                icon_kind=icon_kind, preset_key=preset_key, parent=provider_row,
+                icon_kind=icon_kind, preset_key=preset_key, parent=scroll_content,
             )
+            card.setFixedWidth(240)
             card.setCursor(Qt.PointingHandCursor)
             # 卡片内的 QLabel 对鼠标透明，让点击事件落到 card 上，
             # 再由 SettingsWindow.eventFilter 接住（QFrame 无 clicked 信号）。
             for child in card.findChildren(QWidget):
                 child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             card.installEventFilter(self)
-            pr_layout.addWidget(card, 1)
+            scroll_layout.addWidget(card)
             self._provider_cards.append(card)
-        l.addWidget(provider_row)
+
+        provider_scroll.setWidget(scroll_content)
+        l.addWidget(provider_scroll)
 
         # cmb_engine / cmb_preset：实例与 addItems 内容一字不改，仅隐藏。
         # _load_values / _gather_config / _apply_preset 仍靠它们取值、填值。
