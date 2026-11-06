@@ -33,6 +33,9 @@ class SnippingWidget(QWidget):
         # 二者都在 paintEvent 里计算，坐标与 mousePressEvent 同为窗口逻辑坐标。
         self._pending_rect = QRect()
         self._action_rects = {}
+        # 自绘胶囊不是 QWidget，无法各自 setCursor；由窗口级 mouseMoveEvent
+        # 依据命中矩形在「框选十字 / 按钮手型」之间切换，并驱动 hover 高亮。
+        self._hover_action = ""
 
     def start_snipping(self):
         # 获取覆盖所有屏幕的整体虚拟矩形
@@ -62,6 +65,9 @@ class SnippingWidget(QWidget):
         self.is_snipping = False
         self._pending_rect = QRect()
         self._action_rects.clear()
+        # 每次进入遮罩都复位：上一次若停在按钮上收的手型不能残留。
+        self._hover_action = ""
+        self.setCursor(Qt.CrossCursor)
 
         if IS_MAC:
             # 不用原生全屏：它会新建 Space，遮罩关闭后应用会被留在
@@ -300,20 +306,25 @@ class SnippingWidget(QWidget):
                                 bar_h / 2.0, bar_h / 2.0)
 
         lx, ly = bar_x + outer_pad, bar_y + outer_pad
-        # 左胶囊：白底细边灰字
-        painter.setBrush(QColor("#FFFFFF"))
-        edge = QPen(QColor(theme.BORDER), 1, Qt.SolidLine)
+        # 左胶囊：白底细边灰字；hover 时转浅绿底 + 绿边 + 深绿字。
+        hover_cancel = self._hover_action == "cancel"
+        painter.setBrush(QColor(theme.BRAND_GREEN_SOFT if hover_cancel else "#FFFFFF"))
+        edge = QPen(QColor(theme.BRAND_GREEN_BORDER if hover_cancel else theme.BORDER),
+                    1, Qt.SolidLine)
         painter.setPen(edge)
         painter.drawRoundedRect(lx, ly, left_w, pill_h,
                                 pill_h / 2.0, pill_h / 2.0)
-        painter.setPen(QColor(theme.SECONDARY))
+        painter.setPen(QColor(theme.BRAND_GREEN_DEEP if hover_cancel else theme.SECONDARY))
         painter.setFont(font)
         painter.drawText(QRect(lx, ly, left_w, pill_h), Qt.AlignCenter, left_text)
 
-        # 右胶囊：BRAND_GREEN_DEEP 实底白字
+        # 右胶囊：BRAND_GREEN_DEEP 实底白字；hover 时提亮一档，形成按压前的反馈。
+        hover_confirm = self._hover_action == "confirm"
         rx = lx + left_w + gap
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(theme.BRAND_GREEN_DEEP))
+        painter.setBrush(QColor(
+            theme.BRAND_GREEN_DARK if hover_confirm else theme.BRAND_GREEN_DEEP
+        ))
         painter.drawRoundedRect(rx, ly, right_w, pill_h,
                                 pill_h / 2.0, pill_h / 2.0)
         painter.setPen(QColor("#FFFFFF"))
@@ -334,11 +345,17 @@ class SnippingWidget(QWidget):
                 return key
         return ""
 
+    def _reset_cursor(self) -> None:
+        """退出本次截图时复位 hover 与光标，避免手型残留到下一次框选。"""
+        self._hover_action = ""
+        self.setCursor(Qt.CrossCursor)
+
     def _cancel_snipping(self) -> None:
         """取消：清状态并隐藏，不发射信号（与旧右键 / Esc 行为一致）。"""
         self.is_snipping = False
         self._pending_rect = QRect()
         self._action_rects.clear()
+        self._reset_cursor()
         self.hide()
 
     def mousePressEvent(self, event):
@@ -364,8 +381,19 @@ class SnippingWidget(QWidget):
             self._cancel_snipping()
 
     def mouseMoveEvent(self, event):
+        pos = event.pos()
+        # 待确认态下两枚胶囊是纯自绘矩形，不是 QWidget，Qt 不会自动给它们
+        # 切光标。默认整窗是 CrossCursor，若不在这里接管，鼠标压在
+        # 「识别并翻译 / 取消」上仍是十字（用户实测反馈）。
+        hit = self._hit_action(pos) if not self._pending_rect.isEmpty() else ""
+        if hit != self._hover_action:
+            self._hover_action = hit
+            self.update()  # 重绘操作条，让 hover 高亮跟随鼠标
+        want = Qt.PointingHandCursor if hit else Qt.CrossCursor
+        if self.cursor().shape() != want:
+            self.setCursor(want)
         if self.is_snipping:
-            self.end_point = event.pos()
+            self.end_point = pos
             self.update()
 
     def mouseReleaseEvent(self, event):
@@ -381,6 +409,7 @@ class SnippingWidget(QWidget):
                 self.setFocus()
             else:
                 # 选区过小：与旧行为一致，直接隐藏且不发射信号。
+                self._reset_cursor()
                 self.hide()
 
     def keyPressEvent(self, event):
@@ -401,6 +430,7 @@ class SnippingWidget(QWidget):
         select_rect = self._pending_rect
         self._pending_rect = QRect()
         self._action_rects.clear()
+        self._reset_cursor()
         self.hide()
 
         if select_rect.width() <= 10 or select_rect.height() <= 10:
