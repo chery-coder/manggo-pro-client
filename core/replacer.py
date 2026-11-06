@@ -13,6 +13,8 @@ import pyperclip
 
 from core.logging import info as _log_info, warning as _log_warning, debug as _log_debug
 from core.platform import IS_WINDOWS
+from core.actions import Action, decide_action
+from core.styles import resolve_style
 
 def _log(msg: str):
     _log_info("REPLACER", msg)
@@ -325,13 +327,30 @@ class InPlaceReplacer:
     """
     就地转译替换器
     """
-    def __init__(self, translate_func: Callable[[str], str], notify_callback: Optional[Callable[[str, str], None]] = None):
+    def __init__(self, translate_func: Callable[[str], str], notify_callback: Optional[Callable[[str, str], None]] = None, config: dict | None = None):
         self.translate_func = translate_func
         self.notify_callback = notify_callback
+        # 运行期配置：动作判定（decide_action）与进程名→风格解析都读它；
+        # 设置页保存后由 AppCoordinator._on_config_changed 同步新字典。
+        self.config = config or {}
+        # 本次流程解析出的风格键（不含进程名），供翻译入口换提示词模板。
+        self.last_style = ""
         self.is_busy = False
 
     def contains_chinese(self, text: str) -> bool:
         return bool(re.search(r'[\u4e00-\u9fa5]', text))
+
+    def _is_translatable(self, text: str, process_name: str = "") -> bool:
+        """判定选区文本是否值得翻译：SKIP / 不支持语言一律放弃。
+
+        判定唯一来源是 core.actions.decide_action（FR-1），三端不复制
+        语言表；进程名只在该函数内部交给 resolve_style 换成风格键，
+        绝不写进日志 / 历史 / 请求 messages（NFR-2）。
+        """
+        if not text:
+            return False
+        decision = decide_action(text, self.config, process_name)
+        return decision.action in (Action.TRANSLATE, Action.POLISH)
 
     def trigger_triple_space_replace(self):
         """
@@ -364,6 +383,10 @@ class InPlaceReplacer:
             pid = wintypes.DWORD()
             fg_thread = user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
             _log(f"Triggered! Foreground: class='{cls_buf.value}', hwnd={fg:#x}, pid={pid.value}")
+            # 进程名只在本函数栈内换风格键：resolve_style 之外绝不外泄，
+            # 不进 _log / 历史记录 / 请求 messages（NFR-2）。
+            process_name = _fg_process_name(pid.value) if IS_WINDOWS else ""
+            self.last_style = resolve_style(process_name, self.config)
 
             # 黑名单先行：在发任何按键、碰剪贴板之前就拦下来。
             if _is_blacklisted_window(fg, cls_buf.value, pid.value, fg_thread):
@@ -409,17 +432,20 @@ class InPlaceReplacer:
             _send_ctrl_c()
             captured_all = _wait_for_clipboard_change(old_seq, timeout=0.35)
             _log(f"Strategy 2 (Ctrl+A) captured {len(captured_all) if captured_all else 0} chars")
-            if captured_all and self.contains_chinese(captured_all) and len(captured_all) < 2000:
+            if captured_all and self._is_translatable(captured_all, process_name) and len(captured_all) < 2000:
                 captured = captured_all
 
             last_flow_seq = user32.GetClipboardSequenceNumber()
             clean_text = captured.strip() if captured else ""
-            _log(f"Final clean_text: {len(clean_text)} chars, has_chinese={self.contains_chinese(clean_text)}")
+            decision = decide_action(clean_text, self.config, process_name)
+            _log(f"Final clean_text: {len(clean_text)} chars, action={decision.action.value}")
 
-            # 2. 校验是否需要翻译
-            if not clean_text or not self.contains_chinese(clean_text):
+            # 2. 校验是否需要翻译：SKIP / 不支持语言直接按 Right 收起选区；
+            # 下方的「译文为空或与原文相同」闭环同样兜住跳过动作，
+            # 全程不改写用户内容（NFR-10）。
+            if not clean_text or decision.action not in (Action.TRANSLATE, Action.POLISH):
                 _press_key(VK_RIGHT)
-                _log("Aborted: clean_text empty or contains no Chinese")
+                _log("Aborted: clean_text empty or action is skip/unsupported")
                 return
 
             # 3. 调用翻译 (保持前台焦点稳定，绝不弹出夺焦 Toast 弹窗)

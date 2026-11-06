@@ -26,7 +26,9 @@ class ThemePressedStateTest(unittest.TestCase):
 class TtsStateTest(unittest.TestCase):
     def test_speak_callback_and_counter(self):
         tts = _read("core", "tts.py")
-        self.assertIn("def speak(self, text: str, on_done=None)", tts)
+        self.assertIn("def speak(self, text: str", tts)
+        self.assertIn("lang=None", tts)
+        self.assertIn("rate=None", tts)
         self.assertIn("def is_speaking(self)", tts)
         self.assertIn("def _speak_locked(self, text: str)", tts)
 

@@ -48,6 +48,7 @@ _stage("import-win32-done")
 from core.hotkeys import normalize_hotkeys
 _stage("import-hotkeys-done")
 from core.translator import TranslationManager
+from core.actions import Action, decide_action
 _stage("import-translator-done")
 from core.replacer import InPlaceReplacer, _send_ctrl_c_input, _release_modifiers, VK_MENU, VK_CONTROL, VK_SHIFT
 from core.autostart import is_autostart_enabled, set_autostart_enabled
@@ -196,20 +197,25 @@ class AppCoordinator(QObject):
         threading.Thread(target=_warm_ocr_later, daemon=True).start()
 
         # 4. 就地替换引擎 (三次空格)：macOS 用 Cmd 系，Linux 用 Ctrl 系。
+        # T03：三端统一接 _inplace_translate（按 decide_action 分发），
+        # 并把同一份运行期 config 交给 replacer 做动作/风格判定。
         if IS_MAC:
             self.replacer = MacReplacer(
-                translate_func=self.trans_mgr.translate_to_en,
-                notify_callback=self._notify_bridge
+                translate_func=self._inplace_translate,
+                notify_callback=self._notify_bridge,
+                config=self.config,
             )
         elif IS_LINUX:
             self.replacer = LinuxReplacer(
-                translate_func=self.trans_mgr.translate_to_en,
-                notify_callback=self._notify_bridge
+                translate_func=self._inplace_translate,
+                notify_callback=self._notify_bridge,
+                config=self.config,
             )
         else:
             self.replacer = InPlaceReplacer(
-                translate_func=self.trans_mgr.translate_to_en,
-                notify_callback=self._notify_bridge
+                translate_func=self._inplace_translate,
+                notify_callback=self._notify_bridge,
+                config=self.config,
             )
 
         # 5. 全局键盘热键监听：Windows 用低级钩子（4 个组合键），
@@ -294,6 +300,42 @@ class AppCoordinator(QObject):
             model = self.config.get("llm_model", "") or ""
             return f"大模型 ({model})" if model else "大模型通道"
         return "内置极速通道"
+
+    def _inplace_translate(self, text: str, process_name: str = "") -> str:
+        """三次空格就地转译的唯一入口：先判定动作，再按动作分发翻译。
+
+        ``process_name`` 只交给 ``decide_action`` 内部的 ``resolve_style``
+        换风格键，绝不写进日志、历史或请求 messages（NFR-2）。SKIP /
+        UNSUPPORTED 一律返回原文，由三端 replacer 的「译文与原文相同 →
+        按 Right 收起选区」闭环收尾，绝不改写用户内容（NFR-10）。
+        """
+        decision = decide_action(text, self.config, process_name)
+        self.last_inplace_result = None
+        self.last_inplace_from_cache = False
+        self.last_inplace_action = decision.action.value
+        if decision.action in (Action.SKIP, Action.UNSUPPORTED):
+            # 提示只走通知，绝不作为「译文」回到输入框。
+            self.notify_signal.emit("failed", decision.message)
+            return text
+        # 实际三次空格链路里 replacer 只回传文本：它在本次流程开头已把
+        # 进程名交给 resolve_style 换成风格键并记在 last_style（不含进程名）。
+        style = decision.style
+        replacer = getattr(self, "replacer", None)
+        if not process_name and replacer is not None:
+            style = getattr(replacer, "last_style", "") or style
+        action = "polish" if decision.action == Action.POLISH else "translate"
+        result = self.trans_mgr.translate_with_meta(
+            text,
+            source_lang=decision.source_lang,
+            target_lang=decision.target_lang,
+            style=style,
+            action=action,
+        )
+        # from_cache / channel / glossary_missed 留给 UI 标注「来自缓存」等
+        # 状态（T04 接线）；本批不改任何窗口，也不在这里弹缓存提示。
+        self.last_inplace_result = result
+        self.last_inplace_from_cache = bool(result.from_cache)
+        return result.text
 
     def _bind_signals(self):
         # 基础信号槽连接
@@ -638,6 +680,10 @@ class AppCoordinator(QObject):
     def _on_config_changed(self, new_cfg: dict):
         self.config = new_cfg
         self.trans_mgr.update_config(new_cfg)
+        # T03：三端 replacer 共用同一份运行期 config，动作判定与
+        # 进程名→风格表在设置保存后立即生效（FR-1）。
+        if hasattr(self, "replacer") and hasattr(self.replacer, "config"):
+            self.replacer.config = new_cfg
         self.hook.max_interval = new_cfg.get("max_interval_ms", 750) / 1000.0
         # 组合键改动即时生效：只重建判定表，不用重启钩子线程；
         # 钩子暂停中（托盘暂停）改的键，恢复时按新表工作。

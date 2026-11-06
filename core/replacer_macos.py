@@ -38,6 +38,8 @@ from core.hook_macos import (
     post_shift_cmd_left,
 )
 from core.logging import debug as _log_debug, error as _log_error, info as _log_info
+from core.actions import Action, decide_action
+from core.styles import resolve_style
 
 
 class MacReplacer:
@@ -47,13 +49,31 @@ class MacReplacer:
         self,
         translate_func: Callable[[str], str],
         notify_callback: Optional[Callable[[str, str], None]] = None,
+        config: dict | None = None,
     ):
         self.translate_func = translate_func
         self.notify_callback = notify_callback
+        # 运行期配置：动作判定（decide_action）与风格解析都读它；
+        # 设置页保存后由 AppCoordinator._on_config_changed 同步新字典。
+        self.config = config or {}
+        # macOS 无前台进程名能力，风格键只来自全局默认设置。
+        self.last_style = ""
         self.is_busy = False
 
     def contains_chinese(self, text: str) -> bool:
         return bool(re.search(r"[\u4e00-\u9fa5]", text))
+
+    def _is_translatable(self, text: str, process_name: str = "") -> bool:
+        """判定选区文本是否值得翻译：SKIP / 不支持语言一律放弃。
+
+        判定唯一来源是 core.actions.decide_action（FR-1），进程名只在该
+        函数内部交给 resolve_style 换风格键，绝不写进日志 / 历史 / 请求
+        messages（NFR-2）；macOS 一律传空串。
+        """
+        if not text:
+            return False
+        decision = decide_action(text, self.config, process_name)
+        return decision.action in (Action.TRANSLATE, Action.POLISH)
 
     def trigger_triple_space_replace(self):
         if self.is_busy:
@@ -98,6 +118,9 @@ class MacReplacer:
         original_clipboard = ""
         have_backup = False
         last_flow_clipboard = ""
+        # macOS 无前台进程名能力：传空串，风格只用全局默认（架构 §6.8）。
+        process_name = ""
+        self.last_style = resolve_style(process_name, self.config)
         try:
             time.sleep(0.04)
             # 静默路径优先：AX 直接读写焦点元素，不发 Cmd 组合键、不动
@@ -107,7 +130,8 @@ class MacReplacer:
             try:
                 from core import ax_macos
                 ax_result = ax_macos.try_replace_focused(
-                    self.translate_func, self.contains_chinese)
+                    self.translate_func,
+                    lambda value: self._is_translatable(value, process_name))
                 if ax_result is True:
                     _log_info("REPLACER", "mac replace done via AX (silent path)")
                     return
@@ -159,7 +183,7 @@ class MacReplacer:
             # 全文抓取必须至少覆盖行抓取的结果：个别应用（Typora
             # 实测）的 Cmd+A 复制会给出 1 个字符的残缺结果，短于行
             # 结果时不可信，宁可走行策略。
-            if captured_all and len(captured_all) >= len(captured) and self.contains_chinese(captured_all):
+            if captured_all and len(captured_all) >= len(captured) and self._is_translatable(captured_all, process_name):
                 if len(captured_all) < 2000:
                     captured = captured_all
                     use_all = True
@@ -174,9 +198,10 @@ class MacReplacer:
                     return
 
             clean_text = captured.strip() if captured else ""
-            if not clean_text or not self.contains_chinese(clean_text):
+            decision = decide_action(clean_text, self.config, process_name)
+            if not clean_text or decision.action not in (Action.TRANSLATE, Action.POLISH):
                 post_right()
-                _log_info("REPLACER", "mac aborted: empty or no Chinese")
+                _log_info("REPLACER", "mac aborted: empty or skip/unsupported")
                 self._maybe_restore(have_backup, original_clipboard, last_flow_clipboard)
                 return
 

@@ -1,14 +1,33 @@
 """
-翻译引擎模块：支持内置免费通道与大模型 Pro 通道，支持中英双向互译与语言自动检测
+翻译引擎模块：支持内置免费通道与大模型 Pro 通道，支持中英双向互译与语言自动检测。
+
+波 2（T03）：叠加 ``TranslateResult`` / SSE 流式 / 翻译缓存前后置 / 术语表命中 /
+离线后端路由。1.0.50 的三条公共回退断言（401 不回退、非鉴权失败不回退、
+显式开启回退才用免费通道）与 ``is_predominantly_chinese`` / ``split_text_chunks``
+/ ``_is_local_url`` / ``translate_to_en`` 全部保持原样语义。
+
+失败显式化（NFR-6）：任何通道失败都抛 ``TranslationError``，绝不返回原文冒充译文；
+P5 流式中断不留半截译文、不写缓存；缓存命中标记「来自缓存」但不算静默回退。
 """
+from __future__ import annotations
+
 from core.logging import error as _log_error, debug as _log_debug
 import ipaddress
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional, Dict, Any
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Optional
+
+from core import languages
+from core.glossary import Glossary, build_glossary_prompt, load_glossary, match_entries
+from core.offline_backend import BackendRegistry, ModelNotInstalledError
+from core.paths import data_file as _data_file
+from core.styles import style_prompt as _style_prompt_text
+from core.translation_cache import TranslationCache, channel_fingerprint, make_cache_key
 
 
 class TranslationError(Exception):
@@ -31,12 +50,52 @@ def _is_local_url(url: str) -> bool:
     except ValueError:
         return False
 
+
 def is_predominantly_chinese(text: str) -> bool:
     zh_chars = len(re.findall(r'[\u4e00-\u9fa5]', text))
     total_chars = len(text.strip())
     if total_chars == 0:
         return False
     return (zh_chars / total_chars) > 0.2
+
+
+@dataclass
+class TranslateResult:
+    """统一返回体：译文 + 是否来自缓存 + 未命中的术语 + 通道指纹。"""
+
+    text: str
+    from_cache: bool = False
+    glossary_missed: list[str] = field(default_factory=list)
+    channel: str = ""
+
+
+def _iter_sse_chunks(resp):
+    """解析 OpenAI 兼容 SSE（``data: {...}`` / ``[DONE]``），逐块产出增量文本。
+
+    解析失败直接抛 ``TranslationError``，绝不把半截文本交给上层。
+    """
+    for raw_line in resp:
+        if isinstance(raw_line, bytes):
+            line = raw_line.decode("utf-8", "ignore").strip()
+        else:
+            line = str(raw_line).strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            return
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError) as exc:
+            raise TranslationError(f"流式响应解析失败：{exc}") from exc
+        choices = data.get("choices") or []
+        if not choices:
+            continue
+        delta = (choices[0] or {}).get("delta") or {}
+        content = delta.get("content")
+        if content:
+            yield content
+
 
 class BaseTranslator:
     def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
@@ -106,6 +165,14 @@ def split_text_chunks(text: str, limit: int = FREE_CHUNK_LIMIT):
         chunks.append((cur_text, cur_sep))
     return chunks
 
+
+# 有道是 Auto→Auto，无法指定方向：只有这四个方向才能请求，否则会返回
+# 错误语言的结果（架构 §8 D-4）。
+_YOUDAO_DIRECTIONS = frozenset({
+    ("zh-CN", "en"), ("en", "zh-CN"), ("auto", "en"), ("auto", "zh-CN"),
+})
+
+
 class FreeTranslator(BaseTranslator):
     """
     内置开箱即用的免费翻译引擎（基于公用翻译接口，无需 API Key）
@@ -144,52 +211,71 @@ class FreeTranslator(BaseTranslator):
 
     def _translate_once(self, clean_text: str, source_lang: str, target_lang: str) -> str:
         """单次（<= FREE_CHUNK_LIMIT 字）翻译：依次试三家免费通道。"""
-        # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)
-        try:
-            yd_url = "https://aidemo.youdao.com/trans"
-            data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": "Auto"}).encode("utf-8")
-            req = urllib.request.Request(yd_url, data=data, headers={"User-Agent": self.user_agent})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-                trans_arr = res.get("translation", [])
-                if trans_arr and trans_arr[0]:
-                    return trans_arr[0].strip()
-        except Exception as e:
-            _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
+        attempted = 0
 
-        # 2. 尝试 Google 网页翻译中继接口
-        try:
-            url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={source_lang}&tl={target_lang}&dt=t&q={urllib.parse.quote(clean_text)}"
-            req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                result = "".join([segment[0] for segment in data[0] if segment[0]])
-                if result:
-                    return result.strip()
-        except Exception as e:
-            _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
+        # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)。
+        #    目标非中英时**跳过**：Auto→Auto 无法指定方向，放行会返回错语言。
+        if (source_lang, target_lang) in _YOUDAO_DIRECTIONS:
+            attempted += 1
+            try:
+                yd_url = "https://aidemo.youdao.com/trans"
+                data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": "Auto"}).encode("utf-8")
+                req = urllib.request.Request(yd_url, data=data, headers={"User-Agent": self.user_agent})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                    trans_arr = res.get("translation", [])
+                    if trans_arr and trans_arr[0]:
+                        return trans_arr[0].strip()
+            except Exception as e:
+                _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
 
-        # 3. 备选：MyMemory 免费公开接口
-        try:
-            sl = "zh" if target_lang == "en" else "en"
-            tl = target_lang if target_lang != "zh-CN" else "zh"
-            url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={sl}|{tl}"
-            req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-                trans = res.get("responseData", {}).get("translatedText", "")
-                # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文；
-                # 超长报错（QUERY LENGTH LIMIT）不带前缀，也要拦住。
-                if trans and not trans.strip().upper().startswith("MYMEMORY") \
-                        and "QUERY LENGTH LIMIT" not in trans.upper():
-                    return trans.strip()
-        except Exception as e:
-            _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
+        # 2. 尝试 Google 网页翻译中继接口；语言码一律走 languages 表。
+        google_sl = languages.channel_code(source_lang, "google")
+        google_tl = languages.channel_code(target_lang, "google")
+        if google_sl and google_tl:
+            attempted += 1
+            try:
+                url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={google_sl}&tl={google_tl}&dt=t&q={urllib.parse.quote(clean_text)}"
+                req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    result = "".join([segment[0] for segment in data[0] if segment[0]])
+                    if result:
+                        return result.strip()
+            except Exception as e:
+                _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
 
+        # 3. 备选：MyMemory 免费公开接口；langpair 不再写死 zh|en。
+        mm_sl = languages.channel_code(source_lang, "mymemory")
+        mm_tl = languages.channel_code(target_lang, "mymemory")
+        if mm_sl and mm_tl:
+            attempted += 1
+            try:
+                url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={mm_sl}|{mm_tl}"
+                req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                    trans = res.get("responseData", {}).get("translatedText", "")
+                    # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文；
+                    # 超长报错（QUERY LENGTH LIMIT）不带前缀，也要拦住。
+                    if trans and not trans.strip().upper().startswith("MYMEMORY") \
+                            and "QUERY LENGTH LIMIT" not in trans.upper():
+                        return trans.strip()
+            except Exception as e:
+                _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
+
+        if attempted == 0:
+            # 三家全部被跳过：显式提示，不静默返回错误语言的结果（A7 / D-5）。
+            raise TranslationError("免费通道不支持该目标语言，请切换大模型通道")
         # 全部通道失败时抛错，不返回原文：界面与历史绝不能把原文当译文。
         raise TranslationError(
             "免费通道全部失败（有道、Google、MyMemory 均无响应），请检查网络后重试"
         )
+
+
+# 旧配置里残留的 "zh" 别名，保持 1.0.50 的提示词文案不变。
+_LEGACY_TARGET_NAMES: dict[str, str] = {"zh": "Simplified Chinese"}
+
 
 class LLMTranslator(BaseTranslator):
     """
@@ -207,32 +293,53 @@ class LLMTranslator(BaseTranslator):
         self.allow_public_fallback = allow_public_fallback
         self.style_prompt = style_prompt or "You are an expert bilingual translator. Translate the given text accurately and naturally. If the text is Chinese, translate it to English. If it is English, translate it to Chinese. Output ONLY the translation without any quotes or explanations."
 
-    def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
-        clean_text = text.strip()
-        if not clean_text:
-            return ""
+    def _target_name(self, text: str, target_lang: str) -> str:
+        """目标语言的人话名；``auto`` 沿用 1.0.50 的中文判定口径。"""
+        if not target_lang or target_lang == "auto":
+            return "English" if is_predominantly_chinese(text) else "Simplified Chinese"
+        if target_lang in _LEGACY_TARGET_NAMES:
+            return _LEGACY_TARGET_NAMES[target_lang]
+        return languages.prompt_name(target_lang)
 
-        if target_lang == "auto":
-            target_lang = "English" if is_predominantly_chinese(clean_text) else "Simplified Chinese"
+    def _build_system_prompt(
+        self,
+        text: str,
+        target_lang: str,
+        style: str,
+        glossary_prompt: str,
+        action: str,
+    ) -> str:
+        """系统提示词 = 全局 prompt + 风格模板 + 仅命中术语 + 动作指令 + 目标语言名。
+
+        **绝不接收 / 拼接进程名**（NFR-2）：风格只以 ``style`` 键传入。
+        """
+        parts = [self.style_prompt]
+        template = _style_prompt_text(style) if style else ""
+        if template:
+            parts.append(template)
+        if glossary_prompt:
+            parts.append(glossary_prompt)
+        if action == "polish":
+            parts.append("请润色用户给出的文本，保持原语言不变，只输出润色后的文本。")
         else:
-            # 主窗口下拉框传来的是语言码（en/zh-CN），提示词里要用人话。
-            target_lang = {
-                "en": "English",
-                "zh-CN": "Simplified Chinese",
-                "zh": "Simplified Chinese",
-            }.get(target_lang, target_lang)
+            parts.append("请翻译用户给出的文本，只输出译文，不要加引号或解释。")
+        parts.append(f"Target language: {self._target_name(text, target_lang)}.")
+        return "\n".join(parts)
 
-        sys_prompt = f"{self.style_prompt} Please translate into {target_lang}."
-
+    def _payload(self, text: str, sys_prompt: str, stream: bool = False) -> dict:
         payload = {
             "model": self.model_name,
             "messages": [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": clean_text}
+                {"role": "user", "content": text}
             ],
             "temperature": 0.3
         }
+        if stream:
+            payload["stream"] = True
+        return payload
 
+    def _headers(self) -> dict:
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "ManggoProClient/1.0",
@@ -240,13 +347,36 @@ class LLMTranslator(BaseTranslator):
         # 本地地址允许不填 Key：空 Key 时不发空 Bearer 头。
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _request(self, payload: dict, timeout: int = 10):
         req = urllib.request.Request(
             self.api_url,
             data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
+            headers=self._headers(),
         )
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def translate(
+        self,
+        text: str,
+        source_lang: str = "auto",
+        target_lang: str = "auto",
+        style: str = "",
+        glossary_prompt: str = "",
+        action: str = "translate",
+    ) -> str:
+        """一次性翻译（旧三参数签名完全兼容，新增参数都有默认值）。"""
+        clean_text = text.strip()
+        if not clean_text:
+            return ""
+
+        sys_prompt = self._build_system_prompt(
+            clean_text, target_lang, style, glossary_prompt, action
+        )
+        payload = self._payload(clean_text, sys_prompt)
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with self._request(payload) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 out = res["choices"][0]["message"]["content"].strip()
                 if (out.startswith('"') and out.endswith('"')) or (out.startswith("'") and out.endswith("'")):
@@ -268,17 +398,110 @@ class LLMTranslator(BaseTranslator):
             f"大模型通道失败：{err}（公共通道回退未启用，可在设置中开启）"
         )
 
+    def translate_stream(
+        self,
+        text: str,
+        source_lang: str = "auto",
+        target_lang: str = "auto",
+        style: str = "",
+        glossary_prompt: str = "",
+        on_delta: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> str:
+        """SSE 流式翻译：返回值 == ``"".join(所有 on_delta 实参)``。
+
+        中断 / 超时 / 解析失败一律抛 ``TranslationError``，不留半截译文、
+        不写缓存（由 ``translate_with_meta`` 保证）。
+        """
+        clean_text = text.strip()
+        if not clean_text:
+            return ""
+        sys_prompt = self._build_system_prompt(
+            clean_text, target_lang, style, glossary_prompt, "translate"
+        )
+        payload = self._payload(clean_text, sys_prompt, stream=True)
+        chunks: list[str] = []
+        try:
+            with self._request(payload, timeout=15) as resp:
+                for piece in _iter_sse_chunks(resp):
+                    if cancel is not None and cancel():
+                        raise TranslationError("流式输出已取消")
+                    chunks.append(piece)
+                    if on_delta is not None:
+                        on_delta(piece)
+        except TranslationError:
+            raise
+        except Exception as e:
+            raise TranslationError(f"流式输出失败：{e}") from e
+        result = "".join(chunks)
+        if not result.strip():
+            raise TranslationError("流式输出无内容")
+        return result
+
+    def request_json(self, prompt: str) -> str:
+        """B / C 的词卡 / 修改点请求：原样返回模型文本，由调用方做 JSON 容错。"""
+        payload = {
+            "model": self.model_name,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
+        }
+        try:
+            with self._request(payload) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                return res["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise TranslationError(
+                    f"大模型 API Key 无效或未授权（HTTP {e.code}），请检查密钥"
+                ) from e
+            raise TranslationError(f"结构化请求失败：HTTP {e.code}") from e
+        except Exception as e:
+            raise TranslationError(f"结构化请求失败：{e}") from e
+
+
 class TranslationManager:
     """
-    统一管理翻译通道与自动路由
+    统一管理翻译通道与自动路由（缓存前后置只在 ``translate_with_meta`` 里）。
     """
-    def __init__(self, config: Dict[str, Any]):
-        self.config = config
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        cache: Optional[TranslationCache] = None,
+        glossary: Optional[Glossary] = None,
+    ):
+        self.config = dict(config or {})
         self.free_translator = FreeTranslator()
         self._init_engine()
+        self._channel = channel_fingerprint(self.config)
+        # 允许测试注入内存 SQLite 缓存 / 临时术语表；生产用同库不同表。
+        self._external_cache = cache
+        self._external_glossary = glossary
+        self.glossary = glossary if glossary is not None else self._load_glossary()
+        self.cache = cache if cache is not None else self._make_cache()
+
+    def _load_glossary(self) -> Glossary:
+        """术语表落 ``paths.data_file(glossary.json)``；文件不存在返回空表。"""
+        default_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "glossary.json",
+        )
+        path = self.config.get("glossary_path") or _data_file(default_path)
+        return load_glossary(path)
+
+    def _make_cache(self) -> TranslationCache:
+        """缓存与 history 同库不同表：复用模块级 HistoryDB 单例的连接（D-17）。"""
+        from core.database import db
+
+        return TranslationCache(
+            lambda: db._get_conn(),
+            enabled=bool(self.config.get("cache_enabled", True)),
+            max_chars=int(self.config.get("cache_max_chars", 1000) or 1000),
+            limit=int(self.config.get("cache_limit", 5000) or 5000),
+        )
 
     def _init_engine(self):
         engine_type = self.config.get("engine", "free")
+        self._backend_registry: BackendRegistry | None = None
         if engine_type == "llm":
             # 选了大模型就用大模型：Key 为空时本地地址直接跑（Ollama 不用 Key），
             # 云端地址会在调用时报 401 显式错误——绝不再悄悄用免费通道冒充大模型。
@@ -289,15 +512,124 @@ class TranslationManager:
                 style_prompt=self.config.get("llm_prompt", ""),
                 allow_public_fallback=bool(self.config.get("allow_public_fallback", False)),
             )
+        elif engine_type == "offline":
+            self.active_translator = None
+            self._backend_registry = BackendRegistry(self.config)
         else:
             self.active_translator = self.free_translator
 
     def update_config(self, new_config: Dict[str, Any]):
+        """保留 + 重建指纹：换通道 / 换 prompt / 改术语表后缓存键必变。"""
         self.config.update(new_config)
         self._init_engine()
+        self._channel = channel_fingerprint(self.config)
+        if self._external_cache is None:
+            self.cache = self._make_cache()
+        if self._external_glossary is None:
+            self.glossary = self._load_glossary()
 
-    def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
-        return self.active_translator.translate(text, source_lang, target_lang)
+    def _translate_offline(
+        self,
+        text: str,
+        source_lang: str,
+        target_lang: str,
+        cancel: Callable[[], bool] | None,
+    ) -> str:
+        """离线引擎路由；模型未安装时包装成 TranslationError，不静默回退在线。"""
+        registry = self._backend_registry or BackendRegistry(self.config)
+        self._backend_registry = registry
+        backend = registry.active()
+        if backend is None:
+            raise TranslationError("未安装离线模型")
+        try:
+            return backend.translate(text, source_lang, target_lang, cancel)
+        except ModelNotInstalledError as e:
+            raise TranslationError(str(e)) from e
+
+    def translate_with_meta(
+        self,
+        text: str,
+        source_lang: str = "auto",
+        target_lang: str = "auto",
+        style: str = "",
+        action: str = "translate",
+        on_delta: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
+        glossary: Optional[Glossary] = None,
+    ) -> TranslateResult:
+        """缓存前后置 + 术语命中 + 流式 / 离线路由的唯一入口。
+
+        写入规则：仅成功、非空、``len(text) <= cache_max_chars``、
+        ``cache_enabled=True`` 时写；失败 / 中断 / 超长 / 关闭缓存均不写。
+        """
+        clean = (text or "").strip()
+        channel = self._channel
+        if not clean:
+            return TranslateResult("", False, [], channel)
+
+        glossary_obj = glossary if glossary is not None else self.glossary
+        version = int(getattr(glossary_obj, "version", 0) or 0)
+        key = make_cache_key(clean, target_lang, channel, style, version)
+
+        cached = self.cache.get(key)
+        if cached is not None:
+            # 缓存命中不算静默回退，UI 固定显示「来自缓存」。
+            return TranslateResult(cached, True, [], channel)
+
+        matched = match_entries(clean, glossary_obj) if glossary_obj else []
+        glossary_prompt = build_glossary_prompt(matched)
+
+        engine = self.config.get("engine", "free")
+        if engine == "offline":
+            result = self._translate_offline(clean, source_lang, target_lang, cancel)
+        elif engine == "llm" and bool(self.config.get("llm_stream_enabled", True)) and on_delta is not None:
+            result = self.active_translator.translate_stream(
+                clean, source_lang, target_lang, style, glossary_prompt,
+                on_delta, cancel,
+            )
+        elif engine == "llm":
+            result = self.active_translator.translate(
+                clean, source_lang, target_lang, style, glossary_prompt, action
+            )
+        else:
+            # A9：免费通道不启用流式，行为不变。
+            result = self.free_translator.translate(clean, source_lang, target_lang)
+
+        missed: list[str] = []
+        if engine == "free" and matched:
+            # 免费通道术语未命中只提示，绝不自动改写译文（A10）。
+            for entry in matched:
+                if entry.target and entry.target not in result:
+                    missed.append(entry.source)
+
+        max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
+        if result and len(clean) <= max_chars:
+            self.cache.put(
+                key, clean, result,
+                {
+                    "target_lang": target_lang,
+                    "channel": channel,
+                    "style": style,
+                    "glossary_version": version,
+                },
+            )
+        return TranslateResult(result, False, missed, channel)
+
+    def translate(
+        self,
+        text: str,
+        source_lang: str = "auto",
+        target_lang: str = "auto",
+        style: str = "",
+        action: str = "translate",
+    ) -> str:
+        """兼容薄包装：老调用点（主窗口 / 截图 worker）零改动。"""
+        return self.translate_with_meta(
+            text, source_lang, target_lang, style, action
+        ).text
 
     def translate_to_en(self, text: str) -> str:
+        """保留 1.0.50 的测试连接 / 旧调用语义。"""
+        if self.config.get("engine") == "offline":
+            return self.translate_with_meta(text, target_lang="en").text
         return self.active_translator.translate(text, target_lang="en")
