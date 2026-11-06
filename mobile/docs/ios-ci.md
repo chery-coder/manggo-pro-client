@@ -1,148 +1,135 @@
-# iOS 在 GitHub Actions 出包
+# iOS 出包（未签名 IPA）
 
-结论：**可以。** GitHub 托管 runner 里有真实的 macOS 机器（`macos-15`，Apple Silicon），Xcode、CocoaPods、Command Line Tools 全部预装，`xcodebuild archive` / `-exportArchive` 能完整跑通，出包结果和在你本机 Mac 上打的一模一样。
+## 结论先说
 
-Windows 不能出 iOS 包，但**不是不能出包**——只是把编译这一步交给 GitHub 的 macOS runner。
+能出包，但要接受两个事实：
+
+1. **只能在 macOS 上编译**。Windows 上装不了 Xcode，Flutter 会直接拒绝 `flutter build ios`。
+2. **没有 Apple 开发者账号，只能出未签名 IPA**。签了名才算"能装"，而证书只来自 $99/年的付费账号。未签名 IPA 需要用户用自己的 Apple ID 重签一次——这不是偷懒，是 iOS 的系统机制。
+
+所以现在的主路径是：**Codemagic 免费云 macOS 出未签名 IPA → 发到 Gitee 的 `ios-latest` 滚动发行版 → 用户 Sideloadly 重签安装**。
+
+> 为什么不用 GitHub Actions：`.github/workflows/ios.yml` 写得很完整（未签名 / ad-hoc / TestFlight 三条都覆盖），但 GitHub 账号 2026-11-05 被停用（`remote: Your account is suspended`，push 403），那条流水线**触发不了**。文件保留不删，账号恢复了仍是可用备份。
 
 ---
 
-## 两种产出，按需选
+## 三种产出，选哪种
 
-| 方式 | 需要 Apple 开发者账号 | 能否直接装机 | 用途 |
+| 方式 | 需要付费账号 | 能否直接装机 | 谁适合 |
 | --- | --- | --- | --- |
-| 未签名 IPA | ❌ 不需要 | ❌ 需重签 | 内部验证、给测试同学用 Sideloadly / AltStore 自签后安装 |
-| 已签名 IPA | ✅ 需要（付费 $99/年） | ✅ 可以 | ad-hoc 内测分发、App Store 上架、TestFlight |
-
-未签名包零配置，push 代码就会自动产出。签名包配好 4 个 Secrets 即可。
-
----
-
-## 一、零配置路径（未签名）
-
-推送到 `main` 且改动 `mobile/**` 时自动触发，或在 Actions 页面手动 `Run workflow` 选 `unsigned`。
-
-产物有两个出口，拿哪个都行：
-
-1. **Actions 运行详情页底部 Artifacts** → `ios-unsigned-ipa`
-2. **Release 固定直链**（推荐，免登录、可镜像加速）：
-   ```
-   https://github.com/programmerguohuajing/manggo-pro-client/releases/download/ios-latest/ManggoPro-<版本>-<构建号>-ios-unsigned.ipa
-   ```
-   同目录下还有 `version.json`，字段：`versionName / versionCode / bundleId / ipaName / ipaUrl / size / sha256 / signed / publishedAt / notes`，结构和 Android 的 `android-latest` 一致，后面接 App 内更新可以直接复用。
-
-Release tag 固定 `ios-latest`，每次先删再建，覆盖式发布，不会堆几百个 tag。
-
-包名里的 `<构建号>` 就是 `CFBundleVersion`，CI 用 `flutter build ios --build-number=$GITHUB_RUN_NUMBER` 覆盖了 pubspec 里的 `+1`，跟 Android 的 `versionCode` 对齐。不这么写的话每次构建都是 `1`，ad-hoc / TestFlight 会以「构建号未递增」为由拒收。
-
-这个 IPA 是标准 zip 结构（`Payload/Runner.app`），可以：
-- 用 Sideloadly / AltStore / TrollStore 在自己设备上重签安装
-- 用它验证编译链路是否健康
-
-**注意**：iOS 15+ 未签名 IPA 无法直接双击安装，必须有签名环节。
+| **未签名 IPA**（当前唯一路径） | ❌ | ❌ 要重签 | 内测、验证编译链路、自签安装 |
+| ad-hoc 签名 IPA | ✅ | ✅（仅限已登记 UDID，上限 100 台） | 小范围固定设备内测 |
+| App Store / TestFlight | ✅ | ✅（TestFlight 分发） | 公开发布、外部测试 |
 
 ---
 
-## 一之二、Windows 上把未签名 IPA 装进 iPhone（Sideloadly）
+## 一、出包：Codemagic 手动触发
 
-整个流程不需要 Mac，也不需要开发者账号（用你自己的 Apple ID 免费签名）：
+**为什么必须手动**：Codemagic 免费额度 500 分钟/月，而 `manggo-macos` 与 `manggo-macos-intel` 两个桌面端工作流已经是"每次 push main 都跑"（各 30–60 分钟）。iOS 再挂一个自动触发，一次 push 就能吃掉小半配额。所以 `codemagic.yaml` 里的 `manggo-ios` **故意不写 `triggering`** —— 不写就是"只有手动才跑"。
 
-1. 装 [Sideloadly](https://sideloadly.io/) 和 iTunes（或仅装 Apple 移动设备驱动），数据线连 iPhone，设备上点「信任」
-2. Sideloadly 里选设备 → `IPA` 选刚下载的文件 → `Apple ID` 填自己的（免费即可）→ Start
+触发方式（任选）：
+
+- 网页：Codemagic → 应用 `manggo-pro-client` → `Start new build` → 选 `Manggo Pro iOS 安装包（未签名 IPA）` → 分支 `main`
+- API：
+
+  ```bash
+  curl -X POST https://api.codemagic.io/builds \
+    -H "x-auth-token: $CODEMAGIC_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"appId":"6aec981ffdea58a1de389c10","workflowId":"manggo-ios","branch":"main"}'
+  ```
+
+一次构建约 6–10 分钟（Flutter 依赖缓存命中后更快）。产物有两个出口：
+
+1. 构建页底部的 artifacts（`*.ipa` + `*.sha256`）
+2. Gitee 发行版 `ios-latest`（配了 `GITEE_TOKEN` 时自动发；没配就只留在构建页）
+
+---
+
+## 二、用户侧：把未签名 IPA 装进 iPhone
+
+整个流程不需要 Mac。
+
+### Windows（Sideloadly）
+
+1. 装 [Sideloadly](https://sideloadly.io/) 和 iTunes（或只装 Apple 移动设备驱动），数据线连 iPhone，设备上点「信任」
+2. Sideloadly 里：设备选好 → `IPA` 选刚下载的文件 → `Apple ID` 填自己的（**免费账号即可**）→ Start
 3. 首次会要 Apple ID 密码和一次双重认证验证码（输在 Sideloadly 弹窗里，不是网页）
 4. 装完去 iPhone「设置 → 通用 → VPN 与设备管理」信任该开发者证书
 5. iOS 16+ 还要打开「设置 → 隐私与安全性 → 开发者模式」，重启后确认
 
-限制：免费账号签名 **7 天过期**，过期后 App 打不开，重跑一次 Sideloadly 即可（不用卸载重装，覆盖安装）。想长期有效就得用付费开发者账号出 ad-hoc 包（见下一节）。
+限制：免费账号签名 **7 天过期**，到期 App 打不开，重跑一次 Sideloadly 覆盖安装即可（不用先卸载）。
+
+### macOS（Xcode）
+
+Xcode → Window → Devices and Simulators → 把 `Runner.app` 拖到设备上（会自动用你的开发者证书重签）。
+
+### 键盘扩展要单独开
+
+装完 App 不等于键盘能用。到「设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → Manggo Pro」，并允许「完全访问权限」——`RequestsOpenAccess` 已设为 true，不给这个权限键盘读不到剪贴板与网络。
 
 ---
 
-## 二、签名路径（可上架 / TestFlight）
+## 三、构建脚本做了什么（`tools/ci/build-ios.sh`）
 
-### 1. 准备材料（在 Mac 上操作）
+七步，日志第一屏会打印脚本自身的 commit 与 sha256，避免"这份日志跑的是哪版代码"再靠措辞反推：
 
-在 [Apple Developer 后台](https://developer.apple.com/account/resources/certificates) 创建证书：
-
-- 类型选 **Apple Distribution**（上架）或 **Apple Development**（真机调试）
-- 下载 `.cer`，双击导入 Keychain，在「钥匙串访问」里右键导出为 `.p12`（设一个密码）
-- 在 **Identifiers** 里注册 App ID：`com.manggo.manggoPro`
-- 在 **Profiles** 里创建 Provisioning Profile，绑定上面的 App ID 和证书，下载 `.mobileprovision`
-
-### 2. 转成 base64（Windows 上也能做）
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\cert.p12")) | Set-Clipboard
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\profile.mobileprovision")) | Set-Clipboard
+```
+1/7 环境自证          macOS 版本 / Xcode 版本 / Flutter 版本
+2/7 flutter pub get   顺序硬约束：工程引用了 flutter 生成的 SPM 包，
+                      没跑 pub get 之前连 xcodebuild -list 都会失败（exit 74）
+3/7 工程结构自检      xcodebuild -list —— 把"工程文件坏了"和"编译不过"区分开
+4/7 flutter build ios --release --no-codesign --build-number=$BUILD_NUMBER
+5/7 产物硬断言        见下
+6/7 打包 Payload/Runner.app → zip 成 IPA，并回验 zip 结构
+7/7 sha256 + 产物清单
 ```
 
-macOS 上：
+第 5 步的四条断言，每一条都对应一个真实踩过（或必然会踩）的坑：
 
-```bash
-base64 -i cert.p12 | pbcopy
-base64 -i profile.mobileprovision | pbcopy
-```
+| 断言 | 不检查会怎样 |
+| --- | --- |
+| 可执行文件含 `arm64` | 只在模拟器架构上编译，真机装不上，但构建"成功" |
+| `CFBundleVersion` == 外部构建号 | pubspec 里写死 `+24`，每构建一次都是 24，签名包 / TestFlight 以「构建号未递增」拒收 |
+| `PlugIns/ManggoKeyboard.appex` 存在且 point 是 `com.apple.keyboard-service` | 键盘扩展没被嵌入，安装毫无报错，但「三连空格翻译」在设备上根本不存在 |
+| `MinimumOSVersion` 如实打印 | 构建机的 Xcode 会悄悄抬高最低系统版本，用户装到旧机型上直接报"需要更高版本" |
 
-### 3. 写入 GitHub Secrets
+另有 `Bundle ID` 与版本号比对：任何一项对不上直接 `die`，不产出包。
 
-仓库 → Settings → Secrets and variables → Actions → New repository secret：
+---
 
-| Secret | 必填 | 说明 |
+## 四、以后有了付费账号，怎么升级成签名包
+
+脚本主干不用改，按四步补：
+
+1. Apple 开发者后台创建 **Apple Distribution**（上架）或 **Apple Development**（真机调试）证书，导出 `.p12`；注册 App ID `com.manggo.manggoPro`（键盘扩展 `com.manggo.manggoPro.ManggoKeyboard`）；创建 Provisioning Profile 并下载 `.mobileprovision`
+2. 转 base64：`base64 -i cert.p12 | pbcopy` / `base64 -i profile.mobileprovision | pbcopy`（Windows 用 `[Convert]::ToBase64String([IO.File]::ReadAllBytes("..."))`）
+3. 填进 Codemagic → Environment variables（secure）：`IOS_CERT_P12_BASE64`、`IOS_CERT_PASSWORD`、`IOS_PROVISION_PROFILE_BASE64`、`IOS_TEAM_ID`
+4. `build-ios.sh` 第 4 步把 `--no-codesign` 换成 `xcodebuild archive` + `-exportArchive`（`ExportOptions.plist` 的 `method` 选 `ad-hoc` / `app-store-connect`）
+
+`.github/workflows/ios.yml` 的 `build-signed` job 已经把这套写全了（导入临时 keychain、按 UUID 命名 profile、Xcode 16 起 `app-store` 改名 `app-store-connect`），可以直接搬。
+
+几个已验证的坑：
+
+- profile 文件名必须是它自己的 UUID，用 `uuidgen` 命名 Xcode 找不到
+- Flutter 模板的 `DEVELOPMENT_TEAM` 是空的，靠命令行 `DEVELOPMENT_TEAM=...` 覆盖，不改工程文件
+- `app-store-connect` 需要 Xcode 16+
+
+---
+
+## 五、版本号口径
+
+| 字段 | 来源 | 说明 |
 | --- | --- | --- |
-| `IOS_CERT_P12` | ✅ | 证书 p12 的 base64 |
-| `IOS_CERT_PASSWORD` | ✅ | 导出 p12 时设的密码 |
-| `IOS_PROVISION_PROFILE` | ✅ | mobileprovision 的 base64 |
-| `IOS_TEAM_ID` | ✅ | 开发者账号 Team ID（后台右上角，10 位） |
-| `ASC_KEY_ID` | 可选 | App Store Connect API Key ID（传 TestFlight 用） |
-| `ASC_ISSUER_ID` | 可选 | ASC Issuer ID（UUID 格式） |
-| `ASC_PRIVATE_KEY` | 可选 | ASC API Key 的 `.p8` 全文 |
+| `CFBundleShortVersionString` | `mobile/pubspec.yaml` 的 `version: 1.0.4+24` 前半段 | 与 Android `versionName` 同源 |
+| `CFBundleVersion` | Codemagic 的项目构建计数器 `BUILD_NUMBER` | 单调递增；不能沿用 pubspec 的 `+24`，那是死的 |
 
-可选 Repository variable：`IOS_BUNDLE_ID`（默认 `com.manggo.manggoPro`）
-
-四个必填项齐了，`detect-signing` job 会自动切到签名构建；缺一个就自动退回只出未签名包，不会红叉。
-
-### 4. 触发
-
-Actions → iOS Build → Run workflow：
-
-- `export_method`：`ad-hoc`（内测设备）/ `app-store`（上架）/ `development`（真机调试）
-- `upload_testflight`：勾上则导出后直接传 TestFlight（必须 `app-store` + 配了 ASC 三个 secret）
+移动端（1.0.4）和桌面端（1.0.50）不是一个版本序列，所以 IPA 发在 `ios-latest` 滚动发行版里，不混进桌面端的 `v1.0.50`。
 
 ---
 
-## 三、workflow 干了什么
+## 六、成本与限制
 
-```
-detect-signing      探测 secrets 齐不齐
-    ├─ build-unsigned   flutter build ios --no-codesign → 打包 Payload → IPA
-    └─ build-signed     导入 p12 到临时 keychain
-                        安装 mobileprovision（按 UUID 命名，Xcode 只认这个）
-                        xcodebuild archive（Manual 签名 + PROFILE_NAME）
-                        xcodebuild -exportArchive（ExportOptions.plist）
-                        → IPA → 可选 altool 上传 TestFlight
-publish            有签名包发签名包，没有发未签名包 → Release ios-latest + version.json
-```
-
-几个容易踩的点已经在文件里处理掉了：
-
-1. **`app-store` 在 Xcode 16 改名 `app-store-connect`** —— 脚本按 Xcode 主版本自动映射。
-2. **profile 文件名必须是它自己的 UUID** —— 用 `uuidgen` 命名会导致 Xcode 找不到 profile，这里从 plist 里读 `UUID` 再命名。
-3. **`DEVELOPMENT_TEAM` 在 Flutter 模板的 pbxproj 里是空的** —— 通过命令行 `DEVELOPMENT_TEAM=...` 覆盖，不改工程文件。
-4. **`app-store-connect` 需要 Xcode 16+** —— 所以 runner 选 `macos-15`，不要用 `macos-13`。
-5. **没有 Podfile 时 `pod install` 会报错** —— 已加 `[ -f Podfile ]` 判断，当前纯 Dart 依赖直接跳过。
-
----
-
-## 四、成本与限制
-
-- **公开仓库**：macOS runner 免费，无限额度（合理使用）。
-- **私有仓库**：macOS runner 按 **10 倍** 计费（用 1 分钟扣 10 分钟额度），Free 计划每月 2000 分钟 ≈ 200 分钟 macOS 构建。首次构建含 `flutter precache` 约 8–12 分钟，缓存命中后 4–6 分钟。
-- **单次上限**：单 job 最长 6 小时，本项目远够。
-- **上架本身仍要人工**：IPA 传到 App Store Connect 后，App 元数据、截图、隐私清单、审核提交还是得在网页后台做（可用 `fastlane deliver` 自动化）。
-
----
-
-## 五、想更省事？两个升级方向
-
-- **fastlane match**：证书和 profile 存私有 Git 仓库，CI 自动拉取，不用手动转 base64。适合多人协作、多 bundle id。
-- **Xcode 自动签名 + ASC API Key**：`xcodebuild -allowProvisioningUpdates -authenticationKeyPath ...`，让 Xcode 云端自动生成证书，连 p12 都不用管。缺点是需要 ASC API Key 且首次要跑通。
-
-需要我把 fastlane 那套配起来，说一声。
+- **Codemagic 免费额度 500 分钟/月**，macOS 实例按实际时长扣（不是 GitHub 那种 10 倍系数）。三个工作流里只有 iOS 是手动触发。
+- **Gitee 整仓附件配额 1 GB**，已被桌面端三平台占掉 881 MiB。`ios-latest` 用 `--replace` 覆盖重建，所以 IPA 不会越积越多；但 IPA 本身要控制在 60 MiB 以内，否则得迁到独立仓库。
+- **未签名包的一切体验问题都来自签名**：7 天到期、每次重签、设备上要信任证书、开发者模式。拿到付费账号后全部消失。

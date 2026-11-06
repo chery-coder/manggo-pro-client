@@ -2,12 +2,17 @@
 
 | 平台 | 产物 | 构建方式 | 状态 |
 | --- | --- | --- | --- |
-| Android | APK / AAB | ✅ GitHub Actions `ubuntu-latest` 直接可跑 | 已配置（`android.yml`） |
-| iOS | IPA | ✅ GitHub Actions `macos-15` 直接可跑 | 已跑通（`ios.yml`） |
+| Android | APK / AAB | ✅ GitHub Actions `ubuntu-latest` 直接可跑 | 已配置（`android.yml`）；GitHub 账号停用期间由 Gitee `android-latest` 承载 |
+| iOS | IPA | ✅ **Codemagic `mac_mini_m2`（当前主用，手动触发）**；GitHub Actions `macos-15` 为备份 | 未签名 IPA，构建链已跑通；签名包需付费账号（`codemagic.yaml` 的 `manggo-ios` + `tools/ci/build-ios.sh`） |
 | HarmonyOS NEXT | HAP | ✅ **自备 Linux 主机跑 `tools/ci/build-hap-linux.sh`（推荐）**；Gitee Go 云端为备选；本地 DevEco 做首编译核对 | 脚本 / 流水线均已就绪，**脚本还没在任何真实 Linux 主机上执行过** |
 
 Android / iOS 两章已实跑验证过（见下文）。三端技术路线不变：Android / iOS 用 Flutter，
 HarmonyOS NEXT 用原生 ArkTS / ArkUI。
+
+> GitHub 账号 2026-11-05 被停用（push 403），`.github/workflows/*` 里的境外轨道全部触发不了。
+> 现在真正在跑的迁移路径：macOS 桌面端与 iOS 走 Codemagic（`codemagic.yaml`），
+> Android 发版走本机/云端 `tools/release_gitee.py` 推到 Gitee `android-latest`。
+
 
 HarmonyOS NEXT 的构建命令三条路径完全一样（都是 `hvigorw assembleHap`），区别只在**谁当宿主**。
 按推荐度排列：
@@ -65,12 +70,18 @@ keytool -genkey -v -keystore upload-keystore.jks \
 
 ## iOS
 
-`.github/workflows/ios.yml`
+**主用**：`codemagic.yaml` 的 `manggo-ios` → `tools/ci/build-ios.sh`
 
-- runner：`macos-15`（Apple Silicon，Xcode 16.4）
-- 未签名 IPA：零配置，push 自动出
-- 已签名 IPA：需 `IOS_CERT_P12` / `IOS_CERT_PASSWORD` / `IOS_PROVISION_PROFILE` / `IOS_TEAM_ID`
-- 可选直传 TestFlight：`ASC_KEY_ID` / `ASC_ISSUER_ID` / `ASC_PRIVATE_KEY`
+- 实例：`mac_mini_m2`，Flutter 用镜像的 `stable`（不钉 Xcode 版本，真实版本由脚本第一步打印）
+- 触发：**手动**（工作流里故意不写 `triggering`）。两个 macOS 桌面端工作流已经占满每次 push，iOS 再自动跑会吃穿 500 分钟/月额度
+- 产物：`ManggoPro-<版本>-<构建号>-ios-unsigned.ipa`，发到 Gitee 滚动发行版 `ios-latest`（`--replace` 覆盖，不堆积附件）
+- 签名：**未签名**。没有 Apple 付费账号就拿不到证书，用户侧用 Sideloadly / AltStore 以自己的 Apple ID 重签（免费账号 7 天到期）
+- 四类硬断言：含 arm64 / `CFBundleVersion`==外部构建号 / 键盘扩展已嵌入且 point 正确 / Bundle ID 与版本号一致，任何一条不过就直接失败不产出包
+
+**备份**：`.github/workflows/ios.yml`（GitHub Actions `macos-15`）
+
+- 写得很完整：未签名、ad-hoc/app-store 签名（`IOS_CERT_P12` / `IOS_CERT_PASSWORD` / `IOS_PROVISION_PROFILE` / `IOS_TEAM_ID`）、可选直传 TestFlight（`ASC_KEY_ID` / `ASC_ISSUER_ID` / `ASC_PRIVATE_KEY`）
+- GitHub 账号停用期间触发不了，账号恢复后可直接用
 
 详细步骤见 [`ios-ci.md`](./ios-ci.md)。
 
