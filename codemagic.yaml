@@ -275,3 +275,91 @@ workflows:
     artifacts:
       - $OUT_DIR/*.dmg
       - $OUT_DIR/*.zip
+
+  # ---------------------------------------------------------------------------
+  # iOS 未签名 IPA（Flutter → Payload/Runner.app → .ipa）
+  # ---------------------------------------------------------------------------
+  # 为什么是「未签名」：iOS 没有签名证书的 .app 装不进任何非越狱设备，而证书只
+  # 能来自 Apple 开发者账号（$99/年），本项目没有。所以这里出标准未签名 IPA，
+  # 用户用 Sideloadly / AltStore 拿自己的 Apple ID 重签后安装（免费账号 7 天到期）。
+  # 有付费账号后：加 4 个环境变量（BUILD_IOS_SIGNED=1 / IOS_CERT_P12_BASE64 /
+  # IOS_CERT_PASSWORD / IOS_PROVISION_PROFILE_BASE64 / IOS_TEAM_ID）并改 build-ios.sh
+  # 的签名段，主干逻辑不用动。
+  #
+  # 为什么**不写 triggering**：Codemagic 免费额度 500 分钟/月，而上面两个 macOS
+  # 工作流已经每次 push main 都跑（各 30–60 分钟）。iOS 构建再加一份自动触发，
+  # 一次 push 就能吃掉小半配额。不写 triggering = 只有网页/API 手动触发才跑。
+  #
+  # 为什么发到 ios-latest 而不是 v<VERSION>：移动端版本号（1.0.4）和桌面端
+  # （1.0.50）不是一个序列，混在一个发行版里会互相覆盖。沿用 android-latest 的
+  # 滚动做法：tag 固定、每次 --replace 删掉重建，附件不会堆积（Gitee 整仓附件
+  # 配额只有 1 GB，已经被桌面端三平台占了 881 MiB）。
+  # ---------------------------------------------------------------------------
+  manggo-ios:
+    name: Manggo Pro iOS 安装包（未签名 IPA）
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      # 不钉 xcode 版本：Codemagic 各镜像预装的 Xcode 不同，钉死反而会在镜像
+      # 轮换后直接失败。真实版本由脚本第 1 步打出来，出问题先看那一屏。
+      flutter: stable
+      vars:
+        OUT_DIR: mobile/build/ios/ipa-unsigned
+
+    scripts:
+      - name: 环境自证（谁在打这个包）
+        script: |
+          echo "macOS $(sw_vers -productVersion) | $(uname -m)"
+          echo "xcode $(xcodebuild -version 2>/dev/null | head -1)"
+          flutter --version | head -2
+          echo "commit: ${CM_COMMIT:-unknown} (${CM_BRANCH:-unknown})"
+
+      - name: 构建未签名 IPA
+        script: |
+          set -euo pipefail
+          # BUILD_NUMBER 是 Codemagic 的项目构建计数器，单调递增，正好当
+          # CFBundleVersion 用（pubspec 里的 +24 是死的，每构建一次都是 24，
+          # 签名包/TestFlight 会以「构建号未递增」拒收）。
+          export BUILD_NUMBER="${BUILD_NUMBER:-24}"
+          bash tools/ci/build-ios.sh
+
+      - name: 发布到 Gitee（ios-latest 滚动）
+        script: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "未配置 GITEE_TOKEN，跳过上传；IPA 在本次构建的 artifacts 里"
+            exit 0
+          fi
+          VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
+          cat > /tmp/ios-notes.md <<EOF
+          ## iOS ${VERSION}（构建 ${BUILD_NUMBER}，未签名）
+
+          **这个包不能直接点开安装。** iOS 要求每个 App 都带有效签名，未签名 IPA
+          必须用你自己的 Apple ID 重签一次：
+
+          - Windows：装 [Sideloadly](https://sideloadly.io/) → 连 iPhone → 选本 IPA →
+            填自己的 Apple ID → Start（免费账号签名 7 天有效，到期重签即可，覆盖安装不用卸载）
+          - 装完到「设置 → 通用 → VPN 与设备管理」信任证书
+          - iOS 16+ 还要开「设置 → 隐私与安全性 → 开发者模式」并重启
+
+          包内结构是标准 \`Payload/Runner.app\`，键盘扩展
+          \`ManggoKeyboard.appex\` 已嵌入（三连空格翻译依赖它）。
+
+          | 文件 | 说明 |
+          | --- | --- |
+          | \`ManggoPro-${VERSION}-${BUILD_NUMBER}-ios-unsigned.ipa\` | 未签名 IPA，重签后安装 |
+          | \`SHA256SUMS\` | 附件完整性清单 |
+          EOF
+          # --replace：ios-latest 只装 iOS 产物，重建不会波及桌面端 v1.0.50
+          # 和 android-latest（tag 不同，Gitee 发行版是独立对象）。
+          python3 tools/release_gitee.py \
+            --version "$VERSION" \
+            --tag ios-latest \
+            --assets "$OUT_DIR" \
+            --notes-file /tmp/ios-notes.md \
+            --replace
+
+    artifacts:
+      - $OUT_DIR/*.ipa
+      - $OUT_DIR/*.sha256
