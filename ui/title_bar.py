@@ -23,8 +23,12 @@
    划词浮窗标题图标 / 托盘图标。本文件的 app 圆 M 由 QPainter 现画，
    颜色取 ``theme.WARM_ACCENT`` 常量，不写进样式表。
 5. 本组件 QSS 全部用 objectName 限定（``#CustomTitleBar`` / ``#TitleDot*`` /
-   ``#StatusCapsule`` / ``#TitleText`` / ``#TitleAction``），避免裸 border /
-   padding 漏给子控件；右上角不再加 Windows 风格按钮。
+   ``#WinBtn*`` / ``#StatusCapsule`` / ``#TitleText`` / ``#TitleAction``），
+   避免裸 border / padding 漏给子控件。
+6. 平台自适应：Windows 按系统标准把「最小化 / 最大化 / 关闭」放在标题栏
+   **右侧**（46×32 扁平按钮 + 线性符号，关闭 hover 转红，最大化后换 restore
+   图标）；macOS / Linux 保持左侧三圆点。由 ``core.platform.IS_WINDOWS`` 在
+   组件内部判定，三个调用点零改动；三个槽与三个 Signal 的语义完全不变。
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
+from core.platform import IS_WINDOWS
 from ui import icons, theme
 from ui.components import make_status_capsule
 
@@ -47,9 +52,62 @@ _DOT_MAX_HOVER = "#1FA233"
 
 _TITLEBAR_HEIGHT = 44
 
+# Windows 标准标题栏控制按钮：右侧三枚（─ / □ / ×），贴窗口右缘、直角无圆角。
+# macOS / Linux 分支继续用上面的三圆点常量。
+_WIN_BTN_W = 46
+_WIN_BTN_H = 32
+_WIN_BTN_ICON = 12
+_WIN_BTN_HOVER_BG = "#E9EAEC"
+_WIN_BTN_HOVER_BG_DARK = "#2F3140"
+_WIN_BTN_CLOSE_HOVER_BG = "#E81123"  # Windows 11 关闭按钮 hover 红
+_WIN_BTN_GLYPH_HOVER = "#FFFFFF"
+
+
+class _WinControlButton(QPushButton):
+    """Windows 标题栏控制按钮：hover 时按系统语义换符号颜色。
+
+    关闭键 hover 转红底白 X；最小/最大键只换底色，符号保持 ``title_text`` 色。
+    图标由 ``icons.create_line_icon`` 现画，不依赖字体字形（避免缺字形方块）。
+    """
+
+    def __init__(self, kind: str, normal_color: str, parent: Any = None) -> None:
+        super().__init__(parent)
+        self._kind = kind
+        self._normal_color = normal_color
+        self._hover_color = (
+            _WIN_BTN_GLYPH_HOVER if kind == "close" else normal_color
+        )
+        self.setIcon(icons.create_line_icon(kind, normal_color, _WIN_BTN_ICON))
+
+    def set_kind(self, kind: str) -> None:
+        """最大化 ↔ 还原时切换符号（□ ↔ 双层矩形）。"""
+        self._kind = kind
+        self.setIcon(icons.create_line_icon(kind, self._normal_color, _WIN_BTN_ICON))
+
+    def set_normal_color(self, color: str) -> None:
+        """主题切换：更新常态符号色；关闭键的 hover 白字恒定。"""
+        self._normal_color = color
+        if self._kind != "close":
+            self._hover_color = color
+        self.setIcon(icons.create_line_icon(self._kind, color, _WIN_BTN_ICON))
+
+    def enterEvent(self, event: Any) -> None:
+        self.setIcon(icons.create_line_icon(
+            self._kind, self._hover_color, _WIN_BTN_ICON
+        ))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        self.setIcon(icons.create_line_icon(
+            self._kind, self._normal_color, _WIN_BTN_ICON
+        ))
+        super().leaveEvent(event)
+
 
 class CustomTitleBar(QFrame):
-    """无边框窗口的等价标题栏：左三圆点 + 居中标题 + 右侧状态胶囊，整条可拖拽。
+    """无边框窗口的等价标题栏：居中标题 + 右侧状态胶囊 + 平台化窗口控制，整条可拖拽。
+
+    Windows → 右侧「最小化 / 最大化 / 关闭」；macOS / Linux → 左侧三圆点。
 
     三个 Signal 均为**通知型**（组件已自行处理窗口动作），默认不接也可用：
 
@@ -71,6 +129,7 @@ class CustomTitleBar(QFrame):
         dark: bool = False,
         show_app_icon: bool = False,
         window: Any = None,
+        win_style: bool | None = None,
     ) -> None:
         """构造标题栏。
 
@@ -81,6 +140,8 @@ class CustomTitleBar(QFrame):
             dark: 深色版（白标题 + 深绿胶囊底 + 浅色图标）。
             show_app_icon: 左侧橙圆 M 应用图标；深色版默认显示。
             window: 关联顶层窗口；缺省取 ``parent.window()``。
+            win_style: 强制 Windows 风格（右侧控制按钮）；缺省由
+                ``core.platform.IS_WINDOWS`` 自动判定，仅供离屏验证 / 测试覆盖。
         """
         super().__init__(parent)
         self.setObjectName("CustomTitleBar")
@@ -90,6 +151,7 @@ class CustomTitleBar(QFrame):
         self._dark: bool = bool(dark)
         self._show_app_icon: bool = bool(show_app_icon)
         self._window: Any = window
+        self._win_style: bool = IS_WINDOWS if win_style is None else bool(win_style)
 
         self._drag_origin: Any = None
         self._drag_start_pos: Any = None
@@ -126,10 +188,22 @@ class CustomTitleBar(QFrame):
         return pixmap
 
     def _build_ui(self) -> None:
-        """创建三圆点、可选 app 图标、居中标题与右侧状态胶囊（绝对定位）。"""
-        self._btn_close = self._make_dot("TitleDotClose", "关闭", self._on_close)
-        self._btn_min = self._make_dot("TitleDotMin", "最小化", self._on_minimize)
-        self._btn_max = self._make_dot("TitleDotMax", "最大化 / 还原", self._toggle_maximize)
+        """创建平台化窗口控制、可选 app 图标、居中标题与状态胶囊（绝对定位）。"""
+        if self._win_style:
+            # Windows 顺序（左→右）：最小化 / 最大化 / 关闭，整组贴标题栏右缘。
+            self._btn_min = self._make_win_btn(
+                "WinBtnMin", "minimize", "最小化", self._on_minimize)
+            self._btn_max = self._make_win_btn(
+                "WinBtnMax", "maximize", "最大化", self._toggle_maximize)
+            self._btn_close = self._make_win_btn(
+                "WinBtnClose", "close", "关闭", self._on_close)
+            self._ctrl_buttons = [self._btn_min, self._btn_max, self._btn_close]
+        else:
+            # macOS / Linux 顺序（左→右）：关闭 / 最小化 / 最大化（红黄绿）。
+            self._btn_close = self._make_dot("TitleDotClose", "关闭", self._on_close)
+            self._btn_min = self._make_dot("TitleDotMin", "最小化", self._on_minimize)
+            self._btn_max = self._make_dot("TitleDotMax", "最大化 / 还原", self._toggle_maximize)
+            self._ctrl_buttons = [self._btn_close, self._btn_min, self._btn_max]
 
         self._app_mark = QLabel(self)
         self._app_mark.setObjectName("AppMark")
@@ -147,9 +221,9 @@ class CustomTitleBar(QFrame):
         self._capsule.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._capsule.setVisible(bool(self._status_text))
 
-        # 标题铺满整条，必须压到最底层，否则会盖住圆点与胶囊。
+        # 标题铺满整条，必须压到最底层，否则会盖住控制按钮与胶囊。
         self._lbl_title.lower()
-        for button in (self._btn_close, self._btn_min, self._btn_max):
+        for button in self._ctrl_buttons:
             button.raise_()
         self._app_mark.raise_()
         self._capsule.raise_()
@@ -165,6 +239,23 @@ class CustomTitleBar(QFrame):
         button.clicked.connect(callback)
         return button
 
+    def _glyph_color(self) -> str:
+        """控制按钮符号色：跟随浅深主题的标题文字色。"""
+        return theme.PALETTES["dark" if self._dark else "light"]["title_text"]
+
+    def _make_win_btn(self, object_name: str, kind: str, tooltip: str,
+                      callback: Any) -> QPushButton:
+        """创建一枚 Windows 风格控制按钮（46×32 扁平、线性符号）。"""
+        button = _WinControlButton(kind, self._glyph_color(), self)
+        button.setObjectName(object_name)
+        button.setFixedSize(_WIN_BTN_W, _WIN_BTN_H)
+        button.setIconSize(QSize(_WIN_BTN_ICON, _WIN_BTN_ICON))
+        button.setFlat(True)
+        button.setToolTip(tooltip)
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(callback)
+        return button
+
     def _stylesheet(self) -> str:
         """组件自带 QSS：全部 objectName 限定，浅深由 palette 注入。"""
         palette = theme.PALETTES["dark" if self._dark else "light"]
@@ -174,6 +265,7 @@ class CustomTitleBar(QFrame):
         capsule_bg = palette["capsule_bg"]
         capsule_text = palette["capsule_text"]
         hover = palette["surface_muted"]
+        win_hover = _WIN_BTN_HOVER_BG_DARK if self._dark else _WIN_BTN_HOVER_BG
         return f"""
 QFrame#CustomTitleBar {{
     background-color: {bg};
@@ -230,32 +322,60 @@ QPushButton#TitleAction {{
 QPushButton#TitleAction:hover {{
     background-color: {hover};
 }}
+/* Windows 标准控制按钮：直角无边框、贴右缘；关闭键 hover 转系统红 */
+QPushButton#WinBtnMin, QPushButton#WinBtnMax, QPushButton#WinBtnClose {{
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+}}
+QPushButton#WinBtnMin:hover, QPushButton#WinBtnMax:hover {{
+    background-color: {win_hover};
+}}
+QPushButton#WinBtnClose:hover {{
+    background-color: {_WIN_BTN_CLOSE_HOVER_BG};
+}}
 """
 
     def _relayout(self) -> None:
-        """按当前尺寸绝对定位各元素：标题恒定居中，胶囊靠右。"""
+        """按当前尺寸绝对定位：标题居中，窗口控制按平台分侧，胶囊在其内侧靠右。"""
         width, height = self.width(), self.height()
         if width <= 0 or height <= 0:
             return
         dot = 12
         gap = 8
         left = theme.SPACE_WIN
-        for index, button in enumerate((self._btn_close, self._btn_min, self._btn_max)):
-            button.setGeometry(left + index * (dot + gap), (height - dot) // 2, dot, dot)
 
-        app_x = left + 3 * (dot + gap) + 4
+        if self._win_style:
+            # Windows：从右缘往左依次放 关闭 / 最大化 / 最小化，
+            # 于是从左到右是「最小化 → 最大化 → 关闭」，符合系统标准。
+            ctrl_right = width
+            for button in reversed(self._ctrl_buttons):
+                ctrl_right -= _WIN_BTN_W
+                button.setGeometry(ctrl_right, (height - _WIN_BTN_H) // 2,
+                                   _WIN_BTN_W, _WIN_BTN_H)
+            app_x = left
+            # 状态胶囊 / action 按钮从控制按钮组左侧再留 8px 起排。
+            right = ctrl_right - 8
+        else:
+            for index, button in enumerate(self._ctrl_buttons):
+                button.setGeometry(left + index * (dot + gap),
+                                   (height - dot) // 2, dot, dot)
+            app_x = left + 3 * (dot + gap) + 4
+            right = width - theme.SPACE_WIN
+
         if self._app_mark is not None:
             self._app_mark.setGeometry(app_x, (height - 20) // 2, 20, 20)
 
         self._lbl_title.setGeometry(0, 0, width, height)
 
-        right = width - theme.SPACE_WIN
         for button in reversed(self._action_buttons):
             right -= 24
             button.setGeometry(right, (height - 24) // 2, 24, 24)
             right -= 4
 
-        if self._capsule.isVisible():
+        # 按「有无文案」而非 isVisible() 判定：父窗口未 show 时 isVisible()
+        # 恒为 False，会让胶囊保持默认几何跑到左上角（离屏预览踩过）。
+        if self._status_text:
             hint = self._capsule.sizeHint()
             capsule_width = max(40, hint.width())
             capsule_height = max(20, hint.height())
@@ -293,6 +413,10 @@ QPushButton#TitleAction:hover {{
         for button in self._action_buttons:
             kind = str(button.property("icon_kind") or "settings")
             button.setIcon(icons.create_line_icon(kind, action_color, 16))
+        if self._win_style:
+            glyph = self._glyph_color()
+            for button in self._ctrl_buttons:
+                button.set_normal_color(glyph)
         self._relayout()
 
     def refresh_status(self) -> None:
@@ -378,8 +502,19 @@ QPushButton#TitleAction:hover {{
             win.showMinimized()
         self.minimized.emit()
 
+    def _refresh_max_glyph(self, maximized: bool | None = None) -> None:
+        """Windows 风格：窗口已最大化时把 □ 换成还原符号（双层矩形）。"""
+        if not self._win_style:
+            return
+        if maximized is None:
+            win = self._resolve_window()
+            maximized = bool(
+                win is not None and win is not self and win.isMaximized()
+            )
+        self._btn_max.set_kind("restore" if maximized else "maximize")
+
     def _toggle_maximize(self, _checked: bool = False) -> None:
-        """绿点 / 双击：最大化 ↔ 还原。"""
+        """控制按钮 / 双击：最大化 ↔ 还原。"""
         win = self._resolve_window()
         maximized = False
         if win is not None and win is not self:
@@ -389,6 +524,7 @@ QPushButton#TitleAction:hover {{
             else:
                 win.showMaximized()
                 maximized = True
+        self._refresh_max_glyph(maximized)
         self.maximizeToggled.emit(maximized)
 
     # ------------------------------------------------------------------
@@ -396,15 +532,19 @@ QPushButton#TitleAction:hover {{
     # ------------------------------------------------------------------
 
     def mousePressEvent(self, event: Any) -> None:
-        """记录拖拽起点；点在圆点 / 胶囊 / action 上不启动拖拽。"""
+        """记录拖拽起点；点在控制按钮 / 胶囊 / action 上不启动拖拽。"""
         if event.button() != Qt.LeftButton:
             super().mousePressEvent(event)
             return
         pos = event.position().toPoint()
-        if self._capsule.isVisible() and self._capsule.geometry().contains(pos):
+        if self._status_text and self._capsule.geometry().contains(pos):
             super().mousePressEvent(event)
             return
         for button in self._action_buttons:
+            if button.geometry().contains(pos):
+                super().mousePressEvent(event)
+                return
+        for button in self._ctrl_buttons:
             if button.geometry().contains(pos):
                 super().mousePressEvent(event)
                 return
@@ -436,9 +576,13 @@ QPushButton#TitleAction:hover {{
             super().mouseDoubleClickEvent(event)
             return
         pos = event.position().toPoint()
-        if self._capsule.isVisible() and self._capsule.geometry().contains(pos):
+        if self._status_text and self._capsule.geometry().contains(pos):
             super().mouseDoubleClickEvent(event)
             return
+        for button in self._ctrl_buttons:
+            if button.geometry().contains(pos):
+                super().mouseDoubleClickEvent(event)
+                return
         self._drag_origin = None
         self._drag_start_pos = None
         self._toggle_maximize()
@@ -450,6 +594,7 @@ QPushButton#TitleAction:hover {{
         self._relayout()
 
     def showEvent(self, event: Any) -> None:
-        """首次显示时再排一次，确保 sizeHint 已就绪。"""
+        """首次显示时再排一次，确保 sizeHint 已就绪并同步最大化符号。"""
         super().showEvent(event)
+        self._refresh_max_glyph()
         self._relayout()
