@@ -108,6 +108,35 @@ DEFAULT_CONFIG = {
     "llm_model": "deepseek-chat",
     "llm_prompt": "You are a professional translator. Translate the given text accurately and naturally. Output ONLY the translation without quotes or explanations.",
     "allow_public_fallback": False,
+    # ---- 波 1（T01）冻结：19 个新配置键，默认值唯一数据源 ----
+    # dict / list 一律写字面量，便于 tests/test_config_roundtrip.py 用
+    # ast.literal_eval 提取，不另存第二份默认值。
+    "default_target_lang": "en",
+    "other_lang_target": "zh-CN",
+    "english_action": "translate_zh",
+    "default_style": "",
+    "style_process_map": {
+        "wechat.exe": "social",
+        "outlook.exe": "business",
+        "winword.exe": "business",
+        "msword.exe": "business",
+        "code.exe": "code",
+        "devenv.exe": "code",
+    },
+    "glossary_case_sensitive": False,
+    "cache_enabled": True,
+    "cache_max_chars": 1000,
+    "cache_limit": 5000,
+    "ocr_display": "card",
+    "clipboard_watch_enabled": False,
+    "clipboard_throttle_ms": 1200,
+    "llm_stream_enabled": True,
+    "tts_rate": "normal",
+    "tts_lang": "auto",
+    "offline_backend": "ollama",
+    "model_download_base": "",
+    "ocr_model_lang": "zh-CN",
+    "review_stages": [1, 2, 4, 7, 15, 30],
 }
 
 # 常见 LLM 服务商快速预设
@@ -164,13 +193,18 @@ CONFIG_CORRUPT_BACKUP = None
 
 
 def load_config() -> dict:
+    # 波 1（T01）：用 core.config_schema.apply_defaults 做**深拷贝**合并，
+    # 取代 DEFAULT_CONFIG.copy() 的浅拷贝。style_process_map / review_stages /
+    # hotkeys 若与全局默认对象共享引用，UI 一改就污染默认值且「恢复默认」
+    # 失效（架构 §4.2 / D-13）。_PROMPT_MIGRATION 的精确匹配逻辑原样保留。
+    from core.config_schema import apply_defaults
+
     global CONFIG_CORRUPT_BACKUP
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                cfg = DEFAULT_CONFIG.copy()
-                cfg.update(data)
+                cfg = apply_defaults(data, DEFAULT_CONFIG)
                 old_prompt = cfg.get("llm_prompt", "")
                 if old_prompt in _PROMPT_MIGRATION:
                     cfg["llm_prompt"] = _PROMPT_MIGRATION[old_prompt]
@@ -193,7 +227,7 @@ def load_config() -> dict:
             except Exception as e:
                 # 以前这里无论备份成没成功都报“已备份”，备份失败时是谎报。
                 _log_error("CONFIG", f"config.json damaged, backup failed ({e}), defaults used")
-    return DEFAULT_CONFIG.copy()
+    return apply_defaults({}, DEFAULT_CONFIG)
 
 
 def save_config(cfg: dict) -> bool:
@@ -530,14 +564,17 @@ QComboBox::down-arrow {{
 
 _WINDOW_TITLE = "偏好设置 · Manggo Pro Preferences"
 
-# 6 页 → 原 4 个 section key 的 OR 映射（沿用 core/settings_search.py，不改 core）。
+# 6 页 → section key 列表的 OR 映射（与下方 _NAV_ITEMS 的 6 个导航项
+# **一一对应，页数量与索引不变**，见架构 D-18）。波 1（T01）只往现有页
+# 里追加 glossary / privacy / models / learning 四个 section key，
+# 同步登记在 core/settings_search.py::SECTION_KEYWORDS。
 PAGE_SEARCH_KEYS: list[list[str]] = [
-    ["about"],                 # 0 常规偏好
-    ["hotkeys", "trigger"],    # 1 快捷键管理（含触发特性）
-    ["engine"],                # 2 AI 翻译通道
-    ["about", "hotkeys"],      # 3 截图 & OCR
-    ["hotkeys", "about"],      # 4 语音听写输入
-    ["about", "engine"],       # 5 关于与在线更新
+    ["about"],                                             # 0 常规偏好
+    ["hotkeys", "trigger"],                                # 1 快捷键管理（含触发特性）
+    ["engine", "glossary"],                                # 2 AI 翻译通道（术语 / 缓存 / 流式）
+    ["about", "hotkeys", "models", "privacy", "learning"], # 3 截图 & OCR（模型 / 隐私 / 学习）
+    ["hotkeys", "about", "learning"],                      # 4 语音听写输入（语速 / 朗读 / 复习）
+    ["about", "engine"],                                   # 5 关于与在线更新
 ]
 
 # 导航图标色（按设计稿：灰 / 橙 / 绿 / 蓝 / 紫 / 蓝；橙走 theme.WARM_ACCENT 常量）。
@@ -2199,6 +2236,49 @@ QLabel#AppName {{
                 chk_auto.setChecked(False)
                 chk_auto.setEnabled(False)
                 chk_auto.setToolTip("正在磁盘映像中运行：请先把应用装到 Applications，开机自启才能生效")
+        # ---- 波 1（T01）骨架：19 个新键的回填占位 ----
+        # 控件由 T04 创建；骨架阶段一律用 hasattr 保护，只把配置值读进局部
+        # 变量，保证「加载 → 保存」链路不丢键。T04 把每个 ``_v = ...``
+        # 替换为对应控件的 setCurrentIndex / setChecked / setValue 即可，
+        # **不得增删键名**（键集合已在 T01 冻结）。
+        if hasattr(self, "cmb_default_tgt"):
+            _v = self.config.get("default_target_lang", DEFAULT_CONFIG["default_target_lang"])
+        if hasattr(self, "cmb_other_tgt"):
+            _v = self.config.get("other_lang_target", DEFAULT_CONFIG["other_lang_target"])
+        if hasattr(self, "cmb_en_action"):
+            _v = self.config.get("english_action", DEFAULT_CONFIG["english_action"])
+        if hasattr(self, "cmb_default_style"):
+            _v = self.config.get("default_style", DEFAULT_CONFIG["default_style"])
+        if hasattr(self, "tbl_style_map"):
+            _v = self.config.get("style_process_map", DEFAULT_CONFIG["style_process_map"])
+        if hasattr(self, "chk_glossary_case"):
+            _v = self.config.get("glossary_case_sensitive", DEFAULT_CONFIG["glossary_case_sensitive"])
+        if hasattr(self, "chk_cache"):
+            _v = self.config.get("cache_enabled", DEFAULT_CONFIG["cache_enabled"])
+        if hasattr(self, "spn_cache_max"):
+            _v = self.config.get("cache_max_chars", DEFAULT_CONFIG["cache_max_chars"])
+        if hasattr(self, "spn_cache_limit"):
+            _v = self.config.get("cache_limit", DEFAULT_CONFIG["cache_limit"])
+        if hasattr(self, "cmb_ocr_display"):
+            _v = self.config.get("ocr_display", DEFAULT_CONFIG["ocr_display"])
+        if hasattr(self, "chk_clipboard"):
+            _v = self.config.get("clipboard_watch_enabled", DEFAULT_CONFIG["clipboard_watch_enabled"])
+        if hasattr(self, "spn_throttle"):
+            _v = self.config.get("clipboard_throttle_ms", DEFAULT_CONFIG["clipboard_throttle_ms"])
+        if hasattr(self, "chk_stream"):
+            _v = self.config.get("llm_stream_enabled", DEFAULT_CONFIG["llm_stream_enabled"])
+        if hasattr(self, "cmb_tts_rate"):
+            _v = self.config.get("tts_rate", DEFAULT_CONFIG["tts_rate"])
+        if hasattr(self, "cmb_tts_lang"):
+            _v = self.config.get("tts_lang", DEFAULT_CONFIG["tts_lang"])
+        if hasattr(self, "cmb_offline_backend"):
+            _v = self.config.get("offline_backend", DEFAULT_CONFIG["offline_backend"])
+        if hasattr(self, "txt_download_base"):
+            _v = self.config.get("model_download_base", DEFAULT_CONFIG["model_download_base"])
+        if hasattr(self, "cmb_ocr_lang"):
+            _v = self.config.get("ocr_model_lang", DEFAULT_CONFIG["ocr_model_lang"])
+        if hasattr(self, "lbl_review_stages"):
+            _v = self.config.get("review_stages", DEFAULT_CONFIG["review_stages"])
         self._sync_provider_cards()
 
     def _gather_config(self) -> dict:
@@ -2213,6 +2293,28 @@ QLabel#AppName {{
             "llm_model": self.txt_model.text().strip(),
             "llm_prompt": self.txt_prompt.toPlainText().strip(),
             "allow_public_fallback": self.chk_public_fallback.isChecked() if hasattr(self, "chk_public_fallback") else bool(self.config.get("allow_public_fallback", False)),
+            # ---- 波 1（T01）冻结：19 个新键一次性写全，全部透传 ----
+            # 控件由 T04 创建；T04 / T05 只允许把下面的「透传」替换为
+            # 控件读取，**禁止增删任何键**（NFR-5 / 架构 §4.2）。
+            "default_target_lang": self.config.get("default_target_lang", DEFAULT_CONFIG["default_target_lang"]),
+            "other_lang_target": self.config.get("other_lang_target", DEFAULT_CONFIG["other_lang_target"]),
+            "english_action": self.config.get("english_action", DEFAULT_CONFIG["english_action"]),
+            "default_style": self.config.get("default_style", DEFAULT_CONFIG["default_style"]),
+            "style_process_map": dict(self.config.get("style_process_map", DEFAULT_CONFIG["style_process_map"])),
+            "glossary_case_sensitive": self.config.get("glossary_case_sensitive", DEFAULT_CONFIG["glossary_case_sensitive"]),
+            "cache_enabled": self.config.get("cache_enabled", DEFAULT_CONFIG["cache_enabled"]),
+            "cache_max_chars": self.config.get("cache_max_chars", DEFAULT_CONFIG["cache_max_chars"]),
+            "cache_limit": self.config.get("cache_limit", DEFAULT_CONFIG["cache_limit"]),
+            "ocr_display": self.config.get("ocr_display", DEFAULT_CONFIG["ocr_display"]),
+            "clipboard_watch_enabled": self.config.get("clipboard_watch_enabled", DEFAULT_CONFIG["clipboard_watch_enabled"]),
+            "clipboard_throttle_ms": self.config.get("clipboard_throttle_ms", DEFAULT_CONFIG["clipboard_throttle_ms"]),
+            "llm_stream_enabled": self.config.get("llm_stream_enabled", DEFAULT_CONFIG["llm_stream_enabled"]),
+            "tts_rate": self.config.get("tts_rate", DEFAULT_CONFIG["tts_rate"]),
+            "tts_lang": self.config.get("tts_lang", DEFAULT_CONFIG["tts_lang"]),
+            "offline_backend": self.config.get("offline_backend", DEFAULT_CONFIG["offline_backend"]),
+            "model_download_base": self.config.get("model_download_base", DEFAULT_CONFIG["model_download_base"]),
+            "ocr_model_lang": self.config.get("ocr_model_lang", DEFAULT_CONFIG["ocr_model_lang"]),
+            "review_stages": list(self.config.get("review_stages", DEFAULT_CONFIG["review_stages"])),
         }
 
     def _test_translation(self):

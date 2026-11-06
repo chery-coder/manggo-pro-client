@@ -132,6 +132,24 @@ class AppCoordinator(QObject):
         self.app = app
         self.config = load_config()
 
+        # ---- 波 1（T01）入口骨架：三个将来接线的占位引用 ----
+        # 骨架阶段一律为 None，保证波 1 单独启动不因新增引用报 ImportError；
+        # T03 / T04 / T05 会按各自范围实例化，不动本段之外的业务代码。
+        self.offline_mgr = None
+        self.clipboard_watch = None
+        self.overlay_win = None
+        # 将来 import 占位（try/except ImportError 容错）：
+        #   from core.offline_backend import ModelManager, BackendRegistry
+        #   from core.clipboard_watch import ClipboardThrottle
+        #   from ui.overlay_window import OverlayWindow   # T04 才落地
+        # 波 1 已落地的 core 模块在这里预导入一次，缺失时静默降级为 None。
+        try:
+            from core.offline_backend import ModelManager as _ModelManager  # noqa: F401
+            from core.clipboard_watch import ClipboardThrottle as _ClipboardThrottle  # noqa: F401
+        except ImportError:  # pragma: no cover - 骨架容错分支
+            _ModelManager = None
+            _ClipboardThrottle = None
+
         # 1. 翻译管理器
         self.trans_mgr = TranslationManager(self.config)
         # 后台翻译线程持有列表（见 ui/translate_worker.start_translate）。
