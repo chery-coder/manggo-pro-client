@@ -24,10 +24,21 @@
 4) 为什么不在起来就无脑常驻加载
    引擎常驻会占几百 MB 内存，而相当一部分用户压根不用截图翻译。折中做法：截图遮罩弹起
    时（preload_async）才开始加载——从热键按下到用户拖完框通常有 1-3 秒，刚好够加载完。
+
+5) det_box_thresh 保持库默认 0.5、rec_batch_num 保持默认 6，都不额外传参覆盖
+   det_box_thresh 改动会直接改变检测框数量，进而改变 recognize_boxes() 的行框契约；
+   rec_batch_num 的第 2 条实测已说明调大反而更慢。这两项连同上面 4 条一起逐字冻结，
+   供 tests/test_ocr_tuning.py 与 tests/test_guards.py 做源码守卫。
 """
+import json
+import os
 import threading
 
 from PIL import Image
+
+from core.languages import ocr_model_key
+from core.offline_backend import ModelNotInstalledError
+from core.paths import data_file
 
 # det 送入网络的尺寸上限（limit_type='max'：原图长边超过它才缩，短图不放大）
 DET_LIMIT_SIDE_LEN = 1280
@@ -48,9 +59,23 @@ MAX_INPUT_SIDE = 2560
 # 识别抢 CPU，实测会把首个结果从 2.1s 拖到 2.7s——优化反倒拖慢了用户，见 2026-11-01 冒烟。
 WARMUP_IMAGE_SIZE = (640, 160)
 
+# 仓库根：config.json 与手动放置的权重都在 paths.data_file() 的同级目录。
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 默认语言沿用既有中英模型键，老用户零感知（架构 §6.2 / §6.6）。
+_DEFAULT_OCR_LANG = "zh-CN"
+_ZH_EN_MODEL_KEY = "zh_en"
+
+# 语言模型键 → 识别权重文件名。权重**不进包**（NFR-7 / 假设 A2），
+# 由用户下载或手动放到 paths.data_file() 目录；检测模型仍是包内自带的通用 det。
+_LANGUAGE_REC_FILES: dict[str, str] = {
+    "ja": "ja_PP-OCRv3_rec_infer.onnx",
+    "ko": "ko_PP-OCRv3_rec_infer.onnx",
+}
+_LANGUAGE_LABELS: dict[str, str] = {"ja": "日语", "ko": "韩语"}
+
 
 class OCREngine:
-    def __init__(self):
+    def __init__(self, data_dir: str | None = None):
         self._engine = None
         # 枚举构造与识别：preload_async 在后台线程加载，用户此时取消不了拉框的念头，
         # 松手就调用识别，两个线程撞在一起必须串行，否则极可能重复构造两个会话。
@@ -58,9 +83,72 @@ class OCREngine:
         self._preload_started = False
         self._kwargs_cache = None
         self._kwargs_resolved = False
+        self._active_model_key: str | None = None
         # 用户已经在等结果了就别再预热：识别线程此时也在要 CPU，后台那张暖机图
         # 跑的不是用户的任务，晚一点跑完没人察觉，抢 CPU 却会让用户实打实变慢。
         self._skip_warmup = False
+        # G：运行期配置由 main.py::_on_config_changed 注入；不注入时惰性读 config.json。
+        self._config: dict | None = None
+        self._data_dir: str | None = data_dir
+
+    # ------------------------------------------------------------------ 配置
+    def set_config(self, config: dict | None) -> None:
+        """注入运行期配置；切换 ``ocr_model_lang`` 时让引擎参数失效并重建。
+
+        不注入也能工作：``_runtime_config()`` 会惰性读 ``config.json``，
+        缺省 ``ocr_model_lang`` 仍为 ``zh-CN``（中英模型），老用户零感知。
+        """
+        previous = str(
+            (self._runtime_config() or {}).get("ocr_model_lang", _DEFAULT_OCR_LANG)
+            or _DEFAULT_OCR_LANG
+        )
+        current = str((config or {}).get("ocr_model_lang", _DEFAULT_OCR_LANG) or _DEFAULT_OCR_LANG)
+        self._config = dict(config or {}) if config is not None else None
+        if current != previous or self._config is None:
+            with self._lock:
+                self._kwargs_cache = None
+                self._kwargs_resolved = False
+                self._active_model_key = None
+                self._engine = None
+
+    def _runtime_config(self) -> dict:
+        """取配置：优先注入值，否则零 Qt 地读 ``config.json``（失败返回空字典）。"""
+        if self._config is not None:
+            return self._config
+        try:
+            path = data_file(os.path.join(_REPO_ROOT, "config.json"))
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _model_dir(self) -> str:
+        """权重目录：注入的 ``data_dir`` 优先，否则 ``paths.data_file()`` 所在目录。"""
+        if self._data_dir:
+            return self._data_dir
+        try:
+            return os.path.dirname(data_file(os.path.join(_REPO_ROOT, "config.json")))
+        except Exception:
+            return _REPO_ROOT
+
+    def _model_key(self) -> str:
+        """按 ``ocr_model_lang`` 从语言表取模型键（禁止硬编码语言码）。"""
+        lang = str(
+            self._runtime_config().get("ocr_model_lang", _DEFAULT_OCR_LANG) or _DEFAULT_OCR_LANG
+        )
+        return ocr_model_key(lang)
+
+    def _language_rec_path(self, model_key: str) -> str:
+        """日 / 韩识别权重的绝对路径；未知键按约定文件名推导。"""
+        filename = _LANGUAGE_REC_FILES.get(model_key, f"{model_key}_PP-OCRv3_rec_infer.onnx")
+        return os.path.join(self._model_dir(), filename)
+
+    @staticmethod
+    def _missing_model_message(model_key: str, path: str) -> str:
+        """未安装语言模型的可读提示（§6.4 固定文案 + 手动放置位置）。"""
+        label = _LANGUAGE_LABELS.get(model_key, model_key)
+        return f"未安装{label} OCR 模型，请前往设置下载；或手动放置权重到 {path}"
 
     # ------------------------------------------------------------------ 构造参数
     def _engine_kwargs(self) -> dict:
@@ -73,9 +161,22 @@ class OCREngine:
           下标访问 new_cls_dict['model_path']，缺了直接 KeyError；而且得是绝对路径，
           因为 yaml 里的相对路径早在构造前就被 concat_model_path 改写成了绝对路径，
           传相对路径等于把绝对路径覆盖坏了。
+
+        G：``ocr_model_lang`` 经 ``languages.ocr_model_key()`` 映射成模型键；
+        默认 ``zh_en`` 只走包内自带权重（与改造前逐字一致）；日 / 韩需要额外
+        识别权重，缺失时**显式抛 ModelNotInstalledError**，绝不静默用中英模型凑数。
         """
-        if self._kwargs_resolved:
+        model_key = self._model_key()
+        if self._kwargs_resolved and self._active_model_key == model_key:
             return self._kwargs_cache or {}
+        if self._kwargs_resolved and self._active_model_key != model_key:
+            # 运行期切换了语言（set_config 或用户刚保存 config.json）：
+            # 让旧引擎与参数缓存失效，下一次构造按新模型键取权重。
+            with self._lock:
+                self._kwargs_cache = None
+                self._kwargs_resolved = False
+                self._active_model_key = None
+                self._engine = None
 
         # use_angle_cls 属于 Global 段，不需要 *_model_path，总是能生效；
         # det_* 那几个依赖模型绝对路径，取不到就只保留这一项。
@@ -100,8 +201,16 @@ class OCREngine:
             # 取不到模型路径（包结构变了 / 换了轻量版）就用库默认配置，宁慢勿崩。
             self._log_debug(f"fallback to default det params: {e}")
 
+        if model_key != _ZH_EN_MODEL_KEY:
+            rec_path = self._language_rec_path(model_key)
+            if not os.path.isfile(rec_path):
+                # 不缓存结果：用户下载 / 手动放置后下一次构造即可生效。
+                raise ModelNotInstalledError(self._missing_model_message(model_key, rec_path))
+            kwargs["rec_model_path"] = rec_path
+
         self._kwargs_cache = kwargs
         self._kwargs_resolved = True
+        self._active_model_key = model_key
         return kwargs
 
     def _ensure_engine(self):
@@ -201,34 +310,95 @@ class OCREngine:
         self._log_debug(f"downscale {w}x{h} -> {new_size[0]}x{new_size[1]}")
         return pil_image.resize(new_size, Image.LANCZOS)
 
-    def recognize_image(self, pil_image: Image.Image) -> str:
-        """从 PIL Image 中提取文字"""
+    def _prepare_image(self, pil_image: Image.Image) -> tuple[object, float]:
+        """复用既有预处理，返回 ``(img_np, scale)``（架构 §3.4 / D-6）。
+
+        ``img_np`` = downscale（仅 4K+）后的 RGB ``numpy.ndarray``，与改造前
+        送入引擎的入参逐字一致；``scale`` = 送入引擎图像宽度 / 原图宽度，
+        未缩放为 1.0，触发 downscale 时小于 1。``recognize_boxes()`` 把 box
+        除以它映射回**原始 pil_image 像素**，覆盖层定位才不会整体偏移。
+        """
+        import numpy as np
+
+        img = self._maybe_downscale(pil_image)
+        original_width = pil_image.size[0] if pil_image.size else 0
+        scale = (float(img.size[0]) / float(original_width)) if original_width > 0 else 1.0
+        if scale <= 0:
+            scale = 1.0
+        return np.array(img.convert("RGB")), scale
+
+    @staticmethod
+    def _normalize_box(box: object, scale: float) -> list[list[float]]:
+        """把引擎返回的 4 点多边形统一成原图像素坐标的 ``list[list[float]]``。
+
+        兼容 numpy 数组（``tolist()``）与嵌套 list / tuple；畸形点跳过，
+        绝不因为一个坏点让整次 OCR 崩掉。
+        """
+        points = box.tolist() if hasattr(box, "tolist") else (box or [])
+        normalized: list[list[float]] = []
+        for point in points:
+            try:
+                x = float(point[0]) / scale
+                y = float(point[1]) / scale
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            normalized.append([x, y])
+        return normalized
+
+    def recognize_boxes(self, pil_image: Image.Image) -> list[list]:
+        """识别并返回行框列表 ``[[box, text, score], ...]``（FR-3 / G 契约）。
+
+        - ``box``：4 点多边形 ``[[x1,y1],...,[x4,y4]]``，坐标单位 = **原始
+          ``pil_image`` 像素**，原点 = 裁剪图左上角；发生 downscale 时已除以
+          ``scale`` 映射回去（§3.4）。
+        - ``text`` / ``score``：原样取自引擎结果，不改写文本，保证
+          ``recognize_image()`` 的拼接输出与改造前逐字一致。
+        - 换语言 / 换模型后结构不变（G 验收）。
+        """
         # 用户在这等结果：通知后台预热线程让路（幂等，设置一次即可）。
         self._skip_warmup = True
         engine = self._ensure_engine()
         # numpy 懒加载：启动时 main.py 会 import ocr_engine，顶层导 numpy
         # 会让一次 numpy 损坏（如 macOS 12 上 Accelerate 缺符号）直接杀掉
         # 整个启动；OCR 真用时才导，坏也只坏 OCR，不坏启动。
-        import numpy as np
-
-        img = self._maybe_downscale(pil_image)
-        img_np = np.array(img.convert("RGB"))
+        img_np, scale = self._prepare_image(pil_image)
 
         with self._lock:
             result, elapse = engine(img_np)
 
         if elapse:
             # 各分段耗时落日志：下次再有人说"OCR 慢"，第一手就能看出是 det 还是 rec 的锅
+            height = int(img_np.shape[0])
+            width = int(img_np.shape[1])
             self._log_info(
-                f"{img.width}x{img.height} lines={len(result) if result else 0} "
+                f"{width}x{height} lines={len(result) if result else 0} "
                 f"det={elapse[0] * 1000:.0f}ms cls={elapse[1] * 1000:.0f}ms rec={elapse[2] * 1000:.0f}ms"
             )
 
         if not result:
-            return ""
+            return []
 
-        # result 格式为 [[box, text, score], ...]
-        lines = [item[1].strip() for item in result if item and len(item) >= 2 and item[1].strip()]
+        # result 格式为 [[box, text, score], ...]；过滤口径与改造前完全一致：
+        # 空文本行不进结果，recognize_image() 也只读 text。
+        rows: list[list] = []
+        for item in result:
+            if not item or len(item) < 2:
+                continue
+            text = item[1]
+            if not text.strip():
+                continue
+            box = self._normalize_box(item[0], scale)
+            try:
+                score = float(item[2]) if len(item) > 2 else 0.0
+            except (TypeError, ValueError):
+                score = 0.0
+            rows.append([box, text, score])
+        return rows
+
+    def recognize_image(self, pil_image: Image.Image) -> str:
+        """从 PIL Image 中提取文字（在 ``recognize_boxes()`` 上拼接，输出逐字不变）。"""
+        rows = self.recognize_boxes(pil_image)
+        lines = [row[1].strip() for row in rows if row and len(row) >= 2 and row[1].strip()]
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ 日志

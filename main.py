@@ -31,7 +31,7 @@ def _stage(msg: str):
 
 _stage("main-enter")
 
-from PySide6.QtCore import Qt, QObject, Signal, Slot
+from PySide6.QtCore import Qt, QObject, Signal, Slot, QTimer
 from PySide6.QtWidgets import QApplication
 _stage("import-pyside6-done")
 import pyperclip
@@ -61,7 +61,15 @@ from core.hook_linux import LinuxKeyboardHook, xtest_ctrl_key, open_display
 from core.replacer_linux import LinuxReplacer
 _stage("import-hook-done")
 from core.logging import error as _log_error, info as _log_info
+from core.clipboard_watch import should_translate
+from core import overlay_layout
 _stage("import-logging-done")
+
+# T04：原位置覆盖层是可选能力；模块缺失时全部走卡片路径，老行为零感知。
+try:
+    from ui.overlay_window import OverlayWindow
+except ImportError:  # pragma: no cover - 覆盖层未就绪时降级
+    OverlayWindow = None
 
 if IS_MAC:
     # 1.0.33：Mac 剪贴板改走 NSPasteboard。从 Finder 打开的 .app 没有
@@ -133,22 +141,42 @@ class AppCoordinator(QObject):
         self.app = app
         self.config = load_config()
 
-        # ---- 波 1（T01）入口骨架：三个将来接线的占位引用 ----
-        # 骨架阶段一律为 None，保证波 1 单独启动不因新增引用报 ImportError；
-        # T03 / T04 / T05 会按各自范围实例化，不动本段之外的业务代码。
-        self.offline_mgr = None
+        # ---- 波 1（T01）入口骨架 → T05 收尾接线 ----
+        # 剪贴板节流与覆盖层仍由各自运行期路径按需创建；离线后端在此实例化。
+        # P7 / G：BackendRegistry 内置 Ollama 本地后端（auto_register_ollama=True），
+        # ModelManager 管按需下载 / SHA-256 校验 / 缓存，两者都注入运行期配置。
+        # 缺模块时保持 None，绝不让主程序因可选能力启动失败。
         self.clipboard_watch = None
         self.overlay_win = None
-        # 将来 import 占位（try/except ImportError 容错）：
-        #   from core.offline_backend import ModelManager, BackendRegistry
-        #   from core.clipboard_watch import ClipboardThrottle
-        #   from ui.overlay_window import OverlayWindow   # T04 才落地
-        # 波 1 已落地的 core 模块在这里预导入一次，缺失时静默降级为 None。
+        self.offline_mgr = None
+        self.offline_registry = None
         try:
-            from core.offline_backend import ModelManager as _ModelManager  # noqa: F401
+            from core.offline_backend import BackendRegistry, ModelManager
+            self.offline_registry = BackendRegistry(self.config)
+            self.offline_mgr = ModelManager(config=self.config)
+        except (ImportError, AttributeError, NotImplementedError) as e:  # pragma: no cover
+            # 可选能力未就绪：保持卡片 / 在线路径，绝不因此启动失败。
+            _log_error("APP", f"离线后端未就绪，保持在线路径：{e}")
+            self.offline_registry = None
+            self.offline_mgr = None
+        # T05 / P7：显式把内置 Ollama 后端注册进 BackendRegistry
+        # （注册表构造时已自动注册一次，register 按 key 覆盖且幂等）。
+        # 另一 worker 并行收口 core/offline_backend.py，一律 getattr 容错，
+        # 默认 ocr_display=card 路径不因它未就绪而崩。
+        if self.offline_registry is not None:
+            try:
+                from core.offline_backend import OllamaBackend
+                register = getattr(self.offline_registry, "register", None)
+                select = getattr(self.offline_registry, "select", None)
+                if callable(register):
+                    register(OllamaBackend("ollama", "本地 Ollama", "llm"))
+                if callable(select):
+                    select("ollama")
+            except (ImportError, AttributeError, NotImplementedError) as e:
+                _log_error("APP", f"Ollama 后端注册跳过：{e}")
+        try:
             from core.clipboard_watch import ClipboardThrottle as _ClipboardThrottle  # noqa: F401
         except ImportError:  # pragma: no cover - 骨架容错分支
-            _ModelManager = None
             _ClipboardThrottle = None
 
         # 1. 翻译管理器
@@ -372,6 +400,69 @@ class AppCoordinator(QObject):
         # 配置变更
         self.settings_win.config_changed.connect(self._on_config_changed)
 
+        # ---- T04：截图几何 / 覆盖层 / P6 剪贴板轮询接线 ----
+        self.snipping_widget.screenshot_geometry.connect(self._on_screenshot_geometry)
+        self._ocr_geometry = None
+        self._clip_last_text = ""
+        self._clip_last_ts = 0.0
+        self._clipboard_timer = QTimer(self)
+        self._clipboard_timer.setInterval(400)
+        self._clipboard_timer.timeout.connect(self._poll_clipboard)
+        self.float_win.set_word_card_provider(self._make_word_card)
+        # 默认关闭：这里只是按配置决定是否启表，关闭时绝不轮询。
+        self._sync_clipboard_watch(self.config)
+
+    def _make_word_card(self, word: str) -> dict:
+        """B 词卡：走 LLM 结构化请求；不可用 / 解析失败退化为纯文本。"""
+        from core.word_card import build_word_prompt, parse_word_card
+
+        engine = getattr(self.trans_mgr, "active_translator", None)
+        request_json = getattr(engine, "request_json", None)
+        if not callable(request_json):
+            return {"词语": word, "说明": "仅大模型通道可用"}
+        try:
+            return parse_word_card(request_json(build_word_prompt(word, "auto")))
+        except Exception as e:
+            _log_error("APP", f"词卡请求失败：{e}")
+            return {"词语": word, "说明": "词卡暂不可用"}
+
+    def _on_screenshot_geometry(self, geometry) -> None:
+        """保存本次截图的纯几何数据（不携带任何图像内容）。"""
+        self._ocr_geometry = geometry
+
+    def _sync_clipboard_watch(self, cfg: dict) -> None:
+        """P6：默认关闭；关闭时停表，绝不进行任何剪贴板轮询。"""
+        timer = getattr(self, "_clipboard_timer", None)
+        if timer is None:
+            return
+        enabled = bool((cfg or {}).get("clipboard_watch_enabled", False))
+        if not enabled:
+            timer.stop()
+            return
+        try:
+            interval = max(200, min(5000, int((cfg or {}).get("clipboard_throttle_ms", 1200) or 1200)))
+        except (TypeError, ValueError):
+            interval = 1200
+        timer.setInterval(interval)
+        self._clip_last_text = ""
+        self._clip_last_ts = 0.0
+        timer.start()
+
+    def _poll_clipboard(self) -> None:
+        """剪贴板轮询：开关关闭直接返回；正文不写日志 / 历史 / 导出。"""
+        if not bool(self.config.get("clipboard_watch_enabled", False)):
+            return
+        try:
+            text = pyperclip.paste()
+        except Exception:
+            return
+        now = time.time()
+        if not should_translate(text, self.config, self._clip_last_text, self._clip_last_ts, now):
+            return
+        self._clip_last_text = (text or "").strip()
+        self._clip_last_ts = now
+        self.selection_translate_signal.emit(self._clip_last_text)
+
     def _on_snipping_requested(self):
         # 与划选翻译同理：等用户真正松开修饰键再开始截图，不注入
         # Alt 抬起（会触发目标程序的菜单模式）。
@@ -560,7 +651,7 @@ class AppCoordinator(QObject):
         from ui.translate_worker import start_translate
 
         start_translate(
-            self, self._translate_workers, self.trans_mgr.translate, text,
+            self, self._translate_workers, self._translate_for_display, text,
             self._on_selection_translated,
         )
 
@@ -575,6 +666,8 @@ class AppCoordinator(QObject):
             self.float_win.display(
                 "划词翻译", payload["text"], payload["result"], source_type="selection"
             )
+            # T04：把 from_cache / glossary_missed 交给卡片显示固定文案。
+            self._apply_result_meta()
         else:
             self.notify_signal.emit(
                 "failed", f"翻译失败：{payload.get('error', '未知错误')}"
@@ -582,18 +675,47 @@ class AppCoordinator(QObject):
 
     def _handle_screenshot(self, pil_img):
         # 异步执行 OCR 与翻译，避免卡顿界面
+        self._ocr_segments = []
         threading.Thread(target=self._ocr_worker, args=(pil_img,), daemon=True).start()
 
     def _ocr_worker(self, pil_img):
         self.notify_signal.emit("translating", "正在进行 OCR 文字提取...")
         _t0 = time.time()
+        # T04：只有 ocr_display=overlay 才尝试行框；recognize_boxes 由
+        # 另一个 worker 并行实现，未就绪 / 抛错一律静默退回卡片路径。
+        # 默认 card 的老链路一行不变（老配置无此键时行为与 1.0.50 一致）。
+        rows = []
+        if self.config.get("ocr_display", "card") == "overlay":
+            recognizer = getattr(ocr_engine, "recognize_boxes", None)
+            if callable(recognizer):
+                try:
+                    rows = recognizer(pil_img) or []
+                except Exception as e:
+                    _log_error("OCR", f"行框识别不可用，退回卡片：{e}")
+                    rows = []
+        self._ocr_segments = []
+        # T05：行框必须配齐 ScreenGeometry 才能贴回原位；几何缺失时不合成
+        # 假坐标，直接放弃覆盖层、保留卡片路径。
+        if rows and self._overlay_geometry() is None:
+            rows = []
+        if rows and self._ocr_geometry is not None:
+            try:
+                self._ocr_segments = overlay_layout.merge_lines(rows)
+            except Exception as e:
+                _log_error("OCR", f"覆盖层段落合并失败，退回卡片：{e}")
+                self._ocr_segments = []
         try:
             text = ocr_engine.recognize_image(pil_img)
         except Exception as e:
             # OCR 引擎异常以前没接住，“正在识别”常驻提示永远不消失；
             # 现在走 failed 终态，提示正常消失（2026-10-28 review 小问题）。
             _log_error("OCR", f"recognize failed: {e}")
-            self.notify_signal.emit("failed", "OCR 识别失败，请重试")
+            # G：ModelNotInstalledError 带的是「未安装日语/韩语 OCR 模型，
+            # 请前往设置下载」这类可读指引，不能吞成一句通用重试提示。
+            _detail = str(e).strip()
+            self.notify_signal.emit(
+                "failed", f"OCR 识别失败：{_detail}" if _detail else "OCR 识别失败，请重试"
+            )
             return
         _cost_ms = (time.time() - _t0) * 1000
         clean = text.strip()
@@ -615,7 +737,7 @@ class AppCoordinator(QObject):
         from ui.translate_worker import start_translate
 
         start_translate(
-            self, self._translate_workers, self.trans_mgr.translate, ocr_text,
+            self, self._translate_workers, self._translate_for_display, ocr_text,
             self._on_ocr_translated,
         )
 
@@ -628,11 +750,83 @@ class AppCoordinator(QObject):
             # 结果窗已出，常驻的“正在进行 OCR 文字提取...”必须在这里关闭；
             # 之前成功这路什么都没发，提示就永远挂在右下角。
             self.toast.dismiss()
+            self._apply_result_meta()
+            # T04：覆盖层模式下额外把译文贴回原位；卡片已由 display()
+            # 写入历史，覆盖层关闭后再由 _on_overlay_closed 把卡片显示出来。
+            if (self.config.get("ocr_display", "card") == "overlay"
+                    and OverlayWindow is not None
+                    and getattr(self, "_ocr_segments", None)
+                    and self._ocr_geometry is not None):
+                self._show_ocr_overlay(payload["result"])
         else:
             # 翻译失败也要把常驻的 translating 提示换掉，否则同样挂着不消失。
             self.notify_signal.emit(
                 "failed", f"翻译失败：{payload.get('error', '请检查网络或参数')}"
             )
+
+    def _translate_for_display(self, text: str) -> str:
+        """划词 / OCR 翻译：保留元信息，供卡片标注「来自缓存」等状态。"""
+        result = self.trans_mgr.translate_with_meta(text)
+        self._last_result_meta = result
+        return result.text
+
+    def _apply_result_meta(self) -> None:
+        """把最近一次 TranslateResult 的标记交给结果卡片。"""
+        meta = getattr(self, "_last_result_meta", None)
+        if meta is None:
+            self.float_win.set_meta(False, None)
+            return
+        self.float_win.set_meta(
+            bool(getattr(meta, "from_cache", False)),
+            list(getattr(meta, "glossary_missed", []) or []),
+        )
+
+    def _overlay_geometry(self):
+        """取 ui/snipping.py 发出的 ScreenGeometry 纯数据；不完整返回 None 退回卡片。
+
+        行框坐标是裁剪图像素，只有配齐 ``crop_origin`` / ``dpr`` 才能用
+        ``core.overlay_layout.box_to_screen_rect`` 换算回屏幕；缺字段时绝不
+        合成假坐标，直接保留卡片路径（NFR-3 / §3.4）。
+        """
+        geometry = getattr(self, "_ocr_geometry", None)
+        if geometry is None:
+            return None
+        if isinstance(geometry, dict):
+            crop = geometry.get("crop_origin")
+            dpr = geometry.get("dpr")
+        else:
+            crop = getattr(geometry, "crop_origin", None)
+            dpr = getattr(geometry, "dpr", None)
+        if not crop or not dpr:
+            return None
+        return geometry
+
+    def _show_ocr_overlay(self, translated: str) -> None:
+        """覆盖层展示：几何全由 core 纯函数算，窗口只负责画。"""
+        if OverlayWindow is None:
+            return
+        geometry = self._overlay_geometry()
+        if geometry is None:
+            _log_error("OCR", "覆盖层几何数据缺失，保留卡片")
+            return
+        if self.overlay_win is None:
+            self.overlay_win = OverlayWindow()
+            self.overlay_win.closed.connect(self._on_overlay_closed)
+        segments = getattr(self, "_ocr_segments", []) or []
+        translations = [translated] + [""] * max(0, len(segments) - 1)
+        try:
+            # recognize_boxes() 的行框（merge_lines 段落）+ ScreenGeometry
+            # 一起交给 OverlayWindow.show_segments() 原位贴回。
+            self.overlay_win.show_segments(segments, geometry, translations)
+        except Exception as e:
+            _log_error("OCR", f"覆盖层显示失败，保留卡片：{e}")
+            return
+        self.float_win.hide()
+
+    def _on_overlay_closed(self) -> None:
+        """覆盖层关闭后把已写入历史的卡片重新显示出来。"""
+        self.float_win.show()
+        self.float_win.raise_()
 
     @Slot(bool)
     def _on_toggle_hook(self, enabled: bool):
@@ -680,10 +874,33 @@ class AppCoordinator(QObject):
     def _on_config_changed(self, new_cfg: dict):
         self.config = new_cfg
         self.trans_mgr.update_config(new_cfg)
+        # T05 / G：ocr_model_lang 是 OCR 引擎切换识别权重的唯一开关，
+        # 显式取出后注入 set_config；老配置缺键由 core/ocr.py 兜底中英模型，
+        # 行为与 1.0.50 完全一致。core/ocr.py 并行收口中，一律 getattr 容错。
+        _ocr_model_lang = (new_cfg or {}).get("ocr_model_lang")
+        _ocr_setter = getattr(ocr_engine, "set_config", None)
+        if callable(_ocr_setter):
+            try:
+                _ocr_setter(new_cfg)
+                _log_info("OCR", f"识别语言已同步：{_ocr_model_lang or '默认中英模型'}")
+            except (ImportError, AttributeError, NotImplementedError) as e:
+                _log_error("OCR", f"识别语言切换未就绪：{e}")
+            except Exception as e:
+                _log_error("OCR", f"ocr config apply failed: {e}")
+        # T05：离线后端注册表与下载管理器同步运行期配置
+        # （否则 model_download_base 改了不生效）。
+        for _mgr in (self.offline_registry, self.offline_mgr):
+            if _mgr is not None and hasattr(_mgr, "set_config"):
+                try:
+                    _mgr.set_config(new_cfg)
+                except Exception as e:
+                    _log_error("APP", f"offline backend config apply failed: {e}")
         # T03：三端 replacer 共用同一份运行期 config，动作判定与
         # 进程名→风格表在设置保存后立即生效（FR-1）。
         if hasattr(self, "replacer") and hasattr(self.replacer, "config"):
             self.replacer.config = new_cfg
+        # T04：P6 剪贴板轮询与覆盖层开关随配置即时启停（默认关闭）。
+        self._sync_clipboard_watch(new_cfg)
         self.hook.max_interval = new_cfg.get("max_interval_ms", 750) / 1000.0
         # 组合键改动即时生效：只重建判定表，不用重启钩子线程；
         # 钩子暂停中（托盘暂停）改的键，恢复时按新表工作。

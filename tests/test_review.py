@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""复习阶段表 / 到期集合 / 完形填空 / 复习提示（架构 §3.5，零 Qt）。
+"""复习阶段表 / 到期集合 / 完形填空 / 复习提示 / 统计（架构 §3.5，零 Qt）。
 
-``daily_stats`` / ``streak_days`` 是 T05 骨架，本测试断言它们**显式抛
-NotImplementedError**，不返回占位数据冒充统计成功（NFR-6）。
+T05 已把 ``daily_stats`` / ``streak_days`` 填成真实实现，本测试改为断言
+真实结果；统计的跨天 / 跨月 / 闰日边界表驱动见 ``tests/test_review_stats.py``。
 
 跑法（仓库根目录）：python tests/test_review.py
 """
@@ -124,12 +124,29 @@ class ReviewHintTest(unittest.TestCase):
         self.assertEqual(review.review_hint({"review_due": ""}, _TODAY), "未加入复习计划")
 
 
-class StatsSkeletonTest(unittest.TestCase):
-    def test_skeletons_raise_instead_of_faking_success(self):
-        with self.assertRaises(NotImplementedError):
-            review.daily_stats([], [], _TODAY)
-        with self.assertRaises(NotImplementedError):
-            review.streak_days([], _TODAY)
+class StatsImplementationTest(unittest.TestCase):
+    """T05：骨架已填成真实统计，无数据返回 0 不报错（NFR-6）。"""
+
+    def test_daily_stats_returns_zero_counts_for_empty_input(self):
+        self.assertEqual(
+            review.daily_stats([], [], _TODAY),
+            {"new_words": 0, "reviews_done": 0, "streak": 0},
+        )
+        self.assertEqual(review.streak_days([], _TODAY), 0)
+
+    def test_daily_stats_counts_real_rows(self):
+        records = [
+            {"created_at": "2026-11-06 08:00:00"},
+            {"created_at": "2026-11-05 08:00:00"},
+        ]
+        review_rows = [
+            {"reviewed_at": "2026-11-06 09:00:00"},
+            {"reviewed_at": "2026-11-05 09:00:00"},
+        ]
+        stats = review.daily_stats(records, review_rows, _TODAY)
+        self.assertEqual(stats["new_words"], 1)
+        self.assertEqual(stats["reviews_done"], 1)
+        self.assertEqual(stats["streak"], 2)
 
 
 if __name__ == "__main__":
