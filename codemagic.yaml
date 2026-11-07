@@ -105,12 +105,14 @@ workflows:
         - $HOME/Library/Caches/pip
         - $HOME/armpy
 
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
+    # 本发型周期（2026-11-07）临时关闭 push 自动触发：提交 android 工作流时若保留，
+    # 会触发冗余的 macOS 重建（免费额度单并发，拖慢 Android）。发版收尾后取消注释恢复。
+    # triggering:
+    #   events:
+    #     - push
+    #   branch_patterns:
+    #     - pattern: main
+    #       include: true
 
     scripts:
       - name: 环境自证（谁在打这个包）
@@ -195,12 +197,14 @@ workflows:
         - $HOME/Library/Caches/pip
         - $HOME/x64py
 
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
+    # 本发型周期（2026-11-07）临时关闭 push 自动触发：提交 android 工作流时若保留，
+    # 会触发冗余的 macOS 重建（免费额度单并发，拖慢 Android）。发版收尾后取消注释恢复。
+    # triggering:
+    #   events:
+    #     - push
+    #   branch_patterns:
+    #     - pattern: main
+    #       include: true
 
     scripts:
       - name: 环境自证
@@ -363,3 +367,95 @@ workflows:
     artifacts:
       - $OUT_DIR/*.ipa
       - $OUT_DIR/*.sha256
+
+  # ---------------------------------------------------------------------------
+  # Android 签名 APK（沿用仓库生产密钥 mobile/android/app/manggo-upload.jks）
+  # ---------------------------------------------------------------------------
+  # 用户决定 Android 也走 Codemagic（2026-11-07）。桌面端三平台 + iOS 已在 Codemagic
+  # 出包，Android 一并收口，发版机只负责聚合上传 Gitee。
+  #
+  # 签名：生产 keystore 在 mobile/android/app/manggo-upload.jks（gitignore）。
+  # build.gradle.kts 第 10–65 行：存在 android/key.properties 就用正式签名，否则
+  # 回退 debug。本工作流从 4 个环境变量还原这两者：
+  #   ANDROID_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD / KEY_ALIAS
+  # 必须在 Codemagic 网页端 Settings → Environment variables 配好（分组 secure），
+  # 否则「准备签名」步直接失败。
+  #
+  # 与 iOS 不同：Android 证书是项目自己持有的（不是 Apple $99/年），这里出的是
+  # 可直接安装/上架的「签名 release」，不用用户自签。
+  #
+  # 不写 triggering：免费额度单并发，避免每次 push main 自动消耗；且本周期 macOS
+  # 自动触发也临时关了（见上）。网页/API 手动触发（POST /builds + workflowId=manggo-android）。
+  #
+  # 发到 android-latest 滚动 tag：移动端版本号独立序列，android-latest 只装 Android
+  # 产物，--replace 重建不会波及桌面端 v1.1.0 与 ios-latest。
+  # ---------------------------------------------------------------------------
+  manggo-android:
+    name: Manggo Pro Android 安装包（APK）
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      flutter: stable
+      vars:
+        OUT_DIR: mobile/build/android
+
+    scripts:
+      - name: 环境自证
+        script: |
+          flutter --version | head -2
+          java -version 2>&1 | head -1
+          echo "commit: ${CM_COMMIT:-unknown} (${CM_BRANCH:-unknown})"
+
+      - name: 准备签名 keystore
+        script: |
+          set -euo pipefail
+          for v in ANDROID_KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [ -z "${!v:-}" ]; then
+              echo "!! 缺少 Android 签名变量 $v，请在 Codemagic 环境变量配置"
+              exit 1
+            fi
+          done
+          mkdir -p mobile/android/app
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > mobile/android/app/manggo-upload.jks
+          cat > mobile/android/key.properties <<EOF
+          storeFile=${CM_BUILD_DIR}/mobile/android/app/manggo-upload.jks
+          storePassword=${STORE_PASSWORD}
+          keyPassword=${KEY_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          EOF
+          echo "keystore 已就绪（$(wc -c < mobile/android/app/manggo-upload.jks) bytes）"
+
+      - name: 构建签名 APK
+        script: |
+          set -euo pipefail
+          export BUILD_NUMBER="${BUILD_NUMBER:-24}"
+          cd mobile
+          flutter pub get
+          flutter build apk --release --build-number="$BUILD_NUMBER"
+          cd "$CM_BUILD_DIR"
+          VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
+          APK_NAME="ManggoPro-${VERSION}-${BUILD_NUMBER}-app-release.apk"
+          mkdir -p mobile/build/android
+          cp "mobile/build/app/outputs/flutter-apk/app-release.apk" "mobile/build/android/$APK_NAME"
+          echo "产出：mobile/build/android/$APK_NAME"
+
+      - name: 发布到 Gitee（android-latest 滚动）
+        script: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "未配置 GITEE_TOKEN，跳过上传；APK 在本次构建的 artifacts 里"
+            exit 0
+          fi
+          cd "$CM_BUILD_DIR"
+          VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
+          APK="mobile/build/android/ManggoPro-${VERSION}-${BUILD_NUMBER}-app-release.apk"
+          python3 tools/release_gitee.py \
+            --version "$VERSION" \
+            --tag android-latest \
+            --assets "$APK" \
+            --android-json "$APK" \
+            --replace
+
+    artifacts:
+      - $OUT_DIR/*.apk
