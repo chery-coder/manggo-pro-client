@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QFrame, QGraphicsDropShadowEffect, QComboBox,
 )
-from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument
+from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument, QFontMetrics
 import pyperclip
 
 from ui import theme
@@ -208,9 +208,15 @@ class FloatResultWindow(QWidget):
         )
         card_layout.addWidget(self.txt_target, 1)
 
-        # 3. 操作行：三枚浅灰全圆角胶囊 + 右下角引擎耗时灰字
-        actions = QHBoxLayout()
+        # 3. 操作区：单行 8 个控件挤在 ~468px 里，Qt 会把中文压到 sizeHint
+        #    以下被裁；改为主操作 / 次级+状态两行。变量名 actions 保留供
+        #    card_layout.addLayout 使用，两行之间 spacing 与行内一致取 6。
+        actions = QVBoxLayout()
         actions.setSpacing(6)
+        row_primary = QHBoxLayout()
+        row_primary.setSpacing(6)
+        row_secondary = QHBoxLayout()
+        row_secondary.setSpacing(6)
 
         self.btn_speak_tgt = QPushButton("朗读", self.card)
         self.btn_speak_tgt.setIcon(create_line_icon("speaker", theme.SECONDARY, 12))
@@ -221,7 +227,7 @@ class FloatResultWindow(QWidget):
         self.btn_speak_tgt.clicked.connect(
             lambda: self._on_speak(self.btn_speak_tgt, self.current_target_text)
         )
-        actions.addWidget(self.btn_speak_tgt)
+        row_primary.addWidget(self.btn_speak_tgt)
 
         self.btn_copy_tgt = QPushButton("复制", self.card)
         self.btn_copy_tgt.setIcon(create_line_icon("copy", theme.SECONDARY, 12))
@@ -232,7 +238,7 @@ class FloatResultWindow(QWidget):
         self.btn_copy_tgt.clicked.connect(
             lambda: self._on_copy(self.btn_copy_tgt, self.current_target_text)
         )
-        actions.addWidget(self.btn_copy_tgt)
+        row_primary.addWidget(self.btn_copy_tgt)
 
         self.btn_star = QPushButton("收藏", self.card)
         self.btn_star.setIconSize(QSize(12, 12))
@@ -240,7 +246,7 @@ class FloatResultWindow(QWidget):
         self.btn_star.setCursor(Qt.PointingHandCursor)
         self.btn_star.setToolTip("收藏到生词本")
         self.btn_star.clicked.connect(self._toggle_star)
-        actions.addWidget(self.btn_star)
+        row_primary.addWidget(self.btn_star)
         self._refresh_star()
 
         # ---- T04：语速 / 重播 / 词卡 / 润色对比（旧四按钮与精确签名全部保留）----
@@ -248,32 +254,48 @@ class FloatResultWindow(QWidget):
         self.cmb_rate.addItem("正常语速", "normal")
         self.cmb_rate.addItem("慢速", "slow")
         self.cmb_rate.addItem("快速", "fast")
-        self.cmb_rate.setFixedWidth(96)
+        # 不再 setFixedWidth(96)：按内容自适应并锁定下限，保证「正常语速」完整。
+        self.cmb_rate.adjustSize()
+        self.cmb_rate.setMinimumWidth(self.cmb_rate.sizeHint().width())
         self.cmb_rate.setToolTip("朗读语速")
-        actions.addWidget(self.cmb_rate)
+        row_primary.addWidget(self.cmb_rate)
 
         self.btn_replay = QPushButton("重播本句", self.card)
         self.btn_replay.setStyleSheet(_PILL_QSS)
         self.btn_replay.clicked.connect(self._on_replay)
-        actions.addWidget(self.btn_replay)
+        row_primary.addWidget(self.btn_replay)
 
         self.btn_word_card = QPushButton("词卡", self.card)
         self.btn_word_card.setStyleSheet(_PILL_QSS)
         self.btn_word_card.clicked.connect(self._on_word_card)
-        actions.addWidget(self.btn_word_card)
+        row_secondary.addWidget(self.btn_word_card)
 
         self.btn_polish_diff = QPushButton("润色对比", self.card)
         self.btn_polish_diff.setStyleSheet(_PILL_QSS)
         self.btn_polish_diff.setCheckable(True)
         self.btn_polish_diff.clicked.connect(self._on_polish_diff_clicked)
-        actions.addWidget(self.btn_polish_diff)
+        row_secondary.addWidget(self.btn_polish_diff)
 
-        actions.addStretch(1)
+        row_secondary.addStretch(1)
         self.lbl_engine = QLabel("DeepSeek-V3 · 0.8 s", self.card)
         self.lbl_engine.setStyleSheet(
             f"color: {theme.SECONDARY}; font-size: {theme.FS_BADGE}px; background: transparent;"
         )
-        actions.addWidget(self.lbl_engine)
+        self.lbl_engine.setMinimumWidth(self.lbl_engine.sizeHint().width())
+        row_secondary.addWidget(self.lbl_engine)
+
+        actions.addLayout(row_primary)
+        actions.addLayout(row_secondary)
+
+        # _PILL_QSS 只有 padding、没有 min-width，空间不足时 Qt 会把按钮压到
+        # sizeHint 以下、中文被 clip。逐枚锁定最小宽度 = 当前 sizeHint，Qt 便
+        # 不能再压缩；两行分组已保证每行最小总宽 < 卡片可用宽（见规核实测）。
+        for _pill in (self.btn_speak_tgt, self.btn_copy_tgt, self.btn_star,
+                      self.btn_replay, self.btn_word_card, self.btn_polish_diff):
+            _pill.setMinimumWidth(_pill.sizeHint().width())
+
+        # 供 _fit_height() 按实际布局量测两行工具栏高度。
+        self._actions_wrap = actions
         card_layout.addLayout(actions)
 
         # 「来自缓存」/「术语未命中」状态条；默认隐藏，由 set_meta / 流式回调填。
@@ -287,12 +309,13 @@ class FloatResultWindow(QWidget):
 
         root_layout.addWidget(self.card)
 
-    def _fit_height(self, text: str) -> int:
+    def _fit_height(self, text: str, extra_chrome: int = 0) -> int:
         """按译文在当前卡片宽度下的排版高度推算窗口高度。
 
         用独立 ``QTextDocument`` 做布局，不依赖尚未显示的 ``QTextEdit`` 几何；
         短译文不低于 ``FLOAT_MIN_H``，长译文封顶 ``FLOAT_MAX_H``，超出部分
         由正文自带的自绘滚动条接管，避免把窗口撑到屏幕外。
+        ``extra_chrome`` 供状态条显隐时按实际量测叠加（见 ``_reflow_height``）。
         """
         # 可用正文宽 = 卡片宽 - root 边距(10*2) - card 边距(16*2) - 滚动条(12)
         avail_w = FLOAT_W - 10 * 2 - 16 * 2 - 12
@@ -301,10 +324,35 @@ class FloatResultWindow(QWidget):
         doc.setTextWidth(max(80, avail_w))
         doc.setPlainText(text or "")
         body_h = doc.size().height()
-        # 固定框架：root 20 + card 24 + 两处 spacing 16 + 标题行 ~20 + 操作行 ~26
-        chrome_h = 20 + 24 + 16 + 20 + 26
+        # 正文按行盒整数倍向上对齐：QTextDocument 的高度可能停在末行中间，
+        # 直接拿来 resize 会让译文最后一行只露半行被裁（本项目历史老坑）。
+        # 只对齐正文部分，框架高度保持原样，不把框架也卷进取整。
+        line = QFontMetrics(self.txt_target.font()).lineSpacing()
+        if line > 0:
+            body_h = ((int(body_h) + line - 1) // line) * line
+        # 两行工具栏按实际布局量测；尚未布局（sizeHint<=0）时回退到
+        # 「两行各 ~26 + 行间 6」的安全常量，避免高度为 0。
+        actions_h = self._actions_wrap.sizeHint().height()
+        if actions_h <= 0:
+            actions_h = 26 * 2 + 6
+        # 框架：root 20 + card 24 + 两处 spacing 16 + 标题行 20 + 工具栏实测高
+        chrome_h = 20 + 24 + 16 + 20 + actions_h + extra_chrome
         wanted = int(body_h + chrome_h + 12)
         return max(FLOAT_MIN_H, min(FLOAT_MAX_H, wanted))
+
+    def _reflow_height(self) -> None:
+        """状态条显隐后按当前译文重算窗口高度。
+
+        ``lbl_meta`` 默认隐藏，``_fit_height()`` 只在 ``display()`` 里调用一次；
+        而 ``set_meta`` / ``show_word_card`` / ``show_polish_diff`` 都在其后由
+        T04 回调触发，窗口高度已固定。状态条由隐藏变可见会多占一行，故在这
+        三个入口统一调用本 helper，按当前可见性重算并 resize，避免底部被裁。
+        """
+        extra = 0
+        if self.lbl_meta.isVisible():
+            # 多出的一处 spacing + label 实际高度，按控件量测，不写死一行常量。
+            extra = self.card.layout().spacing() + self.lbl_meta.sizeHint().height()
+        self.resize(FLOAT_W, self._fit_height(self.current_target_text, extra))
 
     # ---- 按钮反馈：复制要有“已复制”，朗读要有进行态 ----
     # 此前四个小按钮点了之后界面毫无变化（样式无 :hover/:pressed、
@@ -477,6 +525,7 @@ class FloatResultWindow(QWidget):
             return
         label.setText(" · ".join(parts))
         label.setVisible(bool(parts))
+        self._reflow_height()
 
     def append_delta(self, chunk: str) -> None:
         """P5 流式增量渲染：只追加片段，不重建文档、不写历史。"""
@@ -516,6 +565,7 @@ class FloatResultWindow(QWidget):
             return
         label.setText(text or "暂无词卡信息")
         label.setVisible(True)
+        self._reflow_height()
 
     def _on_word_card(self):
         """取当前选中的词（或原文首词），经 provider 生成词卡。"""
@@ -556,6 +606,7 @@ class FloatResultWindow(QWidget):
         self.btn_polish_diff.setToolTip(note or "悬停查看词级修改点说明")
         self.lbl_meta.setText("词级修改点已高亮（悬停「润色对比」看理由）")
         self.lbl_meta.setVisible(True)
+        self._reflow_height()
 
     def _on_polish_diff_clicked(self):
         """点一下在「润色对比 / 纯译文」之间切换。"""
