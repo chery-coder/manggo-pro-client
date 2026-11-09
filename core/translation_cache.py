@@ -142,6 +142,20 @@ class TranslationCache:
             return
         self.evict(self.limit)
 
+    def delete(self, key: str) -> int:
+        """删除指定缓存键，用于清理「原文冒充译文」的坏条目。"""
+        if not self.enabled or not key:
+            return 0
+        try:
+            conn = self._conn_factory()
+            cur = conn.cursor()
+            cur.execute("DELETE FROM translation_cache WHERE cache_key = ?", (key,))
+            deleted = max(0, int(cur.rowcount or 0))
+            conn.commit()
+            return deleted
+        except sqlite3.Error:
+            return 0
+
     def clear(self) -> int:
         """清空缓存表，返回删除条数；关闭缓存时零 SQL 并返回 0。"""
         if not self.enabled:
