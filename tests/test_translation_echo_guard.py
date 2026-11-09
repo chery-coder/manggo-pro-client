@@ -220,5 +220,90 @@ class ManagerSelfHealTest(unittest.TestCase):
         self.assertEqual(second.text, GOOD_ZH)
 
 
+class TranslateToEnGuardTest(unittest.TestCase):
+    """设置页「测试当前翻译」走 translate_to_en，也必须过回显守卫。"""
+
+    def _manager(self, config):
+        conn = sqlite3.connect(":memory:")
+        conn.execute(_CACHE_DDL)
+        conn.commit()
+        self.addCleanup(conn.close)
+        cache = TranslationCache(lambda: conn, enabled=True)
+        return TranslationManager(config, cache=cache, glossary=Glossary())
+
+    def test_llm_echoing_source_raises_instead_of_reporting_success(self):
+        config = {
+            "engine": "llm",
+            "llm_api_url": "https://api.deepseek.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "deepseek-chat",
+        }
+        manager = self._manager(config)
+
+        def fake_urlopen(request, timeout=None):
+            # 模型把原文原样回显，旧实现会当成「✓ 测试连接成功」。
+            return _json_response(
+                {"choices": [{"message": {"content": "manggo-pro-client"}}]}
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(TranslationError):
+                manager.translate_to_en("manggo-pro-client")
+
+    def test_llm_good_translation_still_passes(self):
+        config = {
+            "engine": "llm",
+            "llm_api_url": "https://api.deepseek.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "deepseek-chat",
+        }
+        manager = self._manager(config)
+
+        def fake_urlopen(request, timeout=None):
+            return _json_response(
+                {"choices": [{"message": {"content": "Hello world"}}]}
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(manager.translate_to_en("你好"), "Hello world")
+
+
+class CacheWithoutDeleteTest(unittest.TestCase):
+    """测试可注入鸭子类型 cache；缺 delete 时只跳过清理，不得中断翻译。"""
+
+    def test_self_heal_tolerates_cache_without_delete(self):
+        class _NoDeleteCache:
+            enabled = True
+
+            def __init__(self, bad_text):
+                self.bad_text = bad_text
+
+            def get(self, key):
+                return self.bad_text
+
+            def put(self, *args, **kwargs):
+                return None
+
+        manager = TranslationManager(
+            {"engine": "free"},
+            cache=_NoDeleteCache(ECHO_TEXT),
+            glossary=Glossary(),
+        )
+
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            if "youdao" in url:
+                return _youdao_echo()
+            if "googleapis" in url:
+                return _google(GOOD_ZH)
+            self.fail("unexpected url: " + url)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            result = manager.translate_with_meta(ECHO_TEXT, "auto", "zh-CN")
+
+        self.assertFalse(result.from_cache)
+        self.assertEqual(result.text, GOOD_ZH)
+
+
 if __name__ == "__main__":
     unittest.main()
