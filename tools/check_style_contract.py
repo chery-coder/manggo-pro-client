@@ -560,9 +560,13 @@ def group6(report: Report) -> None:
         assert '"tgt_index": 1' in main_src, "深色默认 tgt_index 应为 1 (English)"
         assert "_setup_default_language" in main_src, "缺少 _setup_default_language"
         assert "_lang_touched" in main_src, "缺少用户手动选语言标记"
-        assert '_SRC_MAP = {0: "auto", 1: "zh-CN", 2: "en"}' in main_src, "_SRC_MAP 被改动"
-        assert '_TGT_MAP = {0: "auto", 1: "en", 2: "zh-CN"}' in main_src, "_TGT_MAP 被改动"
-        return "浅色默认中文(index2)、深色默认English(index1)；_SRC_MAP/_TGT_MAP 未改"
+        # T04 会在两个映射后面追加 6 种语言（ja/ko/fr/de/es/ru），源码注释也写明
+        # 「前 3 项逐字不变」。这里只钉死前 3 项，不要求紧跟闭合大括号；口径与
+        # tests/test_ui_guards.py 的前缀断言一致。要求整串闭合会让门禁在合法
+        # 扩展后永久假阳性，反而掩盖真正的回归。
+        assert '_SRC_MAP = {0: "auto", 1: "zh-CN", 2: "en"' in main_src, "_SRC_MAP 前 3 项被改动"
+        assert '_TGT_MAP = {0: "auto", 1: "en", 2: "zh-CN"' in main_src, "_TGT_MAP 前 3 项被改动"
+        return "浅色默认中文(index2)、深色默认English(index1)；_SRC_MAP/_TGT_MAP 前 3 项未改（允许追加语种）"
     report.check(name, "K02 目标语言默认项对齐稿面", _k02_labels)
 
     # K01：截图遮罩两步确认（释放不发射、Enter/点击操作条才发射）
