@@ -27,6 +27,11 @@ class SnippingWidget(QWidget):
             Qt.Tool
         )
         self.setCursor(Qt.CrossCursor)
+        # Qt 默认 mouseTracking=False：只有鼠标按键按下时才派发 mouseMoveEvent。
+        # 框选时左键按着能收到，但一松开进入「待确认」态就再也收不到，
+        # mouseMoveEvent 里那套「命中胶囊切手型」的逻辑会变成死代码，
+        # 鼠标压在「识别并翻译 / 取消」上仍是十字。开启 tracking 是前提。
+        self.setMouseTracking(True)
         # 接收 Enter / Esc：无边框置顶窗需要显式焦点策略，否则按键收不到。
         self.setFocusPolicy(Qt.StrongFocus)
         self.begin_point = QPoint()
@@ -351,6 +356,20 @@ class SnippingWidget(QWidget):
                 return key
         return ""
 
+    def _sync_cursor_for(self, pos: QPoint) -> None:
+        """按鼠标位置同步 hover 与光标：命中胶囊手型，其余十字。
+
+        ``mouseMoveEvent`` 与 ``mouseReleaseEvent`` 共用。松开左键进入待确认态时
+        也要立刻按当前位置刷新，否则要等用户再动一下鼠标才变手型。
+        """
+        hit = self._hit_action(pos) if not self._pending_rect.isEmpty() else ""
+        if hit != self._hover_action:
+            self._hover_action = hit
+            self.update()  # 重绘操作条，让 hover 高亮跟随鼠标
+        want = Qt.PointingHandCursor if hit else Qt.CrossCursor
+        if self.cursor().shape() != want:
+            self.setCursor(want)
+
     def _reset_cursor(self) -> None:
         """退出本次截图时复位 hover 与光标，避免手型残留到下一次框选。"""
         self._hover_action = ""
@@ -389,15 +408,9 @@ class SnippingWidget(QWidget):
     def mouseMoveEvent(self, event):
         pos = event.pos()
         # 待确认态下两枚胶囊是纯自绘矩形，不是 QWidget，Qt 不会自动给它们
-        # 切光标。默认整窗是 CrossCursor，若不在这里接管，鼠标压在
-        # 「识别并翻译 / 取消」上仍是十字（用户实测反馈）。
-        hit = self._hit_action(pos) if not self._pending_rect.isEmpty() else ""
-        if hit != self._hover_action:
-            self._hover_action = hit
-            self.update()  # 重绘操作条，让 hover 高亮跟随鼠标
-        want = Qt.PointingHandCursor if hit else Qt.CrossCursor
-        if self.cursor().shape() != want:
-            self.setCursor(want)
+        # 切光标，由窗口级判定接管。注意依赖 __init__ 里的
+        # setMouseTracking(True)：不开的话松开左键后就收不到本事件。
+        self._sync_cursor_for(pos)
         if self.is_snipping:
             self.end_point = pos
             self.update()
@@ -412,6 +425,8 @@ class SnippingWidget(QWidget):
                 # 等 Enter 或点击「识别并翻译」才真正截图。
                 self._pending_rect = select_rect
                 self.update()
+                # 松开瞬间就按当前位置同步一次，避免「停在按钮上仍是十字」。
+                self._sync_cursor_for(event.pos())
                 self.setFocus()
             else:
                 # 选区过小：与旧行为一致，直接隐藏且不发射信号。
