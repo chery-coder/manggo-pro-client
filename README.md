@@ -118,6 +118,28 @@ pythonw main.py       # Windows：后台静默运行，无黑框
 
 ---
 
+## 🌐 浏览器插件
+
+[`extension/`](extension/README.md) 提供跨浏览器插件，把划词翻译和「连按三次空格就地转译」带进网页：
+
+| 浏览器 | 产物 | 安装 |
+| :--- | :--- | :--- |
+| Chrome / Edge / Brave / Opera / Vivaldi / 国产 Chromium | Manifest V3 | 开发者模式 → 加载 `extension/dist/chromium/` |
+| Firefox | Manifest V2（另附 MV3 实验包） | `about:debugging` → 临时载入附加组件 |
+| Safari（macOS） | Manifest V3 + Xcode 工程 | `bash extension/tools/build-safari.sh` |
+
+```bash
+node extension/build.mjs        # 一次产出全部目标（含可分发的 zip）
+```
+
+插件**不需要桌面端也能用**（内置免费通道 / 自定义大模型）；桌面客户端运行时会自动连上仅监听 `127.0.0.1` 的本地桥接，复用翻译配置、缓存、历史与生词本。桥接默认端口 17839，可用 `MANGGO_BRIDGE_DISABLE=1` / `MANGGO_BRIDGE_PORT` / `MANGGO_BRIDGE_TOKEN` 调整，详见 [`extension/README.md`](extension/README.md)。
+
+- 划词卡片（Shadow DOM，浅深双主题）、`Alt + Q` 快捷键、右键菜单、三连空格就地转译
+- 站点黑名单、目标语言 / 风格模板、连接状态自检、朗读与收藏
+- 测试：`node --test extension/tests/logic.test.mjs` 与 `python -m unittest discover -s tests -p "test_bridge_server.py" -v`
+
+---
+
 ## 📱 移动端
 
 移动端位于 [`mobile/`](mobile/README.md)，技术路线为 **Android / iOS 用 Flutter**，**HarmonyOS NEXT 用 ArkTS / ArkUI** 原生客户端，三端共用接口契约与设计令牌。目前处于开发阶段：
@@ -155,6 +177,7 @@ ui/                PySide6 界面：工作台、悬浮窗、截图、设置、�
 tests/             单元测试
 packaging/         PyInstaller、Inno Setup、deb 打包脚本
 mobile/            Flutter（Android / iOS）与 ArkTS/ArkUI（HarmonyOS NEXT）客户端
+extension/         WebExtensions 浏览器插件（Chromium / Firefox / Safari），见 extension/README.md
 docs/              GitHub Pages 介绍站点（中 / 英）
 ```
 

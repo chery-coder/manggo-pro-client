@@ -1,0 +1,16 @@
+body { min-height: 100vh; }
+.op-wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+.op-head { position: sticky; top: 0; z-index: 5; }
+.op-logo {
+  width: 38px; height: 38px; border-radius: 11px; flex: none;
+  background: var(--mp-primary); color: #fff;
+  font-size: 20px; font-weight: 700; line-height: 38px; text-align: center;
+  box-shadow: 0 4px 12px rgba(46, 204, 113, .32);
+}
+.op-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.op-grid.op-tight { margin-top: 12px; }
+.op-grid > div { min-width: 0; }
+@media (max-width: 620px) {
+  .op-grid { grid-template-columns: 1fr; }
+}
+.mp-status { margin-top: 8px; }

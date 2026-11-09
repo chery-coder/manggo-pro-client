@@ -1,0 +1,16 @@
+{
+  "name": "manggo-pro-browser-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Manggo Pro 浏览器插件：划词翻译与三连空格就地转译，跨 Chromium / Firefox / Safari",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check-only",
+    "test": "node --test tests/*.test.mjs",
+    "icons": "python tools/make_icons.py"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

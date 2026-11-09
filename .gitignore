@@ -19,6 +19,11 @@ ManggoProClient-Setup.exe
 
 .app.pid
 
+# 浏览器插件：构建产物与运行期桥接状态文件（含端口/pid，不入库）
+extension/dist/
+extension/.syntax-*/
+manggo-bridge.json
+
 # HAP 构建产物：tools/ci/build-hap-linux.sh 默认把产物放到 mobile/harmony/dist/，
 # .hap 二进制一律不入库（签名材料另有规则，见 mobile/harmony/.gitignore）
 /dist/

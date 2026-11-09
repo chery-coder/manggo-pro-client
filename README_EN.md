@@ -112,6 +112,16 @@ pythonw main.py       # Windows: silent background run, no console window
 
 ---
 
+## 🌐 Browser extension
+
+[`extension/`](extension/README.md) ships a cross-browser WebExtension (selection translation + triple-space in-place translation) built from a single source tree: Manifest V3 for Chrome / Edge / Brave / Opera / Vivaldi and other Chromium browsers, Manifest V2 for Firefox (an MV3 build is also provided), and an Xcode-converted package for Safari on macOS.
+
+```bash
+node extension/build.mjs        # builds every target into extension/dist/
+```
+
+The extension works standalone (built-in free channels or a user-configured OpenAI-compatible LLM). When the desktop client is running, it automatically pairs with a loopback-only bridge on `127.0.0.1:17839` and reuses the desktop translation channel, cache, history and word book. Full docs, security model and installation steps: [`extension/README.md`](extension/README.md) (Chinese).
+
 ## 📱 Mobile
 
 The mobile clients live in [`mobile/`](mobile/README.md): **Flutter for Android / iOS** and a native **ArkTS / ArkUI** client for **HarmonyOS NEXT**, sharing one API contract and one set of design tokens. They are under active development:
@@ -149,6 +159,7 @@ ui/                PySide6 UI: workbench, popup, screenshot, settings, tray, dia
 tests/             unit tests
 packaging/         PyInstaller, Inno Setup and deb packaging scripts
 mobile/            Flutter (Android / iOS) and ArkTS/ArkUI (HarmonyOS NEXT) clients
+extension/         WebExtensions browser add-on (Chromium / Firefox / Safari)
 docs/              GitHub Pages intro site (Chinese / English)
 ```
 
