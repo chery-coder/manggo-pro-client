@@ -97,6 +97,17 @@ def _iter_sse_chunks(resp):
             yield content
 
 
+def _is_source_echo(source: str, result: str) -> bool:
+    """判定「原文回显」：翻译接口把源文本原样返回，不是有效译文。
+
+    归一化所有空白后严格比较（OCR 常丢/多空格）；空串不判定，
+    交回上层按「无结果」处理。NFR-6：原文绝不能冒充译文。
+    """
+    if not (source or "").strip() or not (result or "").strip():
+        return False
+    return "".join(source.split()) == "".join(result.split())
+
+
 class BaseTranslator:
     def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
         raise NotImplementedError
@@ -210,8 +221,13 @@ class FreeTranslator(BaseTranslator):
         return self._translate_once(clean_text, source_lang, target_lang)
 
     def _translate_once(self, clean_text: str, source_lang: str, target_lang: str) -> str:
-        """单次（<= FREE_CHUNK_LIMIT 字）翻译：依次试三家免费通道。"""
+        """单次（<= FREE_CHUNK_LIMIT 字）翻译：依次试三家免费通道。
+
+        任一家拿到「原文回显」都不算成功，记日志后继续试下一家；
+        三家全回显 / 全失败都抛 ``TranslationError``，绝不返回原文（NFR-6）。
+        """
         attempted = 0
+        echoed = 0
 
         # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)。
         #    目标非中英时**跳过**：Auto→Auto 无法指定方向，放行会返回错语言。
@@ -225,7 +241,11 @@ class FreeTranslator(BaseTranslator):
                     res = json.loads(resp.read().decode("utf-8"))
                     trans_arr = res.get("translation", [])
                     if trans_arr and trans_arr[0]:
-                        return trans_arr[0].strip()
+                        candidate = trans_arr[0].strip()
+                        if candidate and not _is_source_echo(clean_text, candidate):
+                            return candidate
+                        _log_debug("TRANSLATOR", "free channel Youdao returned source text unchanged, trying next channel")
+                        echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
 
@@ -241,7 +261,11 @@ class FreeTranslator(BaseTranslator):
                     data = json.loads(resp.read().decode("utf-8"))
                     result = "".join([segment[0] for segment in data[0] if segment[0]])
                     if result:
-                        return result.strip()
+                        candidate = result.strip()
+                        if candidate and not _is_source_echo(clean_text, candidate):
+                            return candidate
+                        _log_debug("TRANSLATOR", "free channel Google returned source text unchanged, trying next channel")
+                        echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
 
@@ -260,13 +284,23 @@ class FreeTranslator(BaseTranslator):
                     # 超长报错（QUERY LENGTH LIMIT）不带前缀，也要拦住。
                     if trans and not trans.strip().upper().startswith("MYMEMORY") \
                             and "QUERY LENGTH LIMIT" not in trans.upper():
-                        return trans.strip()
+                        candidate = trans.strip()
+                        if candidate and not _is_source_echo(clean_text, candidate):
+                            return candidate
+                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text unchanged, trying next channel")
+                        echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
 
         if attempted == 0:
             # 三家全部被跳过：显式提示，不静默返回错误语言的结果（A7 / D-5）。
             raise TranslationError("免费通道不支持该目标语言，请切换大模型通道")
+        if echoed:
+            # 有接口响应、但都只是把原文送回来：明确告诉用户换选区 / 换通道，
+            # 绝不把原文当译文交给界面（NFR-6）。
+            raise TranslationError(
+                "免费通道均返回原文，未获得有效译文（可能是网址、快捷键或 OCR 粘连文字，可换个选区或切换翻译通道）"
+            )
         # 全部通道失败时抛错，不返回原文：界面与历史绝不能把原文当译文。
         raise TranslationError(
             "免费通道全部失败（有道、Google、MyMemory 均无响应），请检查网络后重试"
@@ -573,8 +607,13 @@ class TranslationManager:
 
         cached = self.cache.get(key)
         if cached is not None:
-            # 缓存命中不算静默回退，UI 固定显示「来自缓存」。
-            return TranslateResult(cached, True, [], channel)
+            if _is_source_echo(clean, cached):
+                # 早期版本会把原文回显写进缓存，这里自愈：删掉坏条目，
+                # 当作未命中继续走真实翻译，绝不返回「来自缓存」的原文。
+                self.cache.delete(key)
+            else:
+                # 缓存命中不算静默回退，UI 固定显示「来自缓存」。
+                return TranslateResult(cached, True, [], channel)
 
         matched = match_entries(clean, glossary_obj) if glossary_obj else []
         glossary_prompt = build_glossary_prompt(matched)
@@ -604,7 +643,9 @@ class TranslationManager:
 
         max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
         # 关闭缓存时连 put 都不调用：零 SQL、零写入尝试（NFR-1 / A9）。
-        if result and self.cache.enabled and len(clean) <= max_chars:
+        # 原文回显绝不写缓存（NFR-6），否则会形成永不再重试的自锁。
+        if result and not _is_source_echo(clean, result) \
+                and self.cache.enabled and len(clean) <= max_chars:
             self.cache.put(
                 key, clean, result,
                 {
@@ -614,6 +655,9 @@ class TranslationManager:
                     "glossary_version": version,
                 },
             )
+        # 兜底：LLM / offline / 流式通道若回显原文，同样拦住，绝不冒充译文。
+        if _is_source_echo(clean, result):
+            raise TranslationError("翻译结果与原文本相同，未获得有效译文，请重试或切换翻译通道")
         return TranslateResult(result, False, missed, channel)
 
     def translate(
