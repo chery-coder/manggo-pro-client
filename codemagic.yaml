@@ -425,25 +425,44 @@ workflows:
             fi
           done
           mkdir -p mobile/android/app
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > mobile/android/app/manggo-upload.jks
+          # 网页端粘贴 3660 字符的长串很容易掺入换行/空格或被截断。先剥掉所有空白，
+          # 再用固定的 sha256 自证解码结果——残缺的 jks 会在这里立刻失败，不会拖到
+          # packageRelease 才报一句看不懂的 KeytoolException。
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" \
+            | tr -d '[:space:]' \
+            | base64 -d > mobile/android/app/manggo-upload.jks
+          EXPECTED="ee4b49478a7e2706e9c2d23d989ba24aa1715ea8aa336b1c5c925bea26a7f744"
+          ACTUAL="$(shasum -a 256 mobile/android/app/manggo-upload.jks | awk '{print $1}')"
+          echo "keystore: $(wc -c < mobile/android/app/manggo-upload.jks) bytes, sha256=${ACTUAL}"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "!! keystore 解码后 sha256 不符：ANDROID_KEYSTORE_BASE64 粘贴残缺/掺了字符"
+            echo "!! 期望 ${EXPECTED}"
+            exit 1
+          fi
           cat > mobile/android/key.properties <<EOF
           storeFile=${CM_BUILD_DIR}/mobile/android/app/manggo-upload.jks
           storePassword=${STORE_PASSWORD}
           keyPassword=${KEY_PASSWORD}
           keyAlias=${KEY_ALIAS}
           EOF
-          echo "keystore 已就绪（$(wc -c < mobile/android/app/manggo-upload.jks) bytes）"
+          echo "keystore 校验通过"
 
       - name: 构建签名 APK
         script: |
           set -euo pipefail
-          export BUILD_NUMBER="${BUILD_NUMBER:-24}"
+          # versionCode 必须来自 pubspec.yaml 的 `1.1.0+24`。Codemagic 自带的
+          # BUILD_NUMBER 是**工作流运行序号**（个位数），拿它当 versionCode 会让
+          # 包从 24 降级到个位数：客户端 update_service 判 `remote > current` 不成立、
+          # Android 系统更会以 INSTALL_FAILED_VERSION_DOWNGRADE 拒绝覆盖安装。
+          BUILD_NO="$(sed -nE 's/^version: *[0-9]+\.[0-9]+\.[0-9]+\+([0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
+          [ -n "$BUILD_NO" ] || { echo "!! 无法从 pubspec.yaml 解析 build number"; exit 1; }
+          echo "build number (pubspec): $BUILD_NO"
           cd mobile
           flutter pub get
-          flutter build apk --release --build-number="$BUILD_NUMBER"
+          flutter build apk --release --build-number="$BUILD_NO"
           cd "$CM_BUILD_DIR"
           VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
-          APK_NAME="ManggoPro-${VERSION}-${BUILD_NUMBER}-app-release.apk"
+          APK_NAME="ManggoPro-${VERSION}-${BUILD_NO}-app-release.apk"
           mkdir -p mobile/build/android
           cp "mobile/build/app/outputs/flutter-apk/app-release.apk" "mobile/build/android/$APK_NAME"
           echo "产出：mobile/build/android/$APK_NAME"
@@ -457,7 +476,8 @@ workflows:
           fi
           cd "$CM_BUILD_DIR"
           VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
-          APK="mobile/build/android/ManggoPro-${VERSION}-${BUILD_NUMBER}-app-release.apk"
+          BUILD_NO="$(sed -nE 's/^version: *[0-9]+\.[0-9]+\.[0-9]+\+([0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
+          APK="mobile/build/android/ManggoPro-${VERSION}-${BUILD_NO}-app-release.apk"
           python3 tools/release_gitee.py \
             --version "$VERSION" \
             --tag android-latest \
