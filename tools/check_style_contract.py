@@ -659,6 +659,16 @@ def group6(report: Report) -> None:
         app.processEvents()
         after_release = len(fired)
         assert after_release == 0, f"释放鼠标不应直接发射截图信号，实为 emitted={after_release}"
+        # 真实运行时守卫：以前只手动调用 mouseMoveEvent 是伪验证（真实 Qt 在
+        # 没按鼠标键且 mouseTracking=False 时根本不派发该事件），导致「按钮上
+        # 仍是十字」的修复看似生效实则失效。这里钉住 tracking 与光标切换结果。
+        assert s.hasMouseTracking(), "SnippingWidget 未开启 setMouseTracking(True)"
+        confirm = s._action_rects.get("confirm")
+        assert confirm is not None and not confirm.isEmpty(), "待确认态未生成确认按钮命中矩形"
+        s.mouseMoveEvent(me(QEvent.MouseMove, confirm.center()))
+        assert s.cursor().shape() == Qt.PointingHandCursor, "鼠标压在「识别并翻译」上仍是十字"
+        s.mouseMoveEvent(me(QEvent.MouseMove, QPoint(5, 5)))
+        assert s.cursor().shape() == Qt.CrossCursor, "离开按钮应恢复框选十字"
         s.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
         app.processEvents()
         assert len(fired) == 1, "Enter 应触发截图"
