@@ -89,6 +89,8 @@ workflows:
     max_build_duration: 60
 
     environment:
+      groups:
+        - release
       vars:
         OUT_DIR: release-assets/macos
         # 国内 pip 走阿里云会快很多；Codemagic 机器在海外，留默认源更稳。
@@ -185,6 +187,8 @@ workflows:
     max_build_duration: 90
 
     environment:
+      groups:
+        - release
       vars:
         OUT_DIR: release-assets/macos
         PIP_INDEX_URL: https://pypi.org/simple
@@ -305,6 +309,8 @@ workflows:
     max_build_duration: 60
 
     environment:
+      groups:
+        - release
       # 不钉 xcode 版本：Codemagic 各镜像预装的 Xcode 不同，钉死反而会在镜像
       # 轮换后直接失败。真实版本由脚本第 1 步打出来，出问题先看那一屏。
       flutter: stable
@@ -396,6 +402,8 @@ workflows:
     max_build_duration: 60
 
     environment:
+      groups:
+        - release
       flutter: stable
       vars:
         OUT_DIR: mobile/build/android
