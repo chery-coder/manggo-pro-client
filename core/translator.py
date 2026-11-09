@@ -610,7 +610,10 @@ class TranslationManager:
             if _is_source_echo(clean, cached):
                 # 早期版本会把原文回显写进缓存，这里自愈：删掉坏条目，
                 # 当作未命中继续走真实翻译，绝不返回「来自缓存」的原文。
-                self.cache.delete(key)
+                # 测试可注入自定义 cache；没有 delete 时只跳过清理、不影响主链路。
+                delete = getattr(self.cache, "delete", None)
+                if callable(delete):
+                    delete(key)
             else:
                 # 缓存命中不算静默回退，UI 固定显示「来自缓存」。
                 return TranslateResult(cached, True, [], channel)
@@ -674,7 +677,9 @@ class TranslationManager:
         ).text
 
     def translate_to_en(self, text: str) -> str:
-        """保留 1.0.50 的测试连接 / 旧调用语义。"""
-        if self.config.get("engine") == "offline":
-            return self.translate_with_meta(text, target_lang="en").text
-        return self.active_translator.translate(text, target_lang="en")
+        """保留 1.0.50 的测试连接 / 旧调用语义。
+
+        统一走 ``translate_with_meta``：设置页「测试当前翻译」也享受回显
+        守卫 / 坏缓存自愈 / 不写坏缓存，LLM 引擎把原文回显时不会误报成功。
+        """
+        return self.translate_with_meta(text, target_lang="en").text
