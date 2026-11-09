@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manggo Pro</title>
+  <link rel="stylesheet" href="../shared/ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body data-theme="light">
+  <div class="pp-wrap">
+    <header class="mp-card pp-head">
+      <div class="mp-row">
+        <span class="pp-logo">M</span>
+        <div class="mp-grow">
+          <h1 class="mp-title">Manggo Pro</h1>
+          <div class="mp-sub">浏览器划词翻译 · 就地转译</div>
+        </div>
+        <label class="mp-switch" title="启用 / 暂停插件">
+          <input type="checkbox" id="enabled" checked>
+          <span></span>
+        </label>
+      </div>
+      <div class="mp-row pp-status-row">
+        <span class="mp-badge" id="bridge-badge"><span class="mp-dot"></span>正在检测…</span>
+        <span class="mp-grow"></span>
+        <span class="mp-sub" id="version"></span>
+      </div>
+    </header>
+
+    <section class="mp-card">
+      <label class="mp-label" for="source">快速翻译</label>
+      <textarea class="mp-textarea" id="source" placeholder="粘贴或输入要翻译的文字…"></textarea>
+      <div class="mp-row pp-actions">
+        <select class="mp-select" id="target" style="width:130px"></select>
+        <span class="mp-grow"></span>
+        <button class="mp-btn primary" id="translate">翻译</button>
+      </div>
+      <div class="mp-divider"></div>
+      <div class="mp-row">
+        <div class="mp-grow pp-result" id="result">译文会显示在这里</div>
+        <button class="mp-btn" id="copy" disabled>复制</button>
+      </div>
+      <div class="mp-status" id="status"></div>
+    </section>
+
+    <footer class="mp-row pp-foot">
+      <button class="mp-btn ghost" id="recheck">重新检测桌面端</button>
+      <span class="mp-grow"></span>
+      <button class="mp-btn ghost" id="options">设置 →</button>
+    </footer>
+  </div>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/api.js"></script>
+  <script src="../shared/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

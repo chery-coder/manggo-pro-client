@@ -1,0 +1,18 @@
+body { width: 360px; min-height: 300px; }
+.pp-wrap { padding: 14px; }
+.pp-head { padding: 14px 16px; margin-bottom: 12px; }
+.pp-logo {
+  width: 34px; height: 34px; border-radius: 10px; flex: none;
+  background: var(--mp-primary); color: #fff;
+  font-size: 18px; font-weight: 700; line-height: 34px; text-align: center;
+  box-shadow: 0 4px 12px rgba(46, 204, 113, .32);
+}
+.pp-status-row { margin-top: 12px; }
+.pp-actions { margin-top: 10px; }
+.pp-result {
+  font-size: 13px; line-height: 1.6; color: var(--mp-secondary);
+  overflow-wrap: anywhere; white-space: pre-wrap; max-height: 150px; overflow: auto;
+}
+.pp-result.has-text { color: var(--mp-ink); }
+.pp-result.is-error { color: var(--mp-accent); }
+.pp-foot { padding: 0 4px 4px; }

@@ -1,0 +1,115 @@
+/* 扩展页面通用样式：令牌与桌面端 ui/theme.py 一致，浅/深双主题。 */
+:root {
+  --mp-primary: #2ECC71;
+  --mp-primary-press: #27AE60;
+  --mp-primary-soft: #EAFBF0;
+  --mp-accent: #EA580C;
+  --mp-ink: #232120;
+  --mp-secondary: #8A857C;
+  --mp-border: #ECECEE;
+  --mp-surface: #FFFFFF;
+  --mp-muted: #F7F7F8;
+  --mp-shadow: 0 8px 28px rgba(20, 20, 22, .10);
+}
+body[data-theme="dark"] {
+  --mp-ink: #F2F2F3;
+  --mp-secondary: #9B978F;
+  --mp-border: #3A3A3D;
+  --mp-surface: #242427;
+  --mp-muted: #2E2E32;
+  --mp-primary-soft: #1D3B2A;
+  --mp-shadow: 0 8px 28px rgba(0, 0, 0, .38);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  color: var(--mp-ink);
+  background: var(--mp-muted);
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3 { margin: 0; font-weight: 600; }
+.mp-card {
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border);
+  border-radius: 16px;
+  box-shadow: var(--mp-shadow);
+  padding: 16px;
+  margin-bottom: 12px;
+}
+.mp-row { display: flex; align-items: center; gap: 10px; }
+.mp-row + .mp-row { margin-top: 12px; }
+.mp-grow { flex: 1; min-width: 0; }
+.mp-title { font-size: 14px; }
+.mp-sub { font-size: 12px; color: var(--mp-secondary); line-height: 1.6; }
+.mp-label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.mp-hint { font-size: 11px; color: var(--mp-secondary); margin-top: 6px; line-height: 1.5; }
+.mp-field, .mp-select, .mp-textarea {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  color: var(--mp-ink);
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  outline: none;
+}
+.mp-field:focus, .mp-select:focus, .mp-textarea:focus { border-color: var(--mp-primary); }
+.mp-textarea { resize: vertical; min-height: 70px; line-height: 1.6; }
+.mp-btn {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--mp-ink);
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border);
+  border-radius: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mp-btn:hover { border-color: var(--mp-primary); color: var(--mp-primary-press); }
+.mp-btn:active { background: var(--mp-primary-soft); }
+.mp-btn:disabled { opacity: .5; cursor: default; }
+.mp-btn.primary { background: var(--mp-primary); border-color: var(--mp-primary); color: #fff; }
+.mp-btn.primary:hover { background: var(--mp-primary-press); color: #fff; }
+.mp-btn.ghost { border-color: transparent; background: transparent; color: var(--mp-secondary); }
+.mp-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; padding: 3px 9px; border-radius: 999px;
+  background: var(--mp-muted); color: var(--mp-secondary);
+}
+.mp-badge.on { background: var(--mp-primary-soft); color: var(--mp-primary-press); }
+.mp-badge.off { background: rgba(234, 88, 12, .10); color: var(--mp-accent); }
+.mp-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.mp-switch { position: relative; width: 40px; height: 22px; flex: none; }
+.mp-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 2; }
+.mp-switch span {
+  position: absolute; inset: 0; border-radius: 999px; background: var(--mp-border);
+  transition: background .16s ease;
+}
+.mp-switch span::after {
+  content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2);
+  transition: transform .16s ease;
+}
+.mp-switch input:checked + span { background: var(--mp-primary); }
+.mp-switch input:checked + span::after { transform: translateX(18px); }
+.mp-status { font-size: 12px; line-height: 1.6; min-height: 18px; }
+.mp-status.ok { color: var(--mp-primary-press); }
+.mp-status.err { color: var(--mp-accent); }
+.mp-divider { height: 1px; background: var(--mp-border); margin: 14px 0; }
+.mp-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px; background: var(--mp-muted); border-radius: 6px;
+  padding: 2px 5px; color: var(--mp-secondary);
+}
+.mp-list { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.8; color: var(--mp-secondary); }
+.mp-kbd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  border: 1px solid var(--mp-border); border-bottom-width: 2px;
+  border-radius: 5px; padding: 1px 5px; font-size: 11px; color: var(--mp-ink);
+  background: var(--mp-muted);
+}

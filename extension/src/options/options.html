@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manggo Pro · 设置</title>
+  <link rel="stylesheet" href="../shared/ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body data-theme="light">
+  <main class="op-wrap">
+    <header class="mp-card op-head">
+      <div class="mp-row">
+        <span class="op-logo">M</span>
+        <div class="mp-grow">
+          <h1 class="mp-title">Manggo Pro · 浏览器插件设置</h1>
+          <div class="mp-sub">与桌面工作台共用翻译配置、历史与生词本；桌面端没开也能独立使用。</div>
+        </div>
+        <span class="mp-badge" id="version">v—</span>
+      </div>
+      <div class="mp-status" id="save-status"></div>
+    </header>
+
+    <section class="mp-card">
+      <h2 class="mp-title">通用</h2>
+      <div class="mp-divider"></div>
+      <div class="mp-row">
+        <div class="mp-grow">
+          <div class="mp-label" style="margin-bottom:2px">启用插件</div>
+          <div class="mp-hint">关闭后划词卡片、快捷键与三连空格全部停用。</div>
+        </div>
+        <label class="mp-switch"><input type="checkbox" id="enabled"><span></span></label>
+      </div>
+      <div class="op-grid">
+        <div>
+          <label class="mp-label" for="triggerMode">划词触发方式</label>
+          <select class="mp-select" id="triggerMode">
+            <option value="icon">选中文字后点小圆标</option>
+            <option value="auto">选中文字立即翻译</option>
+            <option value="manual">仅快捷键 / 右键菜单</option>
+          </select>
+        </div>
+        <div>
+          <label class="mp-label" for="theme">界面主题</label>
+          <select class="mp-select" id="theme">
+            <option value="auto">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </div>
+      </div>
+      <div class="mp-divider"></div>
+      <div class="mp-row">
+        <div class="mp-grow">
+          <div class="mp-label" style="margin-bottom:2px">连按三次空格就地转译</div>
+          <div class="mp-hint">在输入框打完中文连按 3 次空格，自动替换为译文；译前会二次校验文本未变化。</div>
+        </div>
+        <label class="mp-switch"><input type="checkbox" id="tripleSpaceEnabled"><span></span></label>
+      </div>
+      <div class="mp-row">
+        <div class="mp-grow mp-label" for="tripleSpaceInterval" style="margin:0">连击判定间隔（毫秒）</div>
+        <input class="mp-field" id="tripleSpaceInterval" type="number" min="200" max="3000" step="50" style="width:110px">
+      </div>
+    </section>
+
+    <section class="mp-card">
+      <h2 class="mp-title">翻译通道</h2>
+      <div class="mp-divider"></div>
+      <div class="op-grid">
+        <div>
+          <label class="mp-label" for="engine">翻译引擎</label>
+          <select class="mp-select" id="engine">
+            <option value="auto">自动（桌面端优先，其次大模型 / 免费通道）</option>
+            <option value="bridge">仅桌面端桥接</option>
+            <option value="llm">仅自定义大模型</option>
+            <option value="free">仅内置免费通道</option>
+          </select>
+        </div>
+        <div>
+          <label class="mp-label" for="targetLang">目标语言</label>
+          <select class="mp-select" id="targetLang"></select>
+        </div>
+      </div>
+      <div class="mp-row">
+        <div class="mp-grow">
+          <label class="mp-label" for="style">风格模板</label>
+          <select class="mp-select" id="style"></select>
+        </div>
+      </div>
+      <div class="mp-hint">「自动」会在桌面端在线时复用它的通道设置与缓存；桌面端翻译失败时不会静默把正文发给公共接口。</div>
+      <div class="mp-divider"></div>
+      <div class="mp-row">
+        <select class="mp-select" id="test-channel" style="width:180px">
+          <option value="auto">测当前生效通道</option>
+          <option value="bridge">测桌面端桥接</option>
+          <option value="llm">测大模型</option>
+          <option value="free">测免费通道</option>
+        </select>
+        <button class="mp-btn primary" id="test">测试连接</button>
+        <span class="mp-grow"></span>
+      </div>
+      <div class="mp-status" id="test-status"></div>
+    </section>
+
+    <section class="mp-card">
+      <h2 class="mp-title">自定义大模型（OpenAI 兼容）</h2>
+      <div class="mp-divider"></div>
+      <label class="mp-label" for="llmApiUrl">API 地址</label>
+      <input class="mp-field" id="llmApiUrl" type="text" placeholder="https://api.deepseek.com/v1" spellcheck="false">
+      <div class="mp-hint">支持 DeepSeek / 通义 / OpenAI / 本地 Ollama 等 <span class="mp-code">/v1</span> 兼容端点。</div>
+      <div class="op-grid op-tight">
+        <div>
+          <label class="mp-label" for="llmApiKey">API Key</label>
+          <input class="mp-field" id="llmApiKey" type="password" placeholder="留空表示无需鉴权" spellcheck="false">
+        </div>
+        <div>
+          <label class="mp-label" for="llmModel">模型名</label>
+          <input class="mp-field" id="llmModel" type="text" placeholder="deepseek-chat" spellcheck="false">
+        </div>
+      </div>
+      <div class="mp-row">
+        <button class="mp-btn" id="grant">允许访问此 API 地址</button>
+        <span class="mp-grow"></span>
+        <span class="mp-hint" id="grant-status" style="margin:0"></span>
+      </div>
+      <div class="mp-hint">浏览器要求显式授权跨域访问自定义地址。Key 保存在插件本地存储（不加密，公共电脑请谨慎填写）。</div>
+    </section>
+
+    <section class="mp-card">
+      <h2 class="mp-title">桌面端桥接</h2>
+      <div class="mp-divider"></div>
+      <div class="op-grid op-tight">
+        <div>
+          <label class="mp-label" for="bridgePort">起始端口</label>
+          <input class="mp-field" id="bridgePort" type="number" min="1" max="65535">
+        </div>
+        <div>
+          <label class="mp-label" for="bridgeToken">令牌（可选）</label>
+          <input class="mp-field" id="bridgeToken" type="password" placeholder="仅当桌面端设置了 MANGGO_BRIDGE_TOKEN" spellcheck="false">
+        </div>
+      </div>
+      <div class="mp-row">
+        <button class="mp-btn primary" id="check-bridge">检测桌面端</button>
+        <span class="mp-grow"></span>
+        <span class="mp-badge" id="bridge-badge"><span class="mp-dot"></span>未检测</span>
+      </div>
+      <div class="mp-status" id="bridge-status"></div>
+      <div class="mp-hint">
+        启动桌面客户端后会自动在 <span class="mp-code">127.0.0.1:17839</span> 起监听（端口占用时顺延最多 12 个），插件自动发现。
+        桥接只复用翻译通道、目标语言、历史与生词本，<b>不会</b>把 API Key 返回给插件。
+        可用 <span class="mp-code">MANGGO_BRIDGE_DISABLE=1</span> 关闭、<span class="mp-code">MANGGO_BRIDGE_PORT</span> 改端口、
+        <span class="mp-code">MANGGO_BRIDGE_TOKEN</span> 开启强制鉴权。
+      </div>
+    </section>
+
+    <section class="mp-card">
+      <h2 class="mp-title">站点黑名单</h2>
+      <div class="mp-divider"></div>
+      <label class="mp-label" for="disabledSites">每行一个域名（支持子域）</label>
+      <textarea class="mp-textarea" id="disabledSites" placeholder="mail.example.com&#10;internal.corp.com"></textarea>
+      <div class="mp-hint">命中后该站点不弹卡片、不响应快捷键、不做三连空格替换；离开输入框即自动保存。</div>
+    </section>
+
+    <section class="mp-card">
+      <h2 class="mp-title">快捷键与兼容性</h2>
+      <div class="mp-divider"></div>
+      <ul class="mp-list">
+        <li><span class="mp-kbd">Alt</span> + <span class="mp-kbd">Q</span>：翻译当前选中的文字</li>
+        <li><span class="mp-kbd">Alt</span> + <span class="mp-kbd">Shift</span> + <span class="mp-kbd">M</span>：启用 / 暂停插件</li>
+        <li>连按 <span class="mp-kbd">空格</span> ×3：输入框就地转译</li>
+        <li>右键选中文字 → 「用 Manggo 翻译」</li>
+        <li>修改快捷键：浏览器扩展管理页 → 键盘快捷方式</li>
+      </ul>
+      <div class="mp-divider"></div>
+      <div class="mp-hint">
+        同一份源码输出：Chrome / Edge / Brave / Opera / Vivaldi / 国产 Chromium 内核浏览器（MV3）、
+        Firefox（MV2 / MV3）、Safari（Xcode 转换）。
+      </div>
+    </section>
+  </main>
+
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/api.js"></script>
+  <script src="../shared/settings.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

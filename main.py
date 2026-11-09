@@ -323,6 +323,23 @@ class AppCoordinator(QObject):
                 _log_error("HOOK", f"SELF-CHECK FAILED, hook NOT started: {_detail}")
                 self.toast.show_message("failed", f"钩子自检失败，已禁用快捷转译以保护输入：{_detail}")
 
+        # 6. 浏览器插件本地桥接：只在 127.0.0.1 监听，插件可用时复用桌面端
+        # 翻译通道 / 配置 / 历史 / 生词本；插件未安装或端口被占也不影响主程序。
+        # 端口、开关、可选令牌全部走环境变量，刻意不往 DEFAULT_CONFIG 加键——
+        # 那份默认值有四处同步守卫（见 core/config_schema.py 的 19 键冻结清单）。
+        self.bridge = None
+        try:
+            from core.bridge_server import start_bridge as _start_bridge
+
+            self.bridge = _start_bridge(
+                translator=self.trans_mgr,
+                database=db,
+                config=self.config,
+                version=get_version(),
+            )
+        except Exception as e:
+            _log_error("APP", f"浏览器插件桥接未启用（不影响主程序）：{e}")
+
     def _engine_label(self) -> str:
         if self.config.get("engine") == "llm":
             model = self.config.get("llm_model", "") or ""
@@ -927,9 +944,22 @@ class AppCoordinator(QObject):
         self.tray.set_engine_label(self._engine_label())
         self.tray.set_hotkeys(new_cfg.get("hotkeys"))
         self.main_win.set_hotkeys(new_cfg.get("hotkeys"))
+        # 浏览器插件桥接共用同一份运行期配置：目标语言/风格/通道改动即时生效。
+        if getattr(self, "bridge", None) is not None:
+            try:
+                self.bridge.update_config(new_cfg)
+            except Exception as e:
+                _log_error("APP", f"bridge config apply failed: {e}")
 
     def quit_app(self):
         self.hook.stop()
+        # 3 秒后有 os._exit(0) 兜底，shutdown 必须在这里同步完成且足够快。
+        try:
+            from core.bridge_server import stop_bridge as _stop_bridge
+
+            _stop_bridge(getattr(self, "bridge", None))
+        except Exception as e:
+            _log_error("APP", f"bridge stop failed: {e}")
         try:
             if os.path.exists(PID_FILE):
                 os.remove(PID_FILE)
