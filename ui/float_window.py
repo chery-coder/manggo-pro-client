@@ -19,7 +19,9 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QFrame, QGraphicsDropShadowEffect, QComboBox,
 )
-from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument, QFontMetrics
+from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument, QFontMetrics, QPixmap
+import tempfile
+from pathlib import Path
 import pyperclip
 
 from ui import theme
@@ -77,6 +79,71 @@ QPushButton:hover {{
 QPushButton:pressed {{
     background-color: {theme.BRAND_GREEN_PALE};
     color: {theme.BRAND_GREEN_DEEP};
+}}
+"""
+
+# 语速下拉框：与 _PILL_QSS 同一套胶囊语言。QComboBox 不吃 QPushButton 的
+# 行内样式，必须给独立规则，否则 Windows 原生 3D 边框会和胶囊按钮同框
+# 打架（用户实测反馈「这个样式不对」）。弹出列表一并覆盖：白底圆角、
+# 绿系选中。箭头用 _combo_arrow_url() 现画的 chevron PNG——QSS 的
+# ::down-arrow 只认 image: url(路径)，且 border 三角技巧在 Qt 里画不出
+# 三角形（边框按矩形渲染，实测变实心方块）。
+
+
+def _combo_arrow_url() -> str:
+    """把 chevron-down 图标渲染成一次性 PNG，返回 QSS ``url()`` 可用路径。
+
+    QPixmap 依赖已存在的 QGuiApplication，只能在 ``__init__`` 里调用，
+    不能放在模块级（单测 / preview 脚本 import 顺序不可控）。文件放
+    系统临时目录，已存在则直接复用（多实例 / 多次 display 不重画）。
+    """
+    cache_dir = Path(tempfile.gettempdir()) / "manggo-pro-client"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    png = cache_dir / "combo-chevron-down.png"
+    if not png.exists():
+        icon = create_line_icon("chevron-down", theme.SECONDARY, 10)
+        pixmap = icon.pixmap(QSize(30, 30))  # create_line_icon 内部画布 10*3
+        pixmap.save(str(png))
+    return png.as_posix()
+
+
+def _combo_qss(arrow_url: str) -> str:
+    return f"""
+QComboBox {{
+    background-color: {theme.SURFACE_MUTED};
+    color: {theme.SECONDARY};
+    border: none;
+    border-radius: {theme.RADIUS_PILL}px;
+    padding: 4px 8px 4px 12px;
+    font-size: {theme.FS_BADGE}px;
+}}
+QComboBox:hover {{
+    background-color: {theme.BRAND_GREEN_SOFT};
+    color: {theme.BRAND_GREEN_DEEP};
+}}
+QComboBox::drop-down {{
+    border: none;
+    width: 22px;
+}}
+QComboBox::down-arrow {{
+    image: url({arrow_url});
+    width: 10px;
+    height: 10px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {theme.SURFACE};
+    color: {theme.INK};
+    border: 1px solid {theme.BORDER};
+    border-radius: 8px;
+    padding: 4px;
+    outline: none;
+    selection-background-color: {theme.BRAND_GREEN_PALE};
+    selection-color: {theme.BRAND_GREEN_DEEP};
+}}
+QComboBox QAbstractItemView::item {{
+    min-height: 24px;
+    padding: 0px 8px;
+    border-radius: 6px;
 }}
 """
 
@@ -251,6 +318,11 @@ class FloatResultWindow(QWidget):
 
         # ---- T04：语速 / 重播 / 词卡 / 润色对比（旧四按钮与精确签名全部保留）----
         self.cmb_rate = QComboBox(self.card)
+        # 样式必须在 adjustSize 之前挂上：QSS 的 padding 会改变 sizeHint，
+        # 先量后挂会把最小宽度锁在原生样式的旧尺寸上。箭头 PNG 依赖
+        # QApplication，只能在 __init__ 时机生成。
+        self.cmb_rate.setStyleSheet(_combo_qss(_combo_arrow_url()))
+        self.cmb_rate.setCursor(Qt.PointingHandCursor)
         self.cmb_rate.addItem("正常语速", "normal")
         self.cmb_rate.addItem("慢速", "slow")
         self.cmb_rate.addItem("快速", "fast")
