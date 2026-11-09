@@ -478,11 +478,28 @@ workflows:
           VERSION="$(sed -nE 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
           BUILD_NO="$(sed -nE 's/^version: *[0-9]+\.[0-9]+\.[0-9]+\+([0-9]+).*/\1/p' mobile/pubspec.yaml | head -1)"
           APK="mobile/build/android/ManggoPro-${VERSION}-${BUILD_NO}-app-release.apk"
+          # --replace 是"先删旧发行版、再新建"。Gitee 创建发行版要求 body 非空，
+          # 缺 --notes 会因 400「发行版本的描述不能为空」导致旧版已删、新版没建成，
+          # android-latest 整个消失。必须带 --notes-file（仓库内已有这份说明）。
+          cat > /tmp/android-notes.md <<EOF
+          ## Manggo Pro ${VERSION}（Android，构建 ${BUILD_NO}）
+
+          使用项目生产密钥（CN=Manggo Pro）签名的 release APK，versionCode ${BUILD_NO}，
+          可直接覆盖安装旧版并保留数据。移动端「检查更新」依赖同发行版内的
+          \`version.json\`，其 sha256 与 APK 一致时才会提示安装。
+
+          | 文件 | 说明 |
+          | --- | --- |
+          | \`ManggoPro-${VERSION}-${BUILD_NO}-app-release.apk\` | 通用架构签名 APK |
+          | \`SHA256SUMS\` | 附件完整性清单 |
+          | \`version.json\` | 移动端检查更新入口 |
+          EOF
           python3 tools/release_gitee.py \
             --version "$VERSION" \
             --tag android-latest \
             --assets "$APK" \
             --android-json "$APK" \
+            --notes-file /tmp/android-notes.md \
             --replace
 
     artifacts:
