@@ -168,10 +168,22 @@ workflows:
           fi
           VERSION="$(tr -d ' \n\r' < packaging/VERSION)"
           # 用刚才那份 3.12 跑发布脚本（只用标准库，但宿主 python3 不保证存在）
+          # 2026-11-12：Gitee 对海外 IP 限流，Mac mini 上传 90MB 分卷必挂
+          #（#6/#7 两次实测，构建+冒烟全绿只有这步红）。上传改由发版机
+          # 收齐产物后统一做（--replace 重建 SHA256SUMS 本来也要走发版机），
+          # 这里失败只告警不阻塞，别让好包被标红。
+          set +e
           "$HOME/armpy/python/bin/python3.12" tools/release_gitee.py \
             --version "$VERSION" \
             --assets "$OUT_DIR" \
             --no-sums
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "!! Gitee 追加失败（exit $RC）——海外 IP 限流，属预期内。"
+            echo "   产物已保留在本次构建 artifacts，由发版机下载后统一上传。"
+            exit 0
+          fi
           echo "已追加 macOS(arm64) 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
 
     artifacts:
@@ -274,10 +286,19 @@ workflows:
             exit 0
           fi
           VERSION="$(tr -d ' \n\r' < packaging/VERSION)"
+          # 同 arm64 工作流：Gitee 海外限流，上传失败只告警不阻塞（2026-11-12）。
+          set +e
           arch -x86_64 "$HOME/x64py/python/bin/python3.12" tools/release_gitee.py \
             --version "$VERSION" \
             --assets "$OUT_DIR" \
             --no-sums
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "!! Gitee 追加失败（exit $RC）——海外 IP 限流，属预期内。"
+            echo "   产物已保留在本次构建 artifacts，由发版机下载后统一上传。"
+            exit 0
+          fi
           echo "已追加 macOS(Intel) 附件；SHA256SUMS 由发版机收齐全部产物后统一重建"
 
     artifacts:
