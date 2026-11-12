@@ -155,7 +155,11 @@ workflows:
           set -euo pipefail
           PY="$HOME/armpy/python/bin/python3.12"
           "$PY" -m pip install --upgrade pip >/dev/null
-          PYTHON="$PY" bash tools/ci/build-macos.sh
+          # 2>&1 | tee：构建日志同步写进 artifacts——Codemagic 的 logs API
+          # 是 404，构建步挂了只能干瞪眼（2026-11-12 两次盲调教训）。
+          # pipefail 保证脚本失败时本步仍以失败退出，不会被 tee 吞掉。
+          mkdir -p "$OUT_DIR"
+          PYTHON="$PY" bash tools/ci/build-macos.sh 2>&1 | tee "$OUT_DIR/build-log.txt"
           echo "---- 产物架构自证 ----"
           lipo -archs "dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
 
@@ -189,6 +193,7 @@ workflows:
     artifacts:
       - $OUT_DIR/*.dmg
       - $OUT_DIR/*.zip
+      - $OUT_DIR/build-log.txt
 
   # ---------------------------------------------------------------------------
   # x86_64（Intel Mac），在 M2 机器上用 Rosetta 构建
@@ -274,7 +279,9 @@ workflows:
           arch -x86_64 "$PY" -m pip install --upgrade pip >/dev/null
           # 整个脚本在 x86_64 里跑：uname -m 返回 x86_64 →
           # build-macos.sh 自动选 macOS-Intel 标签与 x86_64 的 numpy 老轮子。
-          arch -x86_64 env PYTHON="$PY" bash tools/ci/build-macos.sh
+          # 2>&1 | tee：构建日志进 artifacts（logs API 404，挂了只能干瞪眼）。
+          mkdir -p "$OUT_DIR"
+          arch -x86_64 env PYTHON="$PY" bash tools/ci/build-macos.sh 2>&1 | tee "$OUT_DIR/build-log.txt"
           echo "---- 产物架构自证 ----"
           lipo -archs "dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
 
@@ -304,6 +311,7 @@ workflows:
     artifacts:
       - $OUT_DIR/*.dmg
       - $OUT_DIR/*.zip
+      - $OUT_DIR/build-log.txt
 
   # ---------------------------------------------------------------------------
   # iOS 未签名 IPA（Flutter → Payload/Runner.app → .ipa）
