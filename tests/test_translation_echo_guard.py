@@ -24,11 +24,23 @@ from core.translator import (
     FreeTranslator,
     TranslationError,
     TranslationManager,
+    _is_partial_echo,
     _is_source_echo,
 )
 
 ECHO_TEXT = "UnlockallavailableCloudflarefeatures\nResendverificationemail\nX"
 GOOD_ZH = "解锁所有可用的 Cloudflare 功能\n重新发送验证邮件\nX"
+
+# 2026-11-12 PayPal 横幅实测样本：OCR 粘连文本，有道分词式翻译只把
+# You → 你，其余原样返回——精确回显判定拦不住的部分回显。
+PARTIAL_SOURCE = (
+    "Tostartacceptingpayments,addmoreprofileinfo\n"
+    "You'refreetoexploreyouraccount, butweneedtoconfirm it'sreallyyou."
+)
+PARTIAL_RESULT = (
+    "Tostartacceptingpayments, addmoreprofileinfo\n"
+    "你'refreetoexploreyouraccount, butweneedtoconfirm it'sreallyyou."
+)
 
 _CACHE_DDL = """
 CREATE TABLE translation_cache (
@@ -55,6 +67,10 @@ def _json_response(payload):
 
 def _youdao_echo():
     return _json_response({"translation": [ECHO_TEXT]})
+
+
+def _youdao_partial():
+    return _json_response({"translation": [PARTIAL_RESULT]})
 
 
 def _google(text):
@@ -266,6 +282,182 @@ class TranslateToEnGuardTest(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             self.assertEqual(manager.translate_to_en("你好"), "Hello world")
+
+
+class PartialEchoHelperTest(unittest.TestCase):
+    """部分回显判定：半翻译（只翻零星词）必须被识别，正常译文不误伤。"""
+
+    def test_partial_translation_detected(self):
+        self.assertTrue(_is_partial_echo(PARTIAL_SOURCE, PARTIAL_RESULT))
+        # 词数不足 5 的精确回显不归本判定管（由 _is_source_echo 负责拦截）
+        self.assertFalse(_is_partial_echo(ECHO_TEXT, ECHO_TEXT))
+
+    def test_real_translation_not_flagged(self):
+        self.assertFalse(_is_partial_echo(PARTIAL_SOURCE, GOOD_ZH))
+        # 专名保留的正常中译（PayPal / KYC / ITIN 之类）
+        en = "PayPal requires identity verification (KYC) for new accounts in New Zealand"
+        zh = "PayPal 要求新西兰的新账户进行身份验证（KYC）。"
+        self.assertFalse(_is_partial_echo(en, zh))
+
+    def test_mixed_cjk_source_never_flagged(self):
+        # 中英混排源里英文专名原样保留是正常译文，不能误伤
+        src = "A New Zealand PayPal account 能不能付款ChatGPT的企业版本的订阅"
+        out = "Can A New Zealand PayPal account pay for the ChatGPT business subscription"
+        self.assertFalse(_is_partial_echo(src, out))
+
+    def test_short_source_never_flagged(self):
+        # 词数不足的短文本（Individual → 个人）不判定
+        self.assertFalse(_is_partial_echo("Individual\nSoleProprietorship", "个人\nSoleProprietorship"))
+        self.assertFalse(_is_partial_echo("", ""))
+        self.assertFalse(_is_partial_echo("Hello", ""))
+
+
+class PartialEchoGuardTest(unittest.TestCase):
+    """免费通道部分回显：下沉下一家、不写缓存、坏缓存自愈、全拦时抛错。"""
+
+    def test_youdao_partial_echo_falls_through_to_google(self):
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            if "youdao" in url:
+                return _youdao_partial()
+            if "googleapis" in url:
+                return _google(GOOD_ZH)
+            self.fail("MyMemory 不该被调用：Google 已给出有效译文")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = FreeTranslator().translate(PARTIAL_SOURCE, "auto", "zh-CN")
+        self.assertEqual(out, GOOD_ZH)
+
+    def test_all_three_partial_echo_raises(self):
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            if "youdao" in url:
+                return _youdao_partial()
+            if "googleapis" in url:
+                return _google(PARTIAL_RESULT)
+            if "mymemory" in url:
+                return _mymemory(PARTIAL_RESULT)
+            self.fail("unexpected url: " + url)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(TranslationError):
+                FreeTranslator().translate(PARTIAL_SOURCE, "auto", "zh-CN")
+
+
+class PartialEchoCacheTest(unittest.TestCase):
+    """部分回显不得写缓存；已写入的旧坏条目命中时自愈删除并重翻。"""
+
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.execute(_CACHE_DDL)
+        self.conn.commit()
+        self.cache = TranslationCache(lambda: self.conn, enabled=True)
+        self.config = {"engine": "free", "cache_enabled": True}
+        self.manager = TranslationManager(
+            self.config, cache=self.cache, glossary=Glossary()
+        )
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _key(self, text, target_lang="zh-CN"):
+        return make_cache_key(
+            text.strip(), target_lang, channel_fingerprint(self.config), "", 0
+        )
+
+    def test_partial_echo_not_written_to_cache(self):
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            if "youdao" in url:
+                return _youdao_partial()
+            if "googleapis" in url:
+                return _google(PARTIAL_RESULT)
+            if "mymemory" in url:
+                return _mymemory(PARTIAL_RESULT)
+            self.fail("unexpected url: " + url)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(TranslationError):
+                self.manager.translate_with_meta(PARTIAL_SOURCE, "auto", "zh-CN")
+        self.assertIsNone(self.cache.get(self._key(PARTIAL_SOURCE)))
+
+    def test_cached_partial_entry_self_heals(self):
+        key = self._key(PARTIAL_SOURCE)
+        # 1.1.1 留下的坏缓存：半翻译结果被当成译文写入
+        self.conn.execute(
+            "INSERT INTO translation_cache "
+            "(cache_key, source_text, target_text, target_lang, channel, style, "
+            " glossary_version, created_at, last_used) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (key, PARTIAL_SOURCE, PARTIAL_RESULT, "zh-CN",
+             channel_fingerprint(self.config), "", 0, 0.0, 0.0),
+        )
+        self.conn.commit()
+        self.assertEqual(self.cache.get(key), PARTIAL_RESULT)
+
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            if "youdao" in url:
+                return _youdao_partial()
+            if "googleapis" in url:
+                return _google(GOOD_ZH)
+            self.fail("unexpected url: " + url)
+
+        with mock.patch.object(
+            self.cache, "delete", wraps=self.cache.delete
+        ) as delete_spy:
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                result = self.manager.translate_with_meta(PARTIAL_SOURCE, "auto", "zh-CN")
+
+        delete_spy.assert_called_once_with(key)
+        self.assertFalse(result.from_cache)
+        self.assertEqual(result.text, GOOD_ZH)
+        self.assertEqual(self.cache.get(key), GOOD_ZH)
+
+
+class LLMPartialEchoTest(unittest.TestCase):
+    """LLM 通道的部分回显同样要拦；润色（polish）的轻度改写不能误伤。"""
+
+    def _manager(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute(_CACHE_DDL)
+        conn.commit()
+        self.addCleanup(conn.close)
+        cache = TranslationCache(lambda: conn, enabled=True)
+        config = {
+            "engine": "llm",
+            "llm_api_url": "https://api.deepseek.com/v1",
+            "llm_api_key": "sk-test",
+            "llm_model": "deepseek-chat",
+        }
+        return TranslationManager(config, cache=cache, glossary=Glossary())
+
+    def test_llm_partial_echo_raises_on_translate(self):
+        manager = self._manager()
+
+        def fake_urlopen(request, timeout=None):
+            return _json_response(
+                {"choices": [{"message": {"content": PARTIAL_RESULT}}]}
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(TranslationError):
+                manager.translate_with_meta(PARTIAL_SOURCE, "en", "en")
+
+    def test_polish_minimal_rewrite_not_flagged(self):
+        manager = self._manager()
+
+        def fake_urlopen(request, timeout=None):
+            return _json_response(
+                {"choices": [{"message": {"content": PARTIAL_RESULT}}]}
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = manager.translate_with_meta(
+                PARTIAL_SOURCE, "en", "en", "", "polish"
+            )
+        # 同样的轻度改写，action=polish 是合法产物，不得拦截
+        self.assertEqual(out.text, PARTIAL_RESULT)
 
 
 class CacheWithoutDeleteTest(unittest.TestCase):
