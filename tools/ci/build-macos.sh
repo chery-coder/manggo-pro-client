@@ -219,7 +219,7 @@ while IFS= read -r -d '' f; do
                 THIN_SAVED=$((THIN_SAVED + OLD_SIZE - NEW_SIZE))
             else
                 rm -f "$f.thin"
-                echo "thin: 跳过 $f（lipo/chmod 失败或无收益）"
+                echo "thin: 跳过 ${f}（lipo/chmod 失败或无收益）"
             fi
             ;;
     esac
@@ -228,7 +228,7 @@ set -e
 # 自证：所有 Mach-O 主二进制仍在且可读（防 mv/chmod 把权限搞坏）
 MAIN_BIN="dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
 [ -x "$MAIN_BIN" ] || die "减薄后主程序不可执行：$MAIN_BIN"
-note "lipo 减薄：$THIN_COUNT 个 fat 二进制 → $TARGET_ARCH，省 $((THIN_SAVED / 1048576)) MB"
+note "lipo 减薄：$THIN_COUNT 个 fat 二进制 → ${TARGET_ARCH}，省 $((THIN_SAVED / 1048576)) MB"
 
 note "app 体积：$(du -sh dist/ManggoProClient.app | cut -f1)"
 
@@ -353,7 +353,7 @@ if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}
     security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
     IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | grep -oE '[0-9A-F]{40}' | head -1)"
     [ -n "$IDENTITY" ] || die "keychain 里没有可用签名身份"
-    note "签名身份：$IDENTITY（自签，固定身份可让 TCC 授权跨版本保留）"
+    note "签名身份：${IDENTITY}（自签，固定身份可让 TCC 授权跨版本保留）"
     codesign --force --deep --timestamp=none --sign "$IDENTITY" dist/ManggoProClient.app
     security delete-keychain "$KEYCHAIN" || true
 else

@@ -184,7 +184,7 @@ workflows:
           RC=$?
           set -e
           if [ "$RC" -ne 0 ]; then
-            echo "!! Gitee 追加失败（exit $RC）——海外 IP 限流，属预期内。"
+            echo "!! Gitee 追加失败（exit ${RC}）——海外 IP 限流，属预期内。"
             echo "   产物已保留在本次构建 artifacts，由发版机下载后统一上传。"
             exit 0
           fi
@@ -248,7 +248,7 @@ workflows:
       - name: 准备 Python 3.12（x86_64，固定版本）
         script: |
           set -euo pipefail
-          # 路径在这里定义而不是写进 vars：Codemagic 的 vars 不展开 $HOME。
+          # 路径在这里定义而不是写进 vars：Codemagic 的 vars 不展开 ${HOME}。
           PY_ROOT="$HOME/x64py"
           PY="$PY_ROOT/python/bin/python3.12"
           if [ -x "$PY" ]; then
@@ -302,7 +302,7 @@ workflows:
           RC=$?
           set -e
           if [ "$RC" -ne 0 ]; then
-            echo "!! Gitee 追加失败（exit $RC）——海外 IP 限流，属预期内。"
+            echo "!! Gitee 追加失败（exit ${RC}）——海外 IP 限流，属预期内。"
             echo "   产物已保留在本次构建 artifacts，由发版机下载后统一上传。"
             exit 0
           fi
@@ -449,7 +449,7 @@ workflows:
           set -euo pipefail
           for v in ANDROID_KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
             if [ -z "${!v:-}" ]; then
-              echo "!! 缺少 Android 签名变量 $v，请在 Codemagic 环境变量配置"
+              echo "!! 缺少 Android 签名变量 ${v}，请在 Codemagic 环境变量配置"
               exit 1
             fi
           done
