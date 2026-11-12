@@ -108,6 +108,41 @@ def _is_source_echo(source: str, result: str) -> bool:
     return "".join(source.split()) == "".join(result.split())
 
 
+# 部分回显判定参数：纯拉丁源文本 ≥5 个英文词、译文原样保留 ≥75% 视为
+# 「半翻译」。实测案例（2026-11-12 PayPal 横幅）：OCR 粘连文本经有道
+# 分词式翻译只把 You → 你，其余 95% 原样返回——精确回显判定拦不住，
+# 垃圾结果被展示并写进缓存。阈值依据：正常中译里原样保留的拉丁词只有
+# 专名（PayPal / KYC / ITIN），占比通常 <30%；半翻译 >80%。
+_PARTIAL_ECHO_MIN_TOKENS = 5
+_PARTIAL_ECHO_KEEP_RATIO = 0.75
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _latin_tokens(text: str) -> list:
+    """抽取英文词（≥3 字母）并小写化；数字/单双字母词不参与判定。"""
+    return [t.lower() for t in _LATIN_WORD_RE.findall(text or "")]
+
+
+def _is_partial_echo(source: str, result: str) -> bool:
+    """判定「部分回显」：译文几乎原样保留源文本，只有零星词被翻译。
+
+    只对**纯拉丁**源文本判定——中英混排源里英文专名原样保留是正常
+    译文（"A New Zealand PayPal account 能不能付款…" → 英译保留
+    PayPal/NZ），不能误伤。词数不足的短文本（Individual → 个人）
+    也不判定，避免小样本误判。
+    """
+    if not (source or "").strip() or not (result or "").strip():
+        return False
+    if _CJK_CHAR_RE.search(source):
+        return False
+    src_tokens = _latin_tokens(source)
+    if len(src_tokens) < _PARTIAL_ECHO_MIN_TOKENS:
+        return False
+    kept = sum(1 for t in set(src_tokens) if t in set(_latin_tokens(result)))
+    return kept / len(set(src_tokens)) >= _PARTIAL_ECHO_KEEP_RATIO
+
+
 class BaseTranslator:
     def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
         raise NotImplementedError
@@ -242,9 +277,10 @@ class FreeTranslator(BaseTranslator):
                     trans_arr = res.get("translation", [])
                     if trans_arr and trans_arr[0]:
                         candidate = trans_arr[0].strip()
-                        if candidate and not _is_source_echo(clean_text, candidate):
+                        if candidate and not _is_source_echo(clean_text, candidate) \
+                                and not _is_partial_echo(clean_text, candidate):
                             return candidate
-                        _log_debug("TRANSLATOR", "free channel Youdao returned source text unchanged, trying next channel")
+                        _log_debug("TRANSLATOR", "free channel Youdao returned source text (or partial echo), trying next channel")
                         echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
@@ -262,9 +298,10 @@ class FreeTranslator(BaseTranslator):
                     result = "".join([segment[0] for segment in data[0] if segment[0]])
                     if result:
                         candidate = result.strip()
-                        if candidate and not _is_source_echo(clean_text, candidate):
+                        if candidate and not _is_source_echo(clean_text, candidate) \
+                                and not _is_partial_echo(clean_text, candidate):
                             return candidate
-                        _log_debug("TRANSLATOR", "free channel Google returned source text unchanged, trying next channel")
+                        _log_debug("TRANSLATOR", "free channel Google returned source text (or partial echo), trying next channel")
                         echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
@@ -285,9 +322,10 @@ class FreeTranslator(BaseTranslator):
                     if trans and not trans.strip().upper().startswith("MYMEMORY") \
                             and "QUERY LENGTH LIMIT" not in trans.upper():
                         candidate = trans.strip()
-                        if candidate and not _is_source_echo(clean_text, candidate):
+                        if candidate and not _is_source_echo(clean_text, candidate) \
+                                and not _is_partial_echo(clean_text, candidate):
                             return candidate
-                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text unchanged, trying next channel")
+                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text (or partial echo), trying next channel")
                         echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
@@ -607,9 +645,13 @@ class TranslationManager:
 
         cached = self.cache.get(key)
         if cached is not None:
-            if _is_source_echo(clean, cached):
+            if _is_source_echo(clean, cached) or (
+                action == "translate" and _is_partial_echo(clean, cached)
+            ):
                 # 早期版本会把原文回显写进缓存，这里自愈：删掉坏条目，
                 # 当作未命中继续走真实翻译，绝不返回「来自缓存」的原文。
+                # 部分回显（半翻译）同理——只在 action=translate 时判定，
+                # 润色（polish）的轻度改写是合法产物，不能误伤。
                 # 测试可注入自定义 cache；没有 delete 时只跳过清理、不影响主链路。
                 delete = getattr(self.cache, "delete", None)
                 if callable(delete):
@@ -646,8 +688,9 @@ class TranslationManager:
 
         max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
         # 关闭缓存时连 put 都不调用：零 SQL、零写入尝试（NFR-1 / A9）。
-        # 原文回显绝不写缓存（NFR-6），否则会形成永不再重试的自锁。
+        # 原文回显 / 部分回显绝不写缓存（NFR-6），否则会形成永不再重试的自锁。
         if result and not _is_source_echo(clean, result) \
+                and not (action == "translate" and _is_partial_echo(clean, result)) \
                 and self.cache.enabled and len(clean) <= max_chars:
             self.cache.put(
                 key, clean, result,
@@ -659,7 +702,10 @@ class TranslationManager:
                 },
             )
         # 兜底：LLM / offline / 流式通道若回显原文，同样拦住，绝不冒充译文。
-        if _is_source_echo(clean, result):
+        # 部分回显只在 action=translate 时拦：润色的轻度改写是合法产物。
+        if _is_source_echo(clean, result) or (
+            action == "translate" and _is_partial_echo(clean, result)
+        ):
             raise TranslationError("翻译结果与原文本相同，未获得有效译文，请重试或切换翻译通道")
         return TranslateResult(result, False, missed, channel)
 
