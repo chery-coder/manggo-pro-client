@@ -15,7 +15,7 @@ Manggo Pro 独立桌面主翻译窗口（设计稿页 1 浅色 / 页 2 深色）
   ``currentIndex`` 默认值一字未动；``setItemText`` 只换展示层文案，
   ``_SRC_MAP`` / ``_TGT_MAP`` 语义零变化。
 """
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QEvent
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QComboBox, QFrame, QSplitter,
@@ -92,6 +92,10 @@ class MainWindow(QWidget):
 
         self.translator_mgr = translator_mgr
         self._translate_workers = []
+        # 2026-11-12 用户反馈：完成一次翻译后失去焦点应自动隐藏工作台。
+        # 标志位只在「最近一次翻译成功完成、且用户尚未开始新一轮编辑」时
+        # 为真；翻译中 / 编辑原文都会复位，见 do_translate / _on_source_edited。
+        self._auto_hide_after_result = False
         self.resize(1120, 760)
         self.setMinimumWidth(900)
 
@@ -324,6 +328,9 @@ QLabel#StatusBarText {{
         self.txt_source.document().setDocumentMargin(8)
         # T04：双击取词（B 取词入口），不改 do_translate / keyPressEvent 语义。
         self.txt_source.word_picked.connect(self._on_word_picked)
+        # 用户开始改写原文即视为新一轮工作：失去焦点不再自动隐藏，
+        # 直到下一次翻译成功完成（见 changeEvent / _on_translate_done）。
+        self.txt_source.textChanged.connect(self._on_source_edited)
         l_layout.addWidget(self.txt_source, 1)
         splitter.addWidget(left_panel)
 
@@ -572,7 +579,8 @@ QLabel#StatusBarText {{
         self.title_bar.refresh_status()
 
     # ------------------------------------------------------------------
-    # 以下业务方法一字未改（T02 硬约束）
+    # 以下业务方法除 2026-11-12 的两处一行标志位（见 do_translate /
+    # _on_translate_done）外一字未改（T02 硬约束）
     # ------------------------------------------------------------------
 
     def _swap_lang(self):
@@ -614,6 +622,8 @@ QLabel#StatusBarText {{
         self.btn_translate.setEnabled(False)
         self.txt_target.setPlainText("翻译中…")
         self._pending_langs = (src_lang, tgt_lang)
+        # 翻译进行中不启用「失焦自动隐藏」，完成后才置位。
+        self._auto_hide_after_result = False
         start_translate(
             self, self._translate_workers,
             lambda t: self.translator_mgr.translate(t, src_lang, tgt_lang),
@@ -640,6 +650,22 @@ QLabel#StatusBarText {{
         )
         # T04：词级 diff 只写到右栏辅助标签，不改译文正文与历史链路。
         self._show_word_diff(src_text, tgt_text)
+        # 2026-11-12 用户反馈：翻译成功完成后，窗口失去焦点即自动隐藏。
+        self._auto_hide_after_result = True
+
+    def _on_source_edited(self) -> None:
+        """用户改写原文 = 新一轮工作开始，停用失焦自动隐藏。"""
+        self._auto_hide_after_result = False
+
+    def changeEvent(self, event) -> None:
+        # 工作台完成一次翻译后，用户点到别处（窗口失活）自动收起；
+        # 托盘仍在，Alt+M / 托盘可随时再呼出。hide() 而非 close()：
+        # 业务与历史都在托盘应用里，关窗口语义保持不变。
+        if event.type() == QEvent.Type.WindowDeactivate \
+                and getattr(self, "_auto_hide_after_result", False):
+            self._auto_hide_after_result = False
+            self.hide()
+        super().changeEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and (event.modifiers() & Qt.ControlModifier):
