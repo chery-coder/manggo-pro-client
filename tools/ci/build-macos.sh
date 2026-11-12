@@ -185,6 +185,42 @@ note "架构自证：$(lipo -archs dist/ManggoProClient.app/Contents/MacOS/Mangg
 # ---------------------------------------------------------------------------
 step 7/9 "裁剪体积"
 "$PYTHON" packaging/prune.py dist/ManggoProClient.app
+
+# ---------------------------------------------------------------------------
+# universal2 → 单架构减薄（2026-11-12）。PySide6 的 macOS 轮子是 universal2，
+# Qt 每个框架里都同时塞着 arm64 + x86_64 两个切片；本应用单架构发布
+# （arm64 工作流 native / Intel 工作流 Rosetta），另一份切片是纯死重。
+# lipo -thin 之后的二进制由后面的 codesign 重新封印，封印在减薄之后算
+# （顺序硬约束：prune → thin → 冒烟 → 签名 → 打包，签名后再动文件才会
+# 报 "a sealed resource is missing or invalid"）。冒烟跑的就是减薄后的
+# .app，减薄出问题在这步就会炸出来，不会带病上路。
+# PyInstaller 产物（主程序/libpython/纯轮子如 numpy/onnxruntime）本来就是
+# 单架构，lipo -info 显示 Non-fat，循环里自动跳过。
+TARGET_ARCH="$(uname -m)"
+THIN_COUNT=0
+THIN_SAVED=0
+while IFS= read -r -d '' f; do
+    INFO="$(/usr/bin/lipo -info "$f" 2>/dev/null || true)"
+    case "$INFO" in
+        *"are: "*)  # "Architectures in the fat file: ... are: ..." 才是 fat
+            if /usr/bin/lipo "$f" -thin "$TARGET_ARCH" -output "$f.thin" 2>/dev/null; then
+                OLD_SIZE=$(stat -f%z "$f")
+                NEW_SIZE=$(stat -f%z "$f.thin")
+                if [ "$NEW_SIZE" -gt 0 ] && [ "$NEW_SIZE" -lt "$OLD_SIZE" ]; then
+                    mv "$f.thin" "$f"
+                    THIN_COUNT=$((THIN_COUNT + 1))
+                    THIN_SAVED=$((THIN_SAVED + OLD_SIZE - NEW_SIZE))
+                else
+                    rm -f "$f.thin"
+                fi
+            else
+                rm -f "$f.thin"
+            fi
+            ;;
+    esac
+done < <(find dist/ManggoProClient.app -type f -print0)
+note "lipo 减薄：$THIN_COUNT 个 fat 二进制 → $TARGET_ARCH，省 $((THIN_SAVED / 1048576)) MB"
+
 note "app 体积：$(du -sh dist/ManggoProClient.app | cut -f1)"
 
 # ---------------------------------------------------------------------------
@@ -331,7 +367,9 @@ DMG="$OUT_DIR/ManggoProClient-${LABEL}.dmg"
 rm -rf dmg-staging && mkdir dmg-staging
 ditto dist/ManggoProClient.app dmg-staging/ManggoProClient.app
 ln -s /Applications dmg-staging/Applications
-hdiutil create -volname "Manggo Pro Client" -srcfolder dmg-staging -ov -format UDZO "$DMG" >/dev/null
+# ULMO = LZMA 压缩的 dmg（macOS 10.15+ 可挂载），比默认 UDZO(zlib) 小
+# 15-25%；只读分发场景没有兼容性代价（LSMinimumSystemVersion >= 12）。
+hdiutil create -volname "Manggo Pro Client" -srcfolder dmg-staging -ov -format ULMO "$DMG" >/dev/null
 
 printf '\n产物：\n'
 for f in "$ZIP" "$DMG"; do

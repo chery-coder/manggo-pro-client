@@ -25,7 +25,12 @@ PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=ManggoProClient-Setup
 SolidCompression=yes
-Compression=lzma2
+; lzma2/max + 64MB 字典 + 独立压缩进程：344MB 的 _internal 里 Qt/OpenCV/ONNX
+; 库高度重复，max 档实测比默认档再小约 5-8%（2026-11-12）。
+; LZMAUseSeparateProcess：压缩崩了不拖死 iscc 主进程，也能用满大字典。
+LZMAUseSeparateProcess=yes
+LZMADictionarySize=65536
+Compression=lzma2/max
 CloseApplications=yes
 RestartApplications=no
 DisableWelcomePage=no
