@@ -199,26 +199,35 @@ step 7/9 "裁剪体积"
 TARGET_ARCH="$(uname -m)"
 THIN_COUNT=0
 THIN_SAVED=0
+# 减薄是纯优化，绝不能因为它炸掉整个构建：单文件操作全部容错，
+# 出错只跳过该文件（保留 fat 原样），构建继续。
+set +e
 while IFS= read -r -d '' f; do
     INFO="$(/usr/bin/lipo -info "$f" 2>/dev/null || true)"
     case "$INFO" in
         *"are: "*)  # "Architectures in the fat file: ... are: ..." 才是 fat
-            if /usr/bin/lipo "$f" -thin "$TARGET_ARCH" -output "$f.thin" 2>/dev/null; then
-                OLD_SIZE=$(stat -f%z "$f")
-                NEW_SIZE=$(stat -f%z "$f.thin")
-                if [ "$NEW_SIZE" -gt 0 ] && [ "$NEW_SIZE" -lt "$OLD_SIZE" ]; then
-                    mv "$f.thin" "$f"
-                    THIN_COUNT=$((THIN_COUNT + 1))
-                    THIN_SAVED=$((THIN_SAVED + OLD_SIZE - NEW_SIZE))
-                else
-                    rm -f "$f.thin"
-                fi
+            OLD_SIZE=$(stat -f%z "$f") || continue
+            MODE="$(stat -f%Lp "$f")" || continue
+            rm -f "$f.thin"
+            if /usr/bin/lipo "$f" -thin "$TARGET_ARCH" -output "$f.thin" \
+               && [ -s "$f.thin" ] \
+               && chmod "$MODE" "$f.thin" \
+               && NEW_SIZE=$(stat -f%z "$f.thin") \
+               && [ "$NEW_SIZE" -lt "$OLD_SIZE" ]; then
+                mv -f "$f.thin" "$f"
+                THIN_COUNT=$((THIN_COUNT + 1))
+                THIN_SAVED=$((THIN_SAVED + OLD_SIZE - NEW_SIZE))
             else
                 rm -f "$f.thin"
+                echo "thin: 跳过 $f（lipo/chmod 失败或无收益）"
             fi
             ;;
     esac
 done < <(find dist/ManggoProClient.app -type f -print0)
+set -e
+# 自证：所有 Mach-O 主二进制仍在且可读（防 mv/chmod 把权限搞坏）
+MAIN_BIN="dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
+[ -x "$MAIN_BIN" ] || die "减薄后主程序不可执行：$MAIN_BIN"
 note "lipo 减薄：$THIN_COUNT 个 fat 二进制 → $TARGET_ARCH，省 $((THIN_SAVED / 1048576)) MB"
 
 note "app 体积：$(du -sh dist/ManggoProClient.app | cut -f1)"
@@ -369,7 +378,11 @@ ditto dist/ManggoProClient.app dmg-staging/ManggoProClient.app
 ln -s /Applications dmg-staging/Applications
 # ULMO = LZMA 压缩的 dmg（macOS 10.15+ 可挂载），比默认 UDZO(zlib) 小
 # 15-25%；只读分发场景没有兼容性代价（LSMinimumSystemVersion >= 12）。
-hdiutil create -volname "Manggo Pro Client" -srcfolder dmg-staging -ov -format ULMO "$DMG" >/dev/null
+# 失败自动回退 UDZO——压缩格式是优化，不值得为它炸构建。
+if ! hdiutil create -volname "Manggo Pro Client" -srcfolder dmg-staging -ov -format ULMO "$DMG" >/dev/null 2>&1; then
+    note "ULMO 失败，回退 UDZO"
+    hdiutil create -volname "Manggo Pro Client" -srcfolder dmg-staging -ov -format UDZO "$DMG" >/dev/null
+fi
 
 printf '\n产物：\n'
 for f in "$ZIP" "$DMG"; do
