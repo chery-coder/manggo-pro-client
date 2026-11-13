@@ -1047,8 +1047,12 @@ def build_windows_setup_script(pid, setup_path, app_exe, log_path, status_path):
     q = _ps_quote
     # 安装器启动参数：/LOG= 让 Inno Setup 把安装过程日志写到
     # 备包目录，静默模式下安装器侧的任何失败都留痕。
+    # /LOG= 项必须在值外再包一层双引号：PS 5.1 的 Start-Process
+    # -ArgumentList 只按空格拼接各项、不给含空格的项自动加内层
+    # 引号，安装目录是 C:\Program Files 时路径会被裂成两个参数。
+    # （Windows 路径不可能含双引号，这里的引号包法是安全的。）
     setup_args = "'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'," + q(
-        "/LOG=" + str(log_path)
+        '"/LOG=' + str(log_path) + '"'
     )
     # 启动安装器并等待结束；ExitCode 非 0（例如文件被占用等瞬时
     # 冲突）时歇 5 秒再试一次，两次都失败才认输。

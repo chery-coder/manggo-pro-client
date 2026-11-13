@@ -112,6 +112,18 @@ class ScriptBuilderTest(unittest.TestCase):
         last = ps.strip().splitlines()[-1]
         self.assertEqual(last, "Start-Process -FilePath 'C:\\a\\App.exe'")
 
+    def test_windows_setup_script_quoted_log_path(self):
+        r"""/LOG= 项必须自带内层双引号：PS 5.1 的 Start-Process
+        -ArgumentList 只按空格拼接、不给含空格的项自动加引号，
+        C:\Program Files 这类安装目录下日志路径会被裂成两个参数。"""
+        log_path = "C:\\Program Files\\Manggo Pro\\updates\\setup-install.log"
+        ps = updater.build_windows_setup_script(
+            42, "C:\\a\\Setup.exe", "C:\\a\\App.exe",
+            log_path, "C:\\a\\install-status.txt",
+        )
+        # 该参数项以 "/LOG= 开头、以 " 结尾（内层双引号随项传入）
+        self.assertIn('"/LOG=' + log_path + '"', ps)
+
     def test_windows_portable_script(self):
         ps = updater.build_windows_portable_script(
             42, "C:\\cache\\staged", "D:\\port", "D:\\port\\ManggoProClient.exe"
