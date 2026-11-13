@@ -108,6 +108,10 @@ a = Analysis(
     excludes=[
         "tkinter",
         "unittest",
+        # 本项目不用 torch；2026-11-13 本机环境装了 torch 2.12.1 后被
+        # 依赖分析误收（+364MB，zip 从 108MB 涨到 364MB），显式排除。
+        "torch",
+        "functorch",
         "PySide6.QtQuick",
         "PySide6.QtQml",
         "PySide6.QtPdf",
