@@ -60,6 +60,11 @@ LIB_PATTERNS = [
     "libQt6OpenGL*", "Qt6OpenGL*", "QtOpenGL*",
     "libQt6Network*", "Qt6Network*", "QtNetwork*",
     "opengl32sw*",
+    # 2026-11-13 追加：WebEngine 系（Python 3.14 环境的 PySide6 完整版带
+    # WebEngine，PyInstaller hook 会把 Qt6WebEngineCore.dll 195MB 收进包，
+    # 但代码 excludes 了 QtWebEngine 模块、完全不用——excludes 管不了
+    # C++ DLL，只能在这里删）
+    "libQt6WebEngine*", "Qt6WebEngine*",
 ]
 
 # 整目录删除（目录名精确匹配，不区分大小写）
@@ -69,6 +74,7 @@ DIR_PATTERNS = [
     "vectorimageformats",  # QtQuick 矢量图格式插件
     "tls",              # Qt TLS 插件（QtNetwork 一族；应用网络走 requests/OpenSSL）
     "networkinformation",  # QtNetwork 一族
+    "webview",          # QtWebEngine 一族的 webview 插件（应用不用 WebEngine）
 ]
 
 # Windows-only：cv2 的 ffmpeg 视频库是延迟加载（实测见文件头注释）；
