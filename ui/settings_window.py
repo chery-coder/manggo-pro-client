@@ -48,7 +48,7 @@ from ui.theme import SETTINGS_STYLESHEET
 from ui.title_bar import CustomTitleBar
 from ui.components import make_section_bar, make_provider_card
 from ui.update_dialog import UpdateDialog
-from core.logging import error as _log_error, debug as _log_debug
+from core.logging import error as _log_error, info as _log_info, debug as _log_debug
 from core.version import get_version, get_channel
 from core import updater
 from core.settings_search import section_matches
@@ -2589,17 +2589,26 @@ QLabel#AppName {{
             )
             subprocess.Popen(["/bin/bash", script], start_new_session=True)
         elif kind == "win_setup":
+            # 静默安装全程留痕：安装器日志（setup-install.log）、
+            # 退出码（install-status.txt）、脚本自身输出重定向落盘，
+            # 之前"点了更新没反应"零日志的问题靠这三样闭环。
             script = updater.write_install_script(
                 updater.build_windows_setup_script(
-                    os.getpid(), meta["path"], sys.executable
+                    os.getpid(), meta["path"], sys.executable,
+                    os.path.join(work_dir, "setup-install.log"),
+                    os.path.join(work_dir, "install-status.txt"),
                 ),
                 work_dir, "install.ps1",
             )
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", script],
-                creationflags=0x00000008 | 0x08000000,
-            )
+            _log_info("APP", f"静默安装脚本已启动：{work_dir}")
+            with open(os.path.join(work_dir, "apply-stdout.log"), "w") as out, \
+                    open(os.path.join(work_dir, "apply-stderr.log"), "w") as err:
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", script],
+                    stdout=out, stderr=err,
+                    creationflags=0x00000008 | 0x08000000,
+                )
         elif kind == "win_portable":
             script = updater.write_install_script(
                 updater.build_windows_portable_script(
@@ -2608,11 +2617,15 @@ QLabel#AppName {{
                 ),
                 work_dir, "install.ps1",
             )
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                 "-File", script],
-                creationflags=0x00000008 | 0x08000000,
-            )
+            _log_info("APP", f"静默覆盖脚本已启动：{work_dir}")
+            with open(os.path.join(work_dir, "apply-stdout.log"), "w") as out, \
+                    open(os.path.join(work_dir, "apply-stderr.log"), "w") as err:
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                     "-File", script],
+                    stdout=out, stderr=err,
+                    creationflags=0x00000008 | 0x08000000,
+                )
         elif kind == "linux_deb":
             script = updater.write_install_script(
                 updater.build_linux_install_script(

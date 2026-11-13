@@ -1032,20 +1032,49 @@ def _ps_quote(text):
     return "'" + str(text).replace("'", "''") + "'"
 
 
-def build_windows_setup_script(pid, setup_path, app_exe):
+def build_windows_setup_script(pid, setup_path, app_exe, log_path, status_path):
     """Windows 安装版静默安装脚本（PowerShell，纯函数便于单测）。
 
-    等应用退出（最多 120 秒；安装器自带 CloseApplications 兜底）
-    → /VERYSILENT 静默覆盖安装 → 重新打开应用。安装器的 [Run]
-    带 skipifsilent，静默模式下不会自己拉起应用，所以重启必须
-    由这里做。
+    时序：先等可能还活着的前一个安装器实例退出（Inno Setup 有
+    全局互斥，前一次安装没跑完时新实例会在 /VERYSILENT 下静默
+    退出——这是历史上"点更新没反应"的主要根因）→ 等应用退出
+    （最多 120 秒；安装器自带 CloseApplications 兜底）→ /VERYSILENT
+    静默覆盖安装（/LOG 把安装器日志落盘，ExitCode 落盘到
+    status_path，失败无据可查的问题就此闭环；ExitCode 非 0 重试
+    一次）→ 重新打开应用。安装器的 [Run] 带 skipifsilent，静默
+    模式下不会自己拉起应用，所以重启必须由这里做。
     """
     q = _ps_quote
-    return (
-        f"Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue\n"
+    # 安装器启动参数：/LOG= 让 Inno Setup 把安装过程日志写到
+    # 备包目录，静默模式下安装器侧的任何失败都留痕。
+    setup_args = "'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'," + q(
+        "/LOG=" + str(log_path)
+    )
+    # 启动安装器并等待结束；ExitCode 非 0（例如文件被占用等瞬时
+    # 冲突）时歇 5 秒再试一次，两次都失败才认输。
+    launch = (
         f"$p = Start-Process -FilePath {q(setup_path)} "
-        "-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' "
-        "-Wait -PassThru\n"
+        f"-ArgumentList {setup_args} -Wait -PassThru\n"
+    )
+    retry = (
+        "if ($p.ExitCode -ne 0) {\n"
+        "  Start-Sleep -Seconds 5\n"
+        f"  $p = Start-Process -FilePath {q(setup_path)} "
+        f"-ArgumentList {setup_args} -Wait -PassThru\n"
+        "}\n"
+    )
+    # 最终退出码落盘：上层排障时能直接看到安装结果，不用翻日志猜。
+    status = (
+        f"Set-Content -Path {q(status_path)} "
+        "-Value \"exit=$($p.ExitCode)\"\n"
+    )
+    return (
+        # 防互斥竞争：前一次安装的 Setup 实例可能还在解压（lzma2
+        # 解 258MB 要 1-2 分钟），等它退出（最多 600 秒）再继续。
+        "Get-Process -Name 'ManggoProClient-Setup' -ErrorAction SilentlyContinue "
+        "| Wait-Process -Timeout 600 -ErrorAction SilentlyContinue\n"
+        f"Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue\n"
+        f"{launch}{retry}{status}"
         f"Start-Process -FilePath {q(app_exe)}\n"
     )
 

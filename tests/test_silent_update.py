@@ -82,10 +82,35 @@ class PrepareRoundTripTest(unittest.TestCase):
 
 class ScriptBuilderTest(unittest.TestCase):
     def test_windows_setup_script(self):
-        ps = updater.build_windows_setup_script(42, "C:\\a\\Setup.exe", "C:\\a\\App.exe")
+        ps = updater.build_windows_setup_script(
+            42, "C:\\a\\Setup.exe", "C:\\a\\App.exe",
+            "C:\\a\\setup-install.log", "C:\\a\\install-status.txt",
+        )
         self.assertIn("Wait-Process -Id 42", ps)
         self.assertIn("/VERYSILENT", ps)
         self.assertIn("Start-Process -FilePath 'C:\\a\\App.exe'", ps)
+
+    def test_windows_setup_script_harden(self):
+        """静默安装失败排查加固（互斥竞争/零日志）：关键片段守卫。"""
+        ps = updater.build_windows_setup_script(
+            42, "C:\\a\\Setup.exe", "C:\\a\\App.exe",
+            "C:\\a\\setup-install.log", "C:\\a\\install-status.txt",
+        )
+        # 安装器日志落盘（/LOG=），失败不再是零日志
+        self.assertIn("/LOG=", ps)
+        self.assertIn("C:\\a\\setup-install.log", ps)
+        # 先等可能还活着的前一个 Setup 实例退出，防 Inno 全局互斥静默退出
+        self.assertIn("ManggoProClient-Setup", ps)
+        self.assertIn("Wait-Process -Timeout 600", ps)
+        # 最终 ExitCode 落盘，安装结果可查
+        self.assertIn("Set-Content", ps)
+        self.assertIn("C:\\a\\install-status.txt", ps)
+        # ExitCode 非 0 时歇 5 秒重试一次
+        self.assertIn("ExitCode -ne 0", ps)
+        self.assertIn("Start-Sleep -Seconds 5", ps)
+        # 最后一行仍是无条件重开应用（成败都要把应用拉回来）
+        last = ps.strip().splitlines()[-1]
+        self.assertEqual(last, "Start-Process -FilePath 'C:\\a\\App.exe'")
 
     def test_windows_portable_script(self):
         ps = updater.build_windows_portable_script(
