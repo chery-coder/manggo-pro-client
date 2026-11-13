@@ -13,6 +13,18 @@ from core.platform import IS_MAC
 from core.overlay_layout import to_device_rect
 from ui.overlay_window import ScreenGeometry
 
+# 待确认态选区拖拽：把手命中容差（px）与最小选区（px，与旧释放判定一致）。
+_HANDLE_MARGIN = 6
+_MIN_SELECT_SIZE = 10
+# 命中区 → 光标形状：内部整体拖动用四向箭头，角沿对角缩放，边沿单向缩放。
+_ZONE_CURSORS = {
+    "move": Qt.SizeAllCursor,
+    "tl": Qt.SizeFDiagCursor, "br": Qt.SizeFDiagCursor,
+    "tr": Qt.SizeBDiagCursor, "bl": Qt.SizeBDiagCursor,
+    "l": Qt.SizeHorCursor, "r": Qt.SizeHorCursor,
+    "t": Qt.SizeVerCursor, "b": Qt.SizeVerCursor,
+}
+
 class SnippingWidget(QWidget):
     screenshot_captured = Signal(object)  # 发射 PIL Image（载荷与下游链路不变）
     snipping_failed = Signal(str)  # 抓屏失败原因（接 toast，不弹遮罩）
@@ -45,6 +57,12 @@ class SnippingWidget(QWidget):
         # 自绘胶囊不是 QWidget，无法各自 setCursor；由窗口级 mouseMoveEvent
         # 依据命中矩形在「框选十字 / 按钮手型」之间切换，并驱动 hover 高亮。
         self._hover_action = ""
+        # 待确认态的选区拖动 / 缩放（2026-11-13 用户反馈：画好选区后无法再调整）。
+        # _drag_mode: "" | "move" | "tl"/"tr"/"bl"/"br"/"l"/"r"/"t"/"b"。
+        # 拖动以起点-原矩形差值推算，避免鼠标抖动导致的累积漂移。
+        self._drag_mode = ""
+        self._drag_start_pos = QPoint()
+        self._drag_orig_rect = QRect()
 
     def start_snipping(self):
         # 获取覆盖所有屏幕的整体虚拟矩形
@@ -76,6 +94,7 @@ class SnippingWidget(QWidget):
         self._action_rects.clear()
         # 每次进入遮罩都复位：上一次若停在按钮上收的手型不能残留。
         self._hover_action = ""
+        self._drag_mode = ""
         self.setCursor(Qt.CrossCursor)
 
         if IS_MAC:
@@ -356,8 +375,57 @@ class SnippingWidget(QWidget):
                 return key
         return ""
 
+    def _hit_zone(self, pos: QPoint) -> str:
+        """待确认态的选区拖拽命中：``""`` / ``move`` / 角边组合（``tl``…``b``）。
+
+        判定顺序：角（矩形外沿 ± 容差）→ 边 → 内部整体拖动。
+        胶囊命中（confirm / cancel）由调用方先判，优先级高于拖拽。
+        """
+        if self._pending_rect.isEmpty():
+            return ""
+        r = self._pending_rect
+        m = _HANDLE_MARGIN
+        near_l = r.left() - m <= pos.x() <= r.left() + m
+        near_r = r.right() - m <= pos.x() <= r.right() + m
+        near_t = r.top() - m <= pos.y() <= r.top() + m
+        near_b = r.bottom() - m <= pos.y() <= r.bottom() + m
+        if near_l and near_t:
+            return "tl"
+        if near_r and near_t:
+            return "tr"
+        if near_l and near_b:
+            return "bl"
+        if near_r and near_b:
+            return "br"
+        inside_x = r.left() + m < pos.x() < r.right() - m
+        inside_y = r.top() + m < pos.y() < r.bottom() - m
+        if near_l and inside_y:
+            return "l"
+        if near_r and inside_y:
+            return "r"
+        if near_t and inside_x:
+            return "t"
+        if near_b and inside_x:
+            return "b"
+        if r.contains(pos):
+            return "move"
+        return ""
+
+    def _clamp_rect(self, rect: QRect) -> QRect:
+        """把选区钳回遮罩（虚拟桌面）范围内，拖出屏幕没有意义。"""
+        bounds = self.rect()
+        if rect.left() < bounds.left():
+            rect.moveLeft(bounds.left())
+        if rect.top() < bounds.top():
+            rect.moveTop(bounds.top())
+        if rect.right() > bounds.right():
+            rect.moveRight(bounds.right())
+        if rect.bottom() > bounds.bottom():
+            rect.moveBottom(bounds.bottom())
+        return rect
+
     def _sync_cursor_for(self, pos: QPoint) -> None:
-        """按鼠标位置同步 hover 与光标：命中胶囊手型，其余十字。
+        """按鼠标位置同步 hover 与光标：命中胶囊手型，选区边角缩放光标，其余十字。
 
         ``mouseMoveEvent`` 与 ``mouseReleaseEvent`` 共用。松开左键进入待确认态时
         也要立刻按当前位置刷新，否则要等用户再动一下鼠标才变手型。
@@ -366,7 +434,11 @@ class SnippingWidget(QWidget):
         if hit != self._hover_action:
             self._hover_action = hit
             self.update()  # 重绘操作条，让 hover 高亮跟随鼠标
-        want = Qt.PointingHandCursor if hit else Qt.CrossCursor
+        if hit:
+            want = Qt.PointingHandCursor
+        else:
+            # 待确认态：选区内部四向箭头、角边缩放光标，其余维持框选十字。
+            want = _ZONE_CURSORS.get(self._hit_zone(pos), Qt.CrossCursor)
         if self.cursor().shape() != want:
             self.setCursor(want)
 
@@ -380,6 +452,7 @@ class SnippingWidget(QWidget):
         self.is_snipping = False
         self._pending_rect = QRect()
         self._action_rects.clear()
+        self._drag_mode = ""
         self._reset_cursor()
         self.hide()
 
@@ -394,6 +467,14 @@ class SnippingWidget(QWidget):
                 if hit == "cancel":
                     self._cancel_snipping()
                     return
+                # 选区内整体拖动 / 角边缩放：记下起点与原矩形，
+                # mouseMoveEvent 按 _drag_mode 增量改 _pending_rect。
+                zone = self._hit_zone(pos)
+                if zone:
+                    self._drag_mode = zone
+                    self._drag_start_pos = QPoint(pos)
+                    self._drag_orig_rect = QRect(self._pending_rect)
+                    return
                 # 点在其他位置 = 放弃本次选区，重新框选
                 self._pending_rect = QRect()
                 self._action_rects.clear()
@@ -407,6 +488,27 @@ class SnippingWidget(QWidget):
 
     def mouseMoveEvent(self, event):
         pos = event.pos()
+        if self._drag_mode:
+            # 拖动 / 缩放进行中：增量改待确认选区。光标形状由按下时的
+            # 模式决定，中途不再切换（松开后再按位置同步）。
+            dx = pos.x() - self._drag_start_pos.x()
+            dy = pos.y() - self._drag_start_pos.y()
+            rect = QRect(self._drag_orig_rect)
+            if self._drag_mode == "move":
+                rect.translate(dx, dy)
+            else:
+                edge = self._drag_mode
+                if "l" in edge:
+                    rect.setLeft(min(rect.left() + dx, rect.right() - _MIN_SELECT_SIZE))
+                if "r" in edge:
+                    rect.setRight(max(rect.right() + dx, rect.left() + _MIN_SELECT_SIZE))
+                if "t" in edge:
+                    rect.setTop(min(rect.top() + dy, rect.bottom() - _MIN_SELECT_SIZE))
+                if "b" in edge:
+                    rect.setBottom(max(rect.bottom() + dy, rect.top() + _MIN_SELECT_SIZE))
+            self._pending_rect = self._clamp_rect(rect)
+            self.update()
+            return
         # 待确认态下两枚胶囊是纯自绘矩形，不是 QWidget，Qt 不会自动给它们
         # 切光标，由窗口级判定接管。注意依赖 __init__ 里的
         # setMouseTracking(True)：不开的话松开左键后就收不到本事件。
@@ -416,6 +518,12 @@ class SnippingWidget(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._drag_mode:
+            # 拖动 / 缩放结束：选区仍是待确认态，操作条随新位置重绘。
+            self._drag_mode = ""
+            self._sync_cursor_for(event.pos())
+            self.setFocus()
+            return
         if event.button() == Qt.LeftButton and self.is_snipping:
             self.is_snipping = False
             self.end_point = event.pos()
@@ -451,6 +559,7 @@ class SnippingWidget(QWidget):
         select_rect = self._pending_rect
         self._pending_rect = QRect()
         self._action_rects.clear()
+        self._drag_mode = ""
         self._reset_cursor()
         self.hide()
 

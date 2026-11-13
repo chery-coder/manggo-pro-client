@@ -14,10 +14,11 @@
 - ``windowFlags`` / ``mousePressEvent`` / ``mouseMoveEvent`` /
   ``mouseReleaseEvent`` 拖拽逻辑零改动。
 """
-from PySide6.QtCore import Qt, QSize, QTimer, Signal
+from PySide6.QtCore import Qt, QSize, QTimer, QEvent, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QFrame, QGraphicsDropShadowEffect, QComboBox,
+    QApplication,
 )
 from PySide6.QtGui import QFont, QColor, QCursor, QGuiApplication, QTextDocument, QFontMetrics, QPixmap
 import tempfile
@@ -181,6 +182,10 @@ class FloatResultWindow(QWidget):
         self._flash_timers = {}
         self._speaking_btn = None
         self._speak_done.connect(self._on_speak_done)
+        # 失焦自动隐藏开关（2026-11-13 用户反馈，与主工作台 7720d70 同款）：
+        # display() 弹出完整译文后置 True，窗口失活即隐藏并复位。
+        # 每次划词都走一遍 display()，天然满足「一次结果只自动隐藏一次」。
+        self._auto_hide_after_result = False
 
         self._init_ui()
 
@@ -499,6 +504,17 @@ class FloatResultWindow(QWidget):
         self._drag_pos = None
         super().mouseReleaseEvent(event)
 
+    def changeEvent(self, event) -> None:
+        # 划词卡片弹出完整译文后，用户点到别处（窗口失活）自动收起。
+        # hide() 而非 close()：与右上角关闭按钮同一语义，卡片实例常驻。
+        # 组合框/菜单等 Qt 弹出层打开时不隐藏——弹出层抢焦点不算「点到别处」。
+        if event.type() == QEvent.Type.WindowDeactivate \
+                and getattr(self, "_auto_hide_after_result", False) \
+                and QApplication.activePopupWidget() is None:
+            self._auto_hide_after_result = False
+            self.hide()
+        super().changeEvent(event)
+
     def display(self, title: str, source_text: str, target_text: str, source_type: str = "selection"):
         self.lbl_title.setText("划词翻译")
         self.current_source_text = source_text
@@ -541,6 +557,8 @@ class FloatResultWindow(QWidget):
             ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception as e:
             _log_debug("FLOAT", f"SetWindowPos/SetForegroundWindow failed: {e}")
+        # 译文已完整弹出：本轮结果允许失焦自动隐藏（见 changeEvent）。
+        self._auto_hide_after_result = True
 
     def _refresh_star(self):
         """星标：已收藏取主题橙，未收藏取浅灰（方案 A 星标规则）。
