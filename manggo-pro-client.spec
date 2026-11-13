@@ -112,6 +112,18 @@ a = Analysis(
         # 依赖分析误收（+364MB，zip 从 108MB 涨到 364MB），显式排除。
         "torch",
         "functorch",
+        # 2026-11-13：环境无关包被依赖分析误收（代码与 requirements 均
+        # 零引用）。tqdm._tqdm_pandas try-import 拉进 pandas；cryptography
+        # 是 PyInstaller hook 自动收；其余是 pydantic/email_validator/
+        # tzdata/click/lxml 链。1.1.2 的 Python 3.12 环境没有这些包。
+        "pandas",
+        "lxml",
+        "cryptography",
+        "pydantic",
+        "pydantic_core",
+        "email_validator",
+        "tzdata",
+        "click",
         "PySide6.QtQuick",
         "PySide6.QtQml",
         "PySide6.QtPdf",
