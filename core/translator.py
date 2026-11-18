@@ -212,10 +212,12 @@ def split_text_chunks(text: str, limit: int = FREE_CHUNK_LIMIT):
     return chunks
 
 
-# 有道是 Auto→Auto，无法指定方向：只有这四个方向才能请求，否则会返回
-# 错误语言的结果（架构 §8 D-4）。
+# 有道公共接口在国内直连毫秒级响应：Auto→Auto 可将非中文自动翻译为中文，
+# 中文自动翻译为英文。扩充可快速直连的方向集合。
 _YOUDAO_DIRECTIONS = frozenset({
     ("zh-CN", "en"), ("en", "zh-CN"), ("auto", "en"), ("auto", "zh-CN"),
+    ("zh", "en"), ("en", "zh"), ("auto", "zh"), ("zh", "auto"),
+    ("zh-CN", "auto"), ("auto", "auto"),
 })
 
 
@@ -265,8 +267,11 @@ class FreeTranslator(BaseTranslator):
         echoed = 0
 
         # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)。
-        #    目标非中英时**跳过**：Auto→Auto 无法指定方向，放行会返回错语言。
-        if (source_lang, target_lang) in _YOUDAO_DIRECTIONS:
+        #    有道公共接口支持任意非中文->中文，以及中文->英文。
+        is_zh_target = target_lang in ("zh-CN", "zh", "zh-CHS") or (target_lang == "auto" and not is_predominantly_chinese(clean_text))
+        is_en_target = target_lang == "en" and is_predominantly_chinese(clean_text)
+        can_use_youdao = (source_lang, target_lang) in _YOUDAO_DIRECTIONS or is_zh_target or is_en_target
+        if can_use_youdao:
             attempted += 1
             try:
                 yd_url = "https://aidemo.youdao.com/trans"
@@ -405,7 +410,8 @@ class LLMTranslator(BaseTranslator):
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": text}
             ],
-            "temperature": 0.3
+            "temperature": 0.3,
+            "max_tokens": max(min(len(text) * 4, 4096), 512),
         }
         if stream:
             payload["stream"] = True

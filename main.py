@@ -844,6 +844,8 @@ class AppCoordinator(QObject):
         """覆盖层关闭后把已写入历史的卡片重新显示出来。"""
         self.float_win.show()
         self.float_win.raise_()
+        self.float_win.activateWindow()
+        self.float_win._auto_hide_after_result = True
 
     @Slot(bool)
     def _on_toggle_hook(self, enabled: bool):

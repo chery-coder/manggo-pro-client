@@ -384,12 +384,13 @@ QFrame.ProviderCard {{
     background-color: {P.card_bg};
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_CARD_LARGE}px;
-    padding: {SPACE_CARD}px;
+    padding: 0px;
 }}
 QFrame.ProviderCard[selected="true"] {{
     background-color: {P.brand_green_soft};
     border: 2px solid {P.brand_green};
     border-radius: {RADIUS_CARD_LARGE}px;
+    padding: 0px;
 }}
 QFrame.HotkeyRow {{
     background: transparent;
@@ -428,10 +429,10 @@ QLabel.FieldLabel {{
     background: transparent;
 }}
 QLabel.SectionBar {{
-    background-color: {P.section_bar_bg};
-    border-radius: {RADIUS_INPUT}px;
-    padding: 8px {SPACE_SECTION}px;
-    font-size: {FS_SECTION}px;
+    background-color: transparent;
+    border-left: 3.5px solid {P.brand_green};
+    padding: 2px 0px 2px 10px;
+    font-size: {FS_HEAD}px;
     font-weight: 700;
     color: {P.ink};
 }}
@@ -793,18 +794,19 @@ QFrame.ProviderCard {{
     background-color: {P.card_bg};
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_CARD_LARGE}px;
-    padding: {SPACE_CARD}px;
+    padding: 0px;
 }}
 QFrame.ProviderCard[selected="true"] {{
     background-color: {P.brand_green_soft};
     border: 2px solid {P.brand_green};
     border-radius: {RADIUS_CARD_LARGE}px;
+    padding: 0px;
 }}
 QLabel.SectionBar {{
-    background-color: {P.section_bar_bg};
-    border-radius: {RADIUS_INPUT}px;
-    padding: 8px {SPACE_SECTION}px;
-    font-size: {FS_SECTION}px;
+    background-color: transparent;
+    border-left: 3.5px solid {P.brand_green};
+    padding: 2px 0px 2px 10px;
+    font-size: {FS_HEAD}px;
     font-weight: 700;
     color: {P.ink};
 }}

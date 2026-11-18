@@ -646,17 +646,25 @@ def _build_ocr_controls(win, parent) -> QWidget:
     win.bar_model_download.setValue(0)
     layout.addWidget(win.bar_model_download)
 
+    btn_row = QHBoxLayout()
+    btn_row.setSpacing(10)
+
     win.btn_model_download = QPushButton("检查 / 下载模型", card)
+    win.btn_model_download.setProperty("class", "SecondaryBtn")
     win.btn_model_download.setToolTip(
         "按当前 OCR 语言检查模型状态；缺失时按下载源下载并做 SHA-256 校验"
     )
     win.btn_model_download.clicked.connect(lambda *_: win._on_model_download_clicked())
-    layout.addWidget(win.btn_model_download)
+    btn_row.addWidget(win.btn_model_download)
 
     win.btn_learning_stats = QPushButton("学习统计", card)
+    win.btn_learning_stats.setProperty("class", "SecondaryBtn")
     win.btn_learning_stats.setToolTip("每日新词 / 复习完成 / 连续天数（数据全部来自本机历史库）")
     win.btn_learning_stats.clicked.connect(lambda *_: win._on_learning_stats_clicked())
-    layout.addWidget(win.btn_learning_stats)
+    btn_row.addWidget(win.btn_learning_stats)
+    btn_row.addStretch(1)
+
+    layout.addLayout(btn_row)
 
     for combo in (win.cmb_ocr_display, win.cmb_ocr_lang, win.cmb_offline_backend):
         combo.currentIndexChanged.connect(lambda *_: win._mark_dirty())
@@ -1118,11 +1126,19 @@ class NavItemWidget(QWidget):
         root.setContentsMargins(10, 6, 8, 6)
         root.setSpacing(10)
 
-        self._icon = QLabel(self)
+        self._icon_box = QFrame(self)
+        self._icon_box.setObjectName("NavItemIconBox")
+        self._icon_box.setFixedSize(28, 28)
+        ib_l = QHBoxLayout(self._icon_box)
+        ib_l.setContentsMargins(0, 0, 0, 0)
+        ib_l.setAlignment(Qt.AlignCenter)
+
+        self._icon = QLabel(self._icon_box)
         self._icon.setObjectName("NavItemIcon")
-        self._icon.setFixedSize(18, 18)
+        self._icon.setFixedSize(16, 16)
         self._icon.setScaledContents(True)
-        root.addWidget(self._icon, 0, Qt.AlignVCenter)
+        ib_l.addWidget(self._icon)
+        root.addWidget(self._icon_box, 0, Qt.AlignVCenter)
 
         text_box = QWidget(self)
         text_box.setObjectName("NavItemText")
@@ -1164,9 +1180,19 @@ class NavItemWidget(QWidget):
             f"color: {P['secondary']}; font-size: {theme.FS_BADGE}px; "
             "background: transparent;"
         )
+        bg_map = {
+            "sliders": ("rgba(142, 149, 159, 0.12)", "rgba(142, 149, 159, 0.22)"),
+            "keyboard": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
+            "sparkle": ("rgba(46, 204, 113, 0.14)", "rgba(46, 204, 113, 0.30)"),
+            "frame": ("rgba(14, 165, 233, 0.14)", "rgba(14, 165, 233, 0.30)"),
+            "mic": ("rgba(168, 85, 247, 0.14)", "rgba(168, 85, 247, 0.30)"),
+            "info": ("rgba(99, 102, 241, 0.14)", "rgba(99, 102, 241, 0.30)"),
+        }
+        bg, bd = bg_map.get(self._icon_kind, ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"))
+        self._icon_box.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; border-radius: 7px;")
         self._icon.setPixmap(
-            icons.create_line_icon(self._icon_kind, self._icon_color, 18)
-            .pixmap(QSize(18, 18))
+            icons.create_line_icon(self._icon_kind, self._icon_color, 16)
+            .pixmap(QSize(16, 16))
         )
         self.set_selected(self._selected)
 
@@ -1279,8 +1305,9 @@ QFrame#NotesBlock {{
     border-radius: {theme.RADIUS_INPUT}px;
 }}
 QLabel#WarnHint {{
-    background-color: {P['brand_green_soft']};
+    background-color: {theme.WARM_ACCENT_SOFT_BG};
     color: {theme.WARM_ACCENT};
+    border: 1px solid {theme.WARM_ACCENT_BORDER};
     border-radius: {theme.RADIUS_BTN}px;
     padding: 4px {theme.SPACE_CTRL}px;
     font-size: {theme.FS_BADGE}px;
@@ -1289,12 +1316,16 @@ QLabel#WarnHint {{
 QPushButton#AdvancedToggle {{
     background: transparent;
     border: none;
-    color: {P['secondary']};
+    color: {P['brand_green']};
     font-size: {theme.FS_AUX}px;
+    font-weight: 600;
     text-align: left;
-    padding: 4px 0px;
+    padding: 6px 2px;
 }}
-QPushButton#AdvancedToggle:hover {{ color: {P['brand_green_deep']}; }}
+QPushButton#AdvancedToggle:hover {{
+    color: {P['brand_green_deep']};
+    text-decoration: underline;
+}}
 QLabel#VersionLine {{
     color: {P['secondary']};
     font-size: {theme.FS_AUX}px;
@@ -1330,6 +1361,7 @@ QLabel#HotkeyName {{
 }}
 QLabel#HotkeyBadge {{
     background-color: {P['surface_muted']};
+    border: 1px solid {P['card_border']};
     color: {P['ink']};
     font-weight: 600;
     padding: 3px 10px;
@@ -1438,29 +1470,36 @@ QLabel#AppName {{
 
         # 底部操作栏：主按钮 PrimaryBtn 已随 token 自动变绿。
         footer = QFrame(self)
-        footer.setFixedHeight(62)
+        footer.setFixedHeight(64)
         footer.setObjectName("SettingsFooter")
         f_layout = QHBoxLayout(footer)
-        f_layout.setContentsMargins(28, 0, 28, 0)
+        f_layout.setContentsMargins(24, 0, 24, 0)
+        f_layout.setSpacing(12)
 
         self.lbl_status = QLabel("", footer)
-        self.lbl_status.setStyleSheet(f"color: {theme.SUCCESS_DARK}; font-size: 12px; font-weight: 500;")
+        self.lbl_status.setStyleSheet(f"color: {theme.BRAND_GREEN_DEEP}; font-size: 12.5px; font-weight: 600;")
         f_layout.addWidget(self.lbl_status)
 
         f_layout.addStretch()
 
         self.lbl_dirty = QLabel("● 有未保存更改", footer)
-        self.lbl_dirty.setStyleSheet(f"color: {theme.ACCENT}; font-size: 12px;")
+        self.lbl_dirty.setStyleSheet(
+            f"background-color: rgba(234, 88, 12, 0.12); color: {theme.WARM_ACCENT}; "
+            f"border: 1px solid rgba(234, 88, 12, 0.25); border-radius: 11px; "
+            f"padding: 2px 10px; font-size: 11.5px; font-weight: 600;"
+        )
         self.lbl_dirty.setVisible(False)
         f_layout.addWidget(self.lbl_dirty)
 
         self.btn_test = QPushButton("测试当前翻译", footer)
         self.btn_test.setProperty("class", "SecondaryBtn")
+        self.btn_test.setCursor(Qt.PointingHandCursor)
         self.btn_test.clicked.connect(self._test_translation)
         f_layout.addWidget(self.btn_test)
 
         self.btn_save = QPushButton("保存并应用", footer)
         self.btn_save.setProperty("class", "PrimaryBtn")
+        self.btn_save.setCursor(Qt.PointingHandCursor)
         self.btn_save.clicked.connect(self._save_and_apply)
         f_layout.addWidget(self.btn_save)
 
@@ -1485,8 +1524,13 @@ QLabel#AppName {{
         lbl_head.setProperty("class", "SectionHead")
         h_layout.addWidget(lbl_head)
         h_layout.addStretch(1)
-        lbl_ver = QLabel("V1.2", header)
+        lbl_ver = QLabel(f"V{get_version()}", header)
         lbl_ver.setObjectName("NavVersion")
+        lbl_ver.setStyleSheet(
+            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
+            f"border: 1px solid {theme.BRAND_GREEN_BORDER}; border-radius: 9px; "
+            f"padding: 2px 8px; font-weight: 700; font-size: 11px;"
+        )
         h_layout.addWidget(lbl_ver)
         layout.addWidget(header)
 
@@ -1640,7 +1684,10 @@ QLabel#AppName {{
             self.cmb_preset.setCurrentIndex(idx)
             # 已是当前项时 setCurrentIndex 不发信号，手动补一次填值（幂等）。
             self._apply_preset(idx)
+        # 点击大模型预设卡片，自动切换至大模型 Pro 通道模式并标记变动
+        self.cmb_engine.setCurrentIndex(1)
         self._sync_provider_cards(preset_key)
+        self._mark_dirty()
 
     def _sync_provider_cards(self, forced_key: str = "") -> None:
         """只读反推选中卡：默认按稿面选中第一张 DeepSeek 卡。"""
@@ -2075,17 +2122,12 @@ QLabel#AppName {{
         l.addWidget(make_section_bar("预设 AI 翻译通道服务商"))
         provider_scroll = _HScrollArea(container)
         provider_scroll.setObjectName("ProviderScroll")
-        # widgetResizable=False：内容保持自身宽度（各卡固定宽之和），比视口宽时由
-        # 内部横向滚动条接管；若为 True 会把内容压成视口宽、卡片被挤扁且无滚动。
-        provider_scroll.setWidgetResizable(False)
+        provider_scroll.setWidgetResizable(True)
         provider_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         provider_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         provider_scroll.setFrameShape(QFrame.NoFrame)
-        # 横向撑满父容器：min width 0 允许被父布局压到视口宽（否则卡片固定宽会撑破
-        # 父容器、直接被窗口边缘裁掉）；竖向固定一卡高度，避免卡片被纵向裁切。
+        # 横向撑满父容器：min width 0 允许被父布局压到视口宽；竖向固定一卡高度，避免卡片被纵向裁切。
         provider_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        # 高度留出“卡片下方 → 滚动条”的间隙（见下方 QSS 的 scrollbar margin-top），
-        # 否则滚动条会紧贴卡片底部。
         provider_scroll.setFixedHeight(128)
         provider_scroll.setMinimumWidth(0)
 
@@ -2103,7 +2145,7 @@ QLabel#AppName {{
                 title, subtitle, latency,
                 icon_kind=icon_kind, preset_key=preset_key, parent=scroll_content,
             )
-            card.setFixedWidth(240)
+            card.setFixedSize(265, 88)
             card.setCursor(Qt.PointingHandCursor)
             # 卡片内的 QLabel 对鼠标透明，让点击事件落到 card 上，
             # 再由 SettingsWindow.eventFilter 接住（QFrame 无 clicked 信号）。
@@ -2177,32 +2219,49 @@ QLabel#AppName {{
         self.txt_key.setPlaceholderText("••••••••••••••••")
         cl_layout.addWidget(self.txt_key)
 
-        lbl_fallback = QLabel("大模型失败时回退到免费通道", conn_card)
+        # 现代化的回退选项排版
+        fb_frame = QFrame(conn_card)
+        fb_frame.setObjectName("FallbackBox")
+        fb_frame.setStyleSheet(
+            f"background-color: {theme.SURFACE_MUTED}; border-radius: 8px; border: 1px solid {theme.BORDER};"
+        )
+        fb_row = QHBoxLayout(fb_frame)
+        fb_row.setContentsMargins(14, 10, 14, 10)
+        fb_texts = QVBoxLayout()
+        fb_texts.setSpacing(3)
+        lbl_fallback = QLabel("大模型失败时回退到免费极速通道", fb_frame)
         lbl_fallback.setObjectName("FieldTitle")
-        cl_layout.addWidget(lbl_fallback)
-        lbl_fallback_desc = QLabel("开启后失败的文本会发给公共接口，默认关闭", conn_card)
+        lbl_fallback.setStyleSheet(f"color: {theme.INK}; font-size: 13px; font-weight: 600; background: transparent;")
+        lbl_fallback_desc = QLabel("开启后，当大模型发生异常或网络超时会自动尝试通过公共极速通道翻译", fb_frame)
         lbl_fallback_desc.setObjectName("FieldDesc")
+        lbl_fallback_desc.setStyleSheet(f"color: {theme.SECONDARY}; font-size: 11.5px; background: transparent;")
         lbl_fallback_desc.setWordWrap(True)
-        cl_layout.addWidget(lbl_fallback_desc)
+        fb_texts.addWidget(lbl_fallback)
+        fb_texts.addWidget(lbl_fallback_desc)
+        fb_row.addLayout(fb_texts, 1)
+
+        self.chk_public_fallback = QCheckBox("启用回退", fb_frame)
+        self.chk_public_fallback.setCursor(Qt.PointingHandCursor)
+        fb_row.addWidget(self.chk_public_fallback)
+        cl_layout.addWidget(fb_frame)
+
         self._inline_desc_labels.append(lbl_fallback_desc)
         self._inline_title_labels.append(lbl_fallback)
-
-        self.chk_public_fallback = QCheckBox("启用回退（默认关闭）")
-        cl_layout.addWidget(self.chk_public_fallback)
         l.addWidget(conn_card)
 
         # 高级折叠区：txt_model / txt_prompt / cmb_prompt_tpl 不删功能，收纳于此。
-        btn_advanced = QPushButton("▸ 高级（模型名称 · 提示词 · 风格模板）", container)
+        btn_advanced = QPushButton("▸ 高级设置（模型名称 · 提示词 · 风格模板）", container)
         btn_advanced.setObjectName("AdvancedToggle")
+        btn_advanced.setCursor(Qt.PointingHandCursor)
         btn_advanced.setCheckable(True)
         btn_advanced.setChecked(False)
         l.addWidget(btn_advanced)
 
-        advanced = QWidget(container)
-        advanced.setObjectName("AdvancedPane")
+        advanced = QFrame(container)
+        advanced.setObjectName("GeneralCard")
         adv_layout = QVBoxLayout(advanced)
-        adv_layout.setContentsMargins(0, 0, 0, 0)
-        adv_layout.setSpacing(10)
+        adv_layout.setContentsMargins(20, 18, 20, 18)
+        adv_layout.setSpacing(12)
 
         adv_layout.addWidget(_create_label("Model 名称:", "FieldLabel"))
         self.txt_model = QLineEdit()
@@ -2226,7 +2285,13 @@ QLabel#AppName {{
         adv_layout.addWidget(self.txt_prompt)
 
         advanced.setVisible(False)
-        btn_advanced.toggled.connect(advanced.setVisible)
+        def _toggle_adv(checked: bool):
+            advanced.setVisible(checked)
+            btn_advanced.setText(
+                "▾ 收起高级设置（模型名称 · 提示词 · 风格模板）" if checked else
+                "▸ 展开高级设置（模型名称 · 提示词 · 风格模板）"
+            )
+        btn_advanced.toggled.connect(_toggle_adv)
         l.addWidget(advanced)
         l.addStretch(1)
         return container

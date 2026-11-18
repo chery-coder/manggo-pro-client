@@ -657,11 +657,22 @@ QLabel#StatusBarText {{
         """用户改写原文 = 新一轮工作开始，停用失焦自动隐藏。"""
         self._auto_hide_after_result = False
 
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.WindowDeactivate:
+            if getattr(self, "_auto_hide_after_result", False):
+                self._auto_hide_after_result = False
+                self.hide()
+        return super().event(event)
+
     def changeEvent(self, event) -> None:
         # 工作台完成一次翻译后，用户点到别处（窗口失活）自动收起；
         # 托盘仍在，Alt+M / 托盘可随时再呼出。hide() 而非 close()：
         # 业务与历史都在托盘应用里，关窗口语义保持不变。
-        if event.type() == QEvent.Type.WindowDeactivate \
+        is_deactivated = (
+            event.type() == QEvent.Type.WindowDeactivate or
+            (event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow())
+        )
+        if is_deactivated \
                 and getattr(self, "_auto_hide_after_result", False):
             self._auto_hide_after_result = False
             self.hide()
