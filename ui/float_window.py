@@ -504,11 +504,23 @@ class FloatResultWindow(QWidget):
         self._drag_pos = None
         super().mouseReleaseEvent(event)
 
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.WindowDeactivate:
+            if getattr(self, "_auto_hide_after_result", False) and QApplication.activePopupWidget() is None:
+                self._auto_hide_after_result = False
+                self.hide()
+        return super().event(event)
+
     def changeEvent(self, event) -> None:
         # 划词卡片弹出完整译文后，用户点到别处（窗口失活）自动收起。
         # hide() 而非 close()：与右上角关闭按钮同一语义，卡片实例常驻。
         # 组合框/菜单等 Qt 弹出层打开时不隐藏——弹出层抢焦点不算「点到别处」。
-        if event.type() == QEvent.Type.WindowDeactivate \
+        # 同时兼容 WindowDeactivate 与 ActivationChange（Qt 在不同平台派发的失焦事件不同）。
+        is_deactivated = (
+            event.type() == QEvent.Type.WindowDeactivate or
+            (event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow())
+        )
+        if is_deactivated \
                 and getattr(self, "_auto_hide_after_result", False) \
                 and QApplication.activePopupWidget() is None:
             self._auto_hide_after_result = False

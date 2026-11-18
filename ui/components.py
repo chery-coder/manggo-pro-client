@@ -150,32 +150,52 @@ def make_provider_card(
 
     icon_color = theme.WARM_ACCENT if icon_kind == "diamond" else theme.BRAND_GREEN
     root = QVBoxLayout(card)
-    root.setContentsMargins(theme.SPACE_CARD, theme.SPACE_CTRL,
-                           theme.SPACE_CARD, theme.SPACE_CTRL)
-    root.setSpacing(theme.SPACE_CTRL)
+    root.setContentsMargins(14, 12, 14, 12)
+    root.setSpacing(6)
 
     head = QHBoxLayout()
-    head.setSpacing(theme.SPACE_CTRL)
-    icon_label = QLabel(card)
-    icon_label.setPixmap(icons.create_line_icon(icon_kind, icon_color, 18).pixmap(QSize(18, 18)))
-    icon_label.setFixedSize(18, 18)
-    head.addWidget(icon_label)
+    head.setSpacing(6)
+
+    icon_box = QFrame(card)
+    icon_box.setFixedSize(24, 24)
+    bg_map = {
+        "bolt": ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"),
+        "diamond": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
+        "terminal": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
+        "sparkle": ("rgba(14, 165, 233, 0.12)", "rgba(14, 165, 233, 0.25)"),
+    }
+    bg, bd = bg_map.get(icon_kind, ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"))
+    icon_box.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; border-radius: 6px;")
+    ib_l = QHBoxLayout(icon_box)
+    ib_l.setContentsMargins(0, 0, 0, 0)
+    ib_l.setAlignment(Qt.AlignCenter)
+
+    icon_label = QLabel(icon_box)
+    icon_label.setPixmap(icons.create_line_icon(icon_kind, icon_color, 14).pixmap(QSize(14, 14)))
+    icon_label.setFixedSize(14, 14)
+    ib_l.addWidget(icon_label)
+    head.addWidget(icon_box)
 
     title_label = QLabel(title, card)
     title_label.setStyleSheet(
-        f"color: {theme.INK}; font-size: {theme.FS_HEAD}px; font-weight: 600; background: transparent;"
+        f"color: {theme.INK}; font-size: 13px; font-weight: 600; background: transparent;"
     )
     head.addWidget(title_label)
     head.addStretch(1)
 
     if latency:
-        head.addWidget(make_status_capsule(f"● {latency}", parent=card))
+        capsule = make_status_capsule(f"● {latency}", parent=card)
+        capsule.setStyleSheet(
+            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
+            f"border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 600;"
+        )
+        head.addWidget(capsule)
     root.addLayout(head)
 
     desc = QLabel(subtitle, card)
     desc.setWordWrap(True)
     desc.setStyleSheet(
-        f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; background: transparent;"
+        f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; line-height: 1.3; background: transparent;"
     )
     root.addWidget(desc)
     return card
