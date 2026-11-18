@@ -273,7 +273,7 @@ def build_sums(assets, split):
     return "\n".join(lines) + "\n"
 
 
-def ensure_release(token, tag, version, notes, replace):
+def ensure_release(token, tag, version, notes, replace, title=None):
     existing = api_get(f"/repos/{OWNER_REPO}/releases/tags/{tag}", token)
     if existing and replace:
         print(f"  删除已有发行版 {tag}（id={existing['id']}）…")
@@ -287,8 +287,8 @@ def ensure_release(token, tag, version, notes, replace):
         token,
         {
             "tag_name": tag,
-            "name": tag,
-            "body": notes,
+            "name": title or tag,
+            "body": notes or f"Manggo Pro Client {tag} 发行版",
             # 2026-11-06 分支统一为 main，原来写死的 master 已不存在：
             # --replace 重建发行版时 Gitee 会拿这个字段找 ref，找不到就 400，
             # 结果是「删掉了旧发行版，新发行版又建不出来」——附件全丢且不可恢复。
@@ -373,9 +373,27 @@ def main(argv=None):
     version = args.version.strip().lstrip("v")
     tag = args.tag.strip() or f"v{version}"
     notes = args.notes
+    title = tag
     if args.notes_file:
         with open(args.notes_file, encoding="utf-8") as f:
             notes = f.read()
+    if not notes:
+        rn_candidates = [
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), f"release-notes-{version}.md"),
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", f"RELEASE-NOTES-{version}.md"),
+        ]
+        for candidate in rn_candidates:
+            if os.path.isfile(candidate):
+                with open(candidate, encoding="utf-8") as f:
+                    notes = f.read()
+                break
+    if not notes:
+        notes = f"Manggo Pro Client {tag} 桌面端发布"
+
+    if notes:
+        first_line = notes.strip().splitlines()[0].strip()
+        if first_line.startswith("#"):
+            title = first_line.lstrip("#").strip()
 
     paths = list(args.assets)
     if args.android_json:
@@ -422,7 +440,7 @@ def main(argv=None):
         return 0
 
     try:
-        release = ensure_release(token, tag, version, notes, args.replace)
+        release = ensure_release(token, tag, version, notes, args.replace, title=title)
         release_id = release["id"]
         existing_names = {a.get("name") for a in release.get("assets", []) or []}
 
