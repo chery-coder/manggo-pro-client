@@ -777,8 +777,12 @@ QWidget#NavItemWidget[selected="true"] {{
 }}
 QLabel#NavVersion {{
     color: {P.secondary};
-    font-size: {FS_BADGE}px;
-    background: transparent;
+    font-size: 11px;
+    font-weight: 500;
+    background-color: {P.surface_muted};
+    border: 1px solid {P.border};
+    border-radius: 10px;
+    padding: 0px 8px;
 }}
 QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
     background: transparent;
@@ -812,8 +816,12 @@ QWidget#NavPane {{
 }}
 QLabel#NavVersion {{
     color: {P.secondary};
-    font-size: {FS_BADGE}px;
-    background: transparent;
+    font-size: 11px;
+    font-weight: 500;
+    background-color: {P.surface_muted};
+    border: 1px solid {P.border};
+    border-radius: 10px;
+    padding: 0px 8px;
 }}
 QListWidget#NavList {{
     background-color: transparent;

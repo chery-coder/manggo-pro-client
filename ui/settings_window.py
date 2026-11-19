@@ -1053,7 +1053,7 @@ _WINDOW_TITLE = "偏好设置 · Manggo Pro Preferences"
 # 里追加 glossary / privacy / models / learning 四个 section key，
 # 同步登记在 core/settings_search.py::SECTION_KEYWORDS。
 PAGE_SEARCH_KEYS: list[list[str]] = [
-    ["about"],                                             # 0 常规偏好
+    ["general"],                                           # 0 常规偏好（外观主题 / 开机启动）
     ["hotkeys", "trigger"],                                # 1 快捷键管理（含触发特性）
     ["engine", "glossary"],                                # 2 AI 翻译通道（术语 / 缓存 / 流式）
     ["about", "hotkeys", "models", "privacy", "learning"], # 3 截图 & OCR（模型 / 隐私 / 学习）
@@ -1263,6 +1263,15 @@ class SettingsWindow(QWidget):
         P = theme.PALETTES.get(mode, theme.PALETTES["light"])
         return f"""
 QWidget#NavPaneHeader {{ background: transparent; border: none; }}
+QLabel#NavVersion {{
+    color: {P['secondary']};
+    background-color: {P['surface_muted']};
+    border: 1px solid {P['border']};
+    border-radius: 10px;
+    padding: 0px 8px;
+    font-size: 11px;
+    font-weight: 500;
+}}
 QFrame#NavHeaderDivider {{
     background-color: {P['border']};
     min-height: {theme.HAIRLINE_WIDTH}px;
@@ -1523,16 +1532,12 @@ QLabel#AppName {{
         h_layout.setContentsMargins(20, 0, 20, 0)
         lbl_head = QLabel("系统偏好配置", header)
         lbl_head.setProperty("class", "SectionHead")
-        h_layout.addWidget(lbl_head)
+        h_layout.addWidget(lbl_head, 0, Qt.AlignVCenter)
         h_layout.addStretch(1)
-        lbl_ver = QLabel(f"V{get_version()}", header)
+        lbl_ver = QLabel(f"v{get_version()}", header)
         lbl_ver.setObjectName("NavVersion")
-        lbl_ver.setStyleSheet(
-            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
-            f"border: 1px solid {theme.BRAND_GREEN_BORDER}; border-radius: 9px; "
-            f"padding: 2px 8px; font-weight: 700; font-size: 11px;"
-        )
-        h_layout.addWidget(lbl_ver)
+        lbl_ver.setFixedHeight(20)
+        h_layout.addWidget(lbl_ver, 0, Qt.AlignVCenter)
         layout.addWidget(header)
 
         divider = QFrame(nav_pane)
@@ -1710,7 +1715,7 @@ QLabel#AppName {{
             card.style().polish(card)
 
     # ------------------------------------------------------------------
-    # page[0] 常规偏好（新增）：搜索 / 主工作台 / 主题三选 / 开机自启 / 更新 / 关于片段
+    # page[0] 常规偏好：搜索 / 主工作台 / 外观主题 / 开机自启
     # ------------------------------------------------------------------
     def _build_general_tab(self) -> QWidget:
         container = QWidget()
@@ -1779,8 +1784,8 @@ QLabel#AppName {{
             system_radio.setChecked(True)
             system_radio.blockSignals(False)
 
-        # 开机启动与在线更新
-        l.addWidget(make_section_bar("开机启动与在线更新"))
+        # 开机启动
+        l.addWidget(make_section_bar("开机启动"))
         sys_card = QFrame(container)
         sys_card.setObjectName("GeneralCard")
         sc_layout = QVBoxLayout(sys_card)
@@ -1807,38 +1812,7 @@ QLabel#AppName {{
         auto_row.addWidget(lbl_auto_desc, 1)
         sc_layout.addLayout(auto_row)
         self._inline_desc_labels.append(lbl_auto_desc)
-
-        update_row = QHBoxLayout()
-        self.btn_check_update = QPushButton("检查更新")
-        # 挂主题的带边框次按钮 class：macOS 原生按钮只剩一行裸文字，
-        # 用户看不出能点（实测反馈），三平台统一用 SecondaryBtn。
-        self.btn_check_update.setProperty("class", "SecondaryBtn")
-        self.btn_check_update.clicked.connect(self._on_check_update)
-        update_row.addWidget(self.btn_check_update)
-        self.lbl_update_status = QLabel("点击检查更新，查看是否有新版本。")
-        self.lbl_update_status.setObjectName("FieldDesc")
-        self.lbl_update_status.setWordWrap(True)
-        update_row.addWidget(self.lbl_update_status, 1)
-        sc_layout.addLayout(update_row)
-        self._inline_desc_labels.append(self.lbl_update_status)
         l.addWidget(sys_card)
-
-        # 关于片段（纯展示，业务控件已在上方创建，此处不重复建实例）
-        l.addWidget(make_section_bar("关于 Manggo Pro"))
-        about_card = QFrame(container)
-        about_card.setObjectName("GeneralCard")
-        ac_layout = QVBoxLayout(about_card)
-        ac_layout.setContentsMargins(20, 16, 20, 16)
-        ac_layout.setSpacing(6)
-        lbl_app = QLabel("Manggo Pro Client 桌面客户端", about_card)
-        lbl_app.setProperty("class", "SectionTitle")
-        ac_layout.addWidget(lbl_app)
-        lbl_ver = QLabel(
-            f"版本号：{get_version()}（{get_channel()}）| 纯本地运行", about_card
-        )
-        lbl_ver.setObjectName("VersionLine")
-        ac_layout.addWidget(lbl_ver)
-        l.addWidget(about_card)
 
         l.addStretch(1)
         return container
@@ -2389,28 +2363,40 @@ QLabel#AppName {{
         l.setContentsMargins(24, 20, 24, 20)
         l.setSpacing(14)
 
-        # 本页保留原有两张卡片，但 chk_auto_start / btn_check_update /
-        # lbl_update_status 已移入 page[0]，此处不再重复建实例（一份控件
-        # 只能有一个 parent）。
         l.addWidget(make_section_bar("关于与在线更新"))
         card = QFrame(container)
         card.setObjectName("AboutCard")
         c_l = QVBoxLayout(card)
         c_l.setContentsMargins(20, 20, 20, 20)
-        c_l.setSpacing(12)
+        c_l.setSpacing(14)
 
         lbl_app_name = QLabel("Manggo Pro Client 桌面客户端", card)
         lbl_app_name.setFont(QFont("Microsoft YaHei", 12, QFont.Bold))
-        lbl_app_name.setStyleSheet(f"color: {theme.ACCENT};")
+        lbl_app_name.setStyleSheet(f"color: {theme.BRAND_GREEN_DEEP};")
         c_l.addWidget(lbl_app_name)
 
-        # 真实版本号：以前这里写死的 "v2.0 Pro Edition" 是假版本，已作废；
-        # 现在读 packaging/VERSION（见 core/version.py）。
         lbl_ver = QLabel(
-            f"版本号：{get_version()}（{get_channel()}）| 纯本地运行"
+            f"版本号：v{get_version()}（{get_channel()}）| 纯本地运行", card
         )
-        lbl_ver.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px;")
+        lbl_ver.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12px;")
         c_l.addWidget(lbl_ver)
+
+        # 在线检查与更新操作行
+        update_row = QHBoxLayout()
+        update_row.setSpacing(12)
+        self.btn_check_update = QPushButton("检查更新", card)
+        self.btn_check_update.setProperty("class", "SecondaryBtn")
+        self.btn_check_update.setCursor(Qt.PointingHandCursor)
+        self.btn_check_update.clicked.connect(self._on_check_update)
+        update_row.addWidget(self.btn_check_update)
+
+        self.lbl_update_status = QLabel("点击检查更新，查看是否有新版本。", card)
+        self.lbl_update_status.setObjectName("FieldDesc")
+        self.lbl_update_status.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12px;")
+        self.lbl_update_status.setWordWrap(True)
+        update_row.addWidget(self.lbl_update_status, 1)
+        c_l.addLayout(update_row)
+        self._inline_desc_labels.append(self.lbl_update_status)
 
         notes = QFrame(card)
         notes.setObjectName("NotesBlock")
@@ -2423,7 +2409,7 @@ QLabel#AppName {{
             "· 下载完成后按 SHA256 校验再安装",
         ):
             note = QLabel(text, notes)
-            note.setStyleSheet(f"color: {theme.TEXT_GRAY600}; font-size: 12px; background: transparent;")
+            note.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 12px; background: transparent;")
             n_layout.addWidget(note)
         c_l.addWidget(notes)
 
@@ -2435,6 +2421,7 @@ QLabel#AppName {{
         l.addWidget(card)
 
         # 运行状态卡片：与应用信息分开，状态一目了然。
+        l.addWidget(make_section_bar("组件与运行状态"))
         card_status = QFrame(container)
         card_status.setObjectName("AboutCard")
         cs_l = QVBoxLayout(card_status)
