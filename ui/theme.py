@@ -386,6 +386,10 @@ QFrame.ProviderCard {{
     border-radius: {RADIUS_CARD_LARGE}px;
     padding: 0px;
 }}
+QFrame.ProviderCard:hover {{
+    background-color: {P.surface};
+    border: 1.5px solid {P.brand_green};
+}}
 QFrame.ProviderCard[selected="true"] {{
     background-color: {P.brand_green_soft};
     border: 2px solid {P.brand_green};
@@ -544,20 +548,52 @@ QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {
     font-weight: bold;
 }}
 
+QPushButton {{
+    background-color: {P.surface};
+    color: {P.ink};
+    font-size: {FS_AUX}px;
+    font-weight: 500;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_BTN}px;
+    padding: 6px 14px;
+}}
+QPushButton:hover {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
+}}
+QPushButton:disabled {{
+    opacity: 0.5;
+    color: {P.secondary};
+    background-color: {P.surface_muted};
+    border-color: {P.card_border};
+}}
+
 QPushButton.PrimaryBtn {{
     background-color: {P.brand_green};
     color: {P.accent_text};
     font-size: {FS_HEAD}px;
     font-weight: 600;
-    border: none;
+    border: 1px solid {P.brand_green};
     border-radius: {RADIUS_BTN}px;
     padding: 8px 20px;
 }}
 QPushButton.PrimaryBtn:hover {{
     background-color: {P.brand_green_dark};
+    border-color: {P.brand_green_dark};
 }}
 QPushButton.PrimaryBtn:pressed {{
     background-color: {P.brand_green_deep};
+    border-color: {P.brand_green_deep};
+    padding-top: 9px;
+    padding-bottom: 7px;
 }}
 QPushButton.SecondaryBtn {{
     background-color: {P.surface};
@@ -569,8 +605,16 @@ QPushButton.SecondaryBtn {{
     padding: 6px 14px;
 }}
 QPushButton.SecondaryBtn:hover {{
-    background-color: {P.surface_muted};
-    border-color: {P.secondary};
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton.SecondaryBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
 }}
 QPushButton.TextBtn {{
     background: transparent;
@@ -586,7 +630,7 @@ QPushButton.TextBtn:hover {{
 QPushButton.PillBtn {{
     background-color: {P.pill_bg};
     color: {P.secondary};
-    border: none;
+    border: 1px solid transparent;
     border-radius: {RADIUS_PILL}px;
     padding: 6px 16px;
     font-size: {FS_AUX}px;
@@ -594,11 +638,40 @@ QPushButton.PillBtn {{
 QPushButton.PillBtn:hover {{
     background-color: {P.brand_green_soft};
     color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton.PillBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
 }}
 QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
     background-color: {P.brand_green_soft};
     color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
     font-weight: 600;
+}}
+QPushButton.PillBtn[checked="true"]:hover, QPushButton.PillBtn:checked:hover {{
+    background-color: {P.brand_green_pale};
+}}
+
+QPushButton#HeaderIconBtn, QPushButton.IconToolBtn {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px;
+}}
+QPushButton#HeaderIconBtn:hover, QPushButton.IconToolBtn:hover {{
+    background-color: {P.brand_green_soft};
+    border-color: {P.brand_green_border};
+}}
+QPushButton#HeaderIconBtn:pressed, QPushButton.IconToolBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    border-color: {P.brand_green};
+    padding-top: 4px;
+    padding-bottom: 2px;
 }}
 
 QCheckBox {{
@@ -764,10 +837,16 @@ QWidget#NavItemWidget {{
     background: transparent;
     border-radius: {RADIUS_INPUT}px;
 }}
+QWidget#NavItemWidget:hover {{
+    background-color: {P.surface_muted};
+}}
 QWidget#NavItemWidget[selected="true"] {{
     background-color: {P.brand_green_soft};
     border-left: 3px solid {P.brand_green};
     border-radius: {RADIUS_INPUT}px;
+}}
+QWidget#NavItemWidget[selected="true"]:hover {{
+    background-color: {P.brand_green_soft};
 }}
 QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
     background: transparent;
@@ -795,6 +874,10 @@ QFrame.ProviderCard {{
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_CARD_LARGE}px;
     padding: 0px;
+}}
+QFrame.ProviderCard:hover {{
+    background-color: {P.surface};
+    border: 1.5px solid {P.brand_green};
 }}
 QFrame.ProviderCard[selected="true"] {{
     background-color: {P.brand_green_soft};
@@ -915,20 +998,52 @@ QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {
     font-weight: bold;
 }}
 
+QPushButton {{
+    background-color: {P.surface};
+    color: {P.ink};
+    font-size: {FS_AUX}px;
+    font-weight: 500;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    border-radius: {RADIUS_BTN}px;
+    padding: 6px 14px;
+}}
+QPushButton:hover {{
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
+}}
+QPushButton:disabled {{
+    opacity: 0.5;
+    color: {P.secondary};
+    background-color: {P.surface_muted};
+    border-color: {P.card_border};
+}}
+
 QPushButton.PrimaryBtn {{
     background-color: {P.brand_green};
     color: {P.accent_text};
     font-size: {FS_HEAD}px;
     font-weight: 600;
-    border: none;
+    border: 1px solid {P.brand_green};
     border-radius: {RADIUS_BTN}px;
     padding: 8px 20px;
 }}
 QPushButton.PrimaryBtn:hover {{
     background-color: {P.brand_green_dark};
+    border-color: {P.brand_green_dark};
 }}
 QPushButton.PrimaryBtn:pressed {{
     background-color: {P.brand_green_deep};
+    border-color: {P.brand_green_deep};
+    padding-top: 9px;
+    padding-bottom: 7px;
 }}
 QPushButton.SecondaryBtn {{
     background-color: {P.surface};
@@ -940,8 +1055,16 @@ QPushButton.SecondaryBtn {{
     padding: 6px 14px;
 }}
 QPushButton.SecondaryBtn:hover {{
-    background-color: {P.surface_muted};
-    border-color: {P.secondary};
+    background-color: {P.brand_green_soft};
+    color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton.SecondaryBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
 }}
 QPushButton.TextBtn {{
     background: transparent;
@@ -957,7 +1080,7 @@ QPushButton.TextBtn:hover {{
 QPushButton.PillBtn {{
     background-color: {P.pill_bg};
     color: {P.secondary};
-    border: none;
+    border: 1px solid transparent;
     border-radius: {RADIUS_PILL}px;
     padding: 6px 16px;
     font-size: {FS_AUX}px;
@@ -965,11 +1088,40 @@ QPushButton.PillBtn {{
 QPushButton.PillBtn:hover {{
     background-color: {P.brand_green_soft};
     color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
+}}
+QPushButton.PillBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    color: {P.brand_green_dark};
+    border-color: {P.brand_green};
+    padding-top: 7px;
+    padding-bottom: 5px;
 }}
 QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
     background-color: {P.brand_green_soft};
     color: {P.brand_green_deep};
+    border-color: {P.brand_green_border};
     font-weight: 600;
+}}
+QPushButton.PillBtn[checked="true"]:hover, QPushButton.PillBtn:checked:hover {{
+    background-color: {P.brand_green_pale};
+}}
+
+QPushButton#HeaderIconBtn, QPushButton.IconToolBtn {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 3px;
+}}
+QPushButton#HeaderIconBtn:hover, QPushButton.IconToolBtn:hover {{
+    background-color: {P.brand_green_soft};
+    border-color: {P.brand_green_border};
+}}
+QPushButton#HeaderIconBtn:pressed, QPushButton.IconToolBtn:pressed {{
+    background-color: {P.brand_green_pale};
+    border-color: {P.brand_green};
+    padding-top: 4px;
+    padding-bottom: 2px;
 }}
 
 QCheckBox {{

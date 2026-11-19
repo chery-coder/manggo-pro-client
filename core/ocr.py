@@ -183,11 +183,15 @@ class OCREngine:
         kwargs = {"use_angle_cls": USE_ANGLE_CLS}
         try:
             from pathlib import Path
+            import rapidocr_onnxruntime
 
-            from rapidocr_onnxruntime.utils import root_dir
-
-            det_model = Path(root_dir) / "models" / "ch_PP-OCRv3_det_infer.onnx"
-            if det_model.exists():
+            base_dir = Path(rapidocr_onnxruntime.__file__).resolve().parent
+            candidates = [
+                base_dir / "models" / "ch_PP-OCRv4_det_infer.onnx",
+                base_dir / "models" / "ch_PP-OCRv3_det_infer.onnx",
+            ]
+            det_model = next((p for p in candidates if p.exists()), None)
+            if det_model is not None:
                 kwargs.update(
                     {
                         "det_limit_type": DET_LIMIT_TYPE,
@@ -196,7 +200,7 @@ class OCREngine:
                     }
                 )
             else:
-                self._log_debug(f"det model not found at {det_model}, use default det params")
+                self._log_debug(f"det model not found under {base_dir / 'models'}, use default det params")
         except Exception as e:
             # 取不到模型路径（包结构变了 / 换了轻量版）就用库默认配置，宁慢勿崩。
             self._log_debug(f"fallback to default det params: {e}")

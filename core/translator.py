@@ -100,12 +100,38 @@ def _iter_sse_chunks(resp):
 def _is_source_echo(source: str, result: str) -> bool:
     """判定「原文回显」：翻译接口把源文本原样返回，不是有效译文。
 
-    归一化所有空白后严格比较（OCR 常丢/多空格）；空串不判定，
-    交回上层按「无结果」处理。NFR-6：原文绝不能冒充译文。
+    归一化所有空白后比对（忽略首尾引号标点与大小写差异）；
+    空串不判定，交回上层按「无结果」处理。NFR-6：原文绝不能冒充译文。
     """
     if not (source or "").strip() or not (result or "").strip():
         return False
-    return "".join(source.split()) == "".join(result.split())
+    s_raw = "".join(source.split())
+    r_raw = "".join(result.split())
+    if s_raw == r_raw:
+        return True
+    # 忽略大小写及常见首尾标点差异（如接口只把首字母大写或加了句号）
+    s_norm = s_raw.lower().strip("`\"'.,;:!?-“”‘’")
+    r_norm = r_raw.lower().strip("`\"'.,;:!?-“”‘’")
+    if s_norm and s_norm == r_norm:
+        return True
+    return False
+
+
+def _is_missing_target_lang(source: str, result: str, target_lang: str) -> bool:
+    """当目标语言为中文、而源文本是非中文时，若译文完全未包含任何中文字符，判定为未翻译。"""
+    if not (source or "").strip() or not (result or "").strip():
+        return False
+    tl = (target_lang or "").lower()
+    is_zh = tl in ("zh-cn", "zh", "zh-chs", "simplified chinese") or (
+        tl == "auto" and not is_predominantly_chinese(source)
+    )
+    if is_zh:
+        has_zh_in_source = bool(_CJK_CHAR_RE.search(source))
+        has_zh_in_result = bool(_CJK_CHAR_RE.search(result))
+        # 原文纯外文，而译文也完全无中文 -> 未获得有效中文译文
+        if not has_zh_in_source and not has_zh_in_result:
+            return True
+    return False
 
 
 # 部分回显判定参数：纯拉丁源文本 ≥5 个英文词、译文原样保留 ≥75% 视为
@@ -275,18 +301,30 @@ class FreeTranslator(BaseTranslator):
             attempted += 1
             try:
                 yd_url = "https://aidemo.youdao.com/trans"
-                data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": "Auto"}).encode("utf-8")
+                yd_to = "zh-CHS" if is_zh_target else ("en" if is_en_target else "Auto")
+                data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": yd_to}).encode("utf-8")
                 req = urllib.request.Request(yd_url, data=data, headers={"User-Agent": self.user_agent})
                 with urllib.request.urlopen(req, timeout=2.5) as resp:
                     res = json.loads(resp.read().decode("utf-8"))
                     trans_arr = res.get("translation", [])
+                    candidate = ""
                     if trans_arr and trans_arr[0]:
                         candidate = trans_arr[0].strip()
-                        if candidate and not _is_source_echo(clean_text, candidate) \
-                                and not _is_partial_echo(clean_text, candidate):
-                            return candidate
-                        _log_debug("TRANSLATOR", "free channel Youdao returned source text (or partial echo), trying next channel")
-                        echoed += 1
+                    elif res.get("ec", {}).get("word"):
+                        # 兼容单词/短语截图场景下的词典释义提取
+                        for w in res.get("ec", {}).get("word", []):
+                            trs = w.get("trs", [])
+                            if trs and isinstance(trs[0], dict):
+                                tr_text = trs[0].get("tr", [{}])[0].get("l", {}).get("i", [""])[0]
+                                if tr_text:
+                                    candidate = tr_text.strip()
+                                    break
+                    if candidate and not _is_source_echo(clean_text, candidate) \
+                            and not _is_partial_echo(clean_text, candidate) \
+                            and not _is_missing_target_lang(clean_text, candidate, target_lang):
+                        return candidate
+                    _log_debug("TRANSLATOR", "free channel Youdao returned source text (or partial/untranslated echo), trying next channel")
+                    echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
 
@@ -298,15 +336,16 @@ class FreeTranslator(BaseTranslator):
             try:
                 url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={google_sl}&tl={google_tl}&dt=t&q={urllib.parse.quote(clean_text)}"
                 req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                with urllib.request.urlopen(req, timeout=1.8) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     result = "".join([segment[0] for segment in data[0] if segment[0]])
                     if result:
                         candidate = result.strip()
                         if candidate and not _is_source_echo(clean_text, candidate) \
-                                and not _is_partial_echo(clean_text, candidate):
+                                and not _is_partial_echo(clean_text, candidate) \
+                                and not _is_missing_target_lang(clean_text, candidate, target_lang):
                             return candidate
-                        _log_debug("TRANSLATOR", "free channel Google returned source text (or partial echo), trying next channel")
+                        _log_debug("TRANSLATOR", "free channel Google returned source text (or partial/untranslated echo), trying next channel")
                         echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
@@ -319,7 +358,7 @@ class FreeTranslator(BaseTranslator):
             try:
                 url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={mm_sl}|{mm_tl}"
                 req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
                     res = json.loads(resp.read().decode("utf-8"))
                     trans = res.get("responseData", {}).get("translatedText", "")
                     # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文；
@@ -328,9 +367,10 @@ class FreeTranslator(BaseTranslator):
                             and "QUERY LENGTH LIMIT" not in trans.upper():
                         candidate = trans.strip()
                         if candidate and not _is_source_echo(clean_text, candidate) \
-                                and not _is_partial_echo(clean_text, candidate):
+                                and not _is_partial_echo(clean_text, candidate) \
+                                and not _is_missing_target_lang(clean_text, candidate, target_lang):
                             return candidate
-                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text (or partial echo), trying next channel")
+                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text (or partial/untranslated echo), trying next channel")
                         echoed += 1
             except Exception as e:
                 _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
@@ -583,11 +623,14 @@ class TranslationManager:
         if engine_type == "llm":
             # 选了大模型就用大模型：Key 为空时本地地址直接跑（Ollama 不用 Key），
             # 云端地址会在调用时报 401 显式错误——绝不再悄悄用免费通道冒充大模型。
+            from core.styles import migrate_prompt
+            raw_prompt = self.config.get("llm_prompt", "")
+            safe_prompt = migrate_prompt(raw_prompt)
             self.active_translator = LLMTranslator(
                 api_url=self.config.get("llm_api_url", "https://api.deepseek.com/v1"),
                 api_key=self.config.get("llm_api_key", ""),
                 model_name=self.config.get("llm_model", "deepseek-chat"),
-                style_prompt=self.config.get("llm_prompt", ""),
+                style_prompt=safe_prompt,
                 allow_public_fallback=bool(self.config.get("allow_public_fallback", False)),
             )
         elif engine_type == "offline":
@@ -708,11 +751,13 @@ class TranslationManager:
                 },
             )
         # 兜底：LLM / offline / 流式通道若回显原文，同样拦住，绝不冒充译文。
-        # 部分回显只在 action=translate 时拦：润色的轻度改写是合法产物。
+        # 部分回显/缺失目标语言只在 action=translate 时拦：润色的轻度改写是合法产物。
         if _is_source_echo(clean, result) or (
-            action == "translate" and _is_partial_echo(clean, result)
+            action == "translate" and (
+                _is_partial_echo(clean, result) or _is_missing_target_lang(clean, result, target_lang)
+            )
         ):
-            raise TranslationError("翻译结果与原文本相同，未获得有效译文，请重试或切换翻译通道")
+            raise TranslationError("翻译结果与原文本相同（或未成功翻译成目标语言），未获得有效译文，请重试或切换翻译通道")
         return TranslateResult(result, False, missed, channel)
 
     def translate(

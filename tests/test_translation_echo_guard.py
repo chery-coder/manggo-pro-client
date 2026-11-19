@@ -26,6 +26,7 @@ from core.translator import (
     TranslationManager,
     _is_partial_echo,
     _is_source_echo,
+    _is_missing_target_lang,
 )
 
 ECHO_TEXT = "UnlockallavailableCloudflarefeatures\nResendverificationemail\nX"
@@ -86,10 +87,17 @@ class SourceEchoHelperTest(unittest.TestCase):
     def test_whitespace_normalized_comparison(self):
         self.assertTrue(_is_source_echo("Unlock all features", "Unlockallfeatures"))
         self.assertTrue(_is_source_echo(ECHO_TEXT, ECHO_TEXT))
+        self.assertTrue(_is_source_echo("Click here", "click here."))
         self.assertFalse(_is_source_echo("Hello", "你好"))
         self.assertFalse(_is_source_echo("", "x"))
         self.assertFalse(_is_source_echo("x", ""))
         self.assertFalse(_is_source_echo("   ", "   "))
+
+    def test_missing_target_lang(self):
+        self.assertTrue(_is_missing_target_lang("Cancel", "Cancel", "zh-CN"))
+        self.assertTrue(_is_missing_target_lang("Hello world", "Hello world", "auto"))
+        self.assertFalse(_is_missing_target_lang("Hello world", "你好世界", "zh-CN"))
+        self.assertFalse(_is_missing_target_lang("你好世界", "Hello world", "en"))
 
 
 class FreeTranslatorEchoGuardTest(unittest.TestCase):
