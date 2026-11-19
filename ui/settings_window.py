@@ -1080,15 +1080,15 @@ _NAV_ITEMS: list[tuple[str, str, str, str]] = [
 # 下方补了 DeepSeek-R1 / OpenAI 两张（PRESETS 里本就有，之前没收进卡片）。
 _PROVIDERS: list[tuple[str, str, str, str, str]] = [
     ("DeepSeek V3 / R1", "极高性价比与卓越的中文润色质量", "186ms",
-     "bolt", "DeepSeek (官方)"),
+     "deepseek", "DeepSeek (官方)"),
     ("阿里通义千问 (Qwen-Max)", "国内稳定直连，无网络墙限制", "145ms",
-     "diamond", "通义千问 (DashScope)"),
+     "qwen", "通义千问 (DashScope)"),
     ("Ollama 本地", "本地离线运行，数据不出设备，零 API 成本", "—",
-     "terminal", "本地 Ollama (Qwen2.5)"),
+     "ollama", "本地 Ollama (Qwen2.5)"),
     ("DeepSeek-R1 推理版", "深度推理，复杂长句翻译更稳", "—",
-     "bolt", "DeepSeek-R1 (推理版)"),
+     "deepseek", "DeepSeek-R1 (推理版)"),
     ("OpenAI GPT-4o", "全球通用模型，多语言质量稳定", "—",
-     "sparkle", "OpenAI (GPT-4o-mini)"),
+     "openai", "OpenAI (GPT-4o-mini)"),
 ]
 
 

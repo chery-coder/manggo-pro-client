@@ -148,7 +148,13 @@ def make_provider_card(
     card.provider_title = title
     card.icon_kind = icon_kind
 
-    icon_color = theme.WARM_ACCENT if icon_kind == "diamond" else theme.BRAND_GREEN
+    color_map = {
+        "brand_deepseek": "#0284C7", "deepseek": "#0284C7", "bolt": theme.BRAND_GREEN,
+        "brand_openai": "#10A37F", "openai": "#10A37F", "sparkle": theme.BRAND_GREEN,
+        "brand_qwen": theme.WARM_ACCENT, "qwen": theme.WARM_ACCENT, "diamond": theme.WARM_ACCENT,
+        "brand_ollama": "#6366F1", "ollama": "#6366F1", "terminal": "#6366F1",
+    }
+    icon_color = color_map.get(icon_kind, theme.BRAND_GREEN)
     root = QVBoxLayout(card)
     root.setContentsMargins(14, 12, 14, 12)
     root.setSpacing(6)
@@ -159,6 +165,14 @@ def make_provider_card(
     icon_box = QFrame(card)
     icon_box.setFixedSize(24, 24)
     bg_map = {
+        "brand_deepseek": ("rgba(2, 132, 199, 0.12)", "rgba(2, 132, 199, 0.25)"),
+        "deepseek": ("rgba(2, 132, 199, 0.12)", "rgba(2, 132, 199, 0.25)"),
+        "brand_openai": ("rgba(16, 163, 127, 0.12)", "rgba(16, 163, 127, 0.25)"),
+        "openai": ("rgba(16, 163, 127, 0.12)", "rgba(16, 163, 127, 0.25)"),
+        "brand_qwen": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
+        "qwen": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
+        "brand_ollama": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
+        "ollama": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
         "bolt": ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"),
         "diamond": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
         "terminal": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
