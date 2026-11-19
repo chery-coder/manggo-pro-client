@@ -2672,7 +2672,10 @@ QLabel#AppName {{
                     ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                      "-File", script],
                     stdout=out, stderr=err,
-                    creationflags=0x00000008 | 0x08000000,
+                    creationflags=(
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) |
+                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    ),
                 )
         elif kind == "win_portable":
             script = updater.write_install_script(
@@ -2689,7 +2692,10 @@ QLabel#AppName {{
                     ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                      "-File", script],
                     stdout=out, stderr=err,
-                    creationflags=0x00000008 | 0x08000000,
+                    creationflags=(
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) |
+                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                    ),
                 )
         elif kind == "linux_deb":
             script = updater.write_install_script(
