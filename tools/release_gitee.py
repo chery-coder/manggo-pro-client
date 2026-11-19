@@ -442,11 +442,16 @@ def main(argv=None):
     try:
         release = ensure_release(token, tag, version, notes, args.replace, title=title)
         release_id = release["id"]
-        existing_names = {a.get("name") for a in release.get("assets", []) or []}
+        attach_files = api_get(f"/repos/{OWNER_REPO}/releases/{release_id}/attach_files", token) or []
+        existing_map = {a.get("name"): a.get("id") for a in attach_files}
 
         for path in assets:
             name = os.path.basename(path)
-            if name in existing_names:
+            if name == "SHA256SUMS" and name in existing_map:
+                print(f"    更新 {name}：先删除旧清单（id={existing_map[name]}）…")
+                api_delete(f"/repos/{OWNER_REPO}/releases/{release_id}/attach_files/{existing_map[name]}", token)
+                time.sleep(0.5)
+            elif name in existing_map:
                 print(f"    跳过 {name}（已存在）")
                 continue
             upload_attachment(release_id, token, path)

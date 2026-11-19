@@ -22,6 +22,10 @@ Manggo Pro Client 1.1.5 带来划词与截图翻译核心体验的重大升级�
 
 ## 附件说明
 
-- `ManggoProClient-Setup.exe` — Windows 独立安装版（推荐，支持全自动覆盖升级）
+- `ManggoProClient-Setup.exe` — Windows 独立安装版（推荐，支持全自动在线升级）
 - `ManggoProClient-Windows-x64.zip` — Windows 便携免安装版
-- `SHA256SUMS` — 全部构建产物安全校验清单（自动分卷包由客户端自动组装校验）
+- `ManggoProClient-macOS-AppleSilicon.dmg` — macOS Apple Silicon (M系列芯片) 安装镜像
+- `ManggoProClient-macOS-Intel.dmg` — macOS Intel 架构芯片安装镜像
+- `manggo-pro-client_1.1.5_amd64.deb` — Linux (Ubuntu / Debian 系) 安装包（支持启动命令与桌面菜单）
+- `ManggoProClient-Linux-x64.tar.gz` — Linux x64 便携免安装解压包
+- `SHA256SUMS` — 全平台构建产物安全校验清单（自动分卷包由客户端自动组装校验）
