@@ -15,7 +15,7 @@ Manggo Pro 独立桌面主翻译窗口（设计稿页 1 浅色 / 页 2 深色）
   ``currentIndex`` 默认值一字未动；``setItemText`` 只换展示层文案，
   ``_SRC_MAP`` / ``_TGT_MAP`` 语义零变化。
 """
-from PySide6.QtCore import Qt, Signal, QSize, QEvent
+from PySide6.QtCore import Qt, Signal, QSize, QEvent, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QComboBox, QFrame, QSplitter,
@@ -274,6 +274,36 @@ QLabel#StatusBarText {{
         self._lbl_flow = make_status_capsule("通用流畅", parent=body)
         lang_bar.addWidget(self._lbl_flow)
 
+        self.btn_bar_snip = QPushButton(body)
+        self.btn_bar_snip.setObjectName("HeaderIconBtn")
+        self.btn_bar_snip.setIcon(create_line_icon("frame", theme.SECONDARY, 14))
+        self.btn_bar_snip.setIconSize(QSize(14, 14))
+        self.btn_bar_snip.setFixedSize(28, 28)
+        self.btn_bar_snip.setToolTip(f"截图翻译 ({self._hotkeys.get('screenshot', 'Alt+W')})")
+        self.btn_bar_snip.setCursor(Qt.PointingHandCursor)
+        self.btn_bar_snip.clicked.connect(self.request_snipping.emit)
+        lang_bar.addWidget(self.btn_bar_snip)
+
+        self.btn_bar_history = QPushButton(body)
+        self.btn_bar_history.setObjectName("HeaderIconBtn")
+        self.btn_bar_history.setIcon(create_line_icon("book", theme.SECONDARY, 14))
+        self.btn_bar_history.setIconSize(QSize(14, 14))
+        self.btn_bar_history.setFixedSize(28, 28)
+        self.btn_bar_history.setToolTip("历史记录与生词本")
+        self.btn_bar_history.setCursor(Qt.PointingHandCursor)
+        self.btn_bar_history.clicked.connect(self.request_history.emit)
+        lang_bar.addWidget(self.btn_bar_history)
+
+        self.btn_bar_settings = QPushButton(body)
+        self.btn_bar_settings.setObjectName("HeaderIconBtn")
+        self.btn_bar_settings.setIcon(create_line_icon("settings", theme.SECONDARY, 14))
+        self.btn_bar_settings.setIconSize(QSize(14, 14))
+        self.btn_bar_settings.setFixedSize(28, 28)
+        self.btn_bar_settings.setToolTip("偏好设置")
+        self.btn_bar_settings.setCursor(Qt.PointingHandCursor)
+        self.btn_bar_settings.clicked.connect(self.request_settings.emit)
+        lang_bar.addWidget(self.btn_bar_settings)
+
         # 旧「立即翻译」大按钮：实例与 do_translate 接线保留，隐藏。
         self.btn_translate = QPushButton("立即翻译 (Ctrl+Enter)", body)
         self.btn_translate.setProperty("class", "PrimaryBtn")
@@ -349,17 +379,26 @@ QLabel#StatusBarText {{
         self.lbl_tgt_lang = _aux_label("中文", right_panel, "TgtLangGreen")
         h_right_tools.addWidget(self.lbl_tgt_lang)
         h_right_tools.addStretch(1)
-        # 右栏旧朗读/复制按钮：实例与接线保留，稿面右栏头无按钮故隐藏。
-        self.btn_speak_tgt = QPushButton("朗读", right_panel)
-        self.btn_speak_tgt.clicked.connect(
-            lambda: tts_player.speak(self.txt_target.toPlainText())
-        )
-        self.btn_speak_tgt.setVisible(False)
-        self.btn_copy_tgt = QPushButton("复制", right_panel)
-        self.btn_copy_tgt.clicked.connect(
-            lambda: pyperclip.copy(self.txt_target.toPlainText())
-        )
-        self.btn_copy_tgt.setVisible(False)
+        # 右栏朗读/复制按钮：实例与接线保留，使用精密矢量图标与反馈
+        self.btn_speak_tgt = QPushButton(right_panel)
+        self.btn_speak_tgt.setObjectName("HeaderIconBtn")
+        self.btn_speak_tgt.setIcon(create_line_icon("speaker", theme.SECONDARY, 14))
+        self.btn_speak_tgt.setIconSize(QSize(14, 14))
+        self.btn_speak_tgt.setFixedSize(26, 26)
+        self.btn_speak_tgt.setToolTip("朗读译文")
+        self.btn_speak_tgt.setCursor(Qt.PointingHandCursor)
+        self.btn_speak_tgt.clicked.connect(self._on_speak_target)
+        h_right_tools.addWidget(self.btn_speak_tgt)
+
+        self.btn_copy_tgt = QPushButton(right_panel)
+        self.btn_copy_tgt.setObjectName("HeaderIconBtn")
+        self.btn_copy_tgt.setIcon(create_line_icon("copy", theme.SECONDARY, 14))
+        self.btn_copy_tgt.setIconSize(QSize(14, 14))
+        self.btn_copy_tgt.setFixedSize(26, 26)
+        self.btn_copy_tgt.setToolTip("复制译文")
+        self.btn_copy_tgt.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_tgt.clicked.connect(self._on_copy_target)
+        h_right_tools.addWidget(self.btn_copy_tgt)
         r_layout.addLayout(h_right_tools)
 
         self.txt_target = QTextEdit(right_panel)
@@ -604,6 +643,25 @@ QLabel#StatusBarText {{
         from core.hotkeys import normalize_hotkeys as _normalize_hotkeys
         self._hotkeys = _normalize_hotkeys(hotkeys)
         self.btn_snip.setText(f"截图翻译 · {self._hotkeys['screenshot']}")
+        if hasattr(self, "btn_bar_snip"):
+            self.btn_bar_snip.setToolTip(f"截图翻译 ({self._hotkeys['screenshot']})")
+
+    def _on_copy_target(self):
+        text = self.txt_target.toPlainText().strip()
+        if text:
+            pyperclip.copy(text)
+            self.btn_copy_tgt.setIcon(create_line_icon("check", theme.BRAND_GREEN, 14))
+            QTimer.singleShot(1200, lambda: self.btn_copy_tgt.setIcon(
+                create_line_icon("copy", theme.SECONDARY, 14)
+            ))
+
+    def _on_speak_target(self):
+        text = self.txt_target.toPlainText().strip()
+        if text:
+            self.btn_speak_tgt.setIcon(create_line_icon("speaker", theme.BRAND_GREEN, 14))
+            tts_player.speak(text, on_done=lambda: self.btn_speak_tgt.setIcon(
+                create_line_icon("speaker", theme.SECONDARY, 14)
+            ))
 
     def do_translate(self):
         src_text = self.txt_source.toPlainText().strip()

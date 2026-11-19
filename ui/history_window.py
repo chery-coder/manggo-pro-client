@@ -349,6 +349,28 @@ class HistoryDetailPanel(QFrame):
         trans_layout.addWidget(self._lbl_target)
         root.addWidget(self._trans_card)
 
+        # 快捷工具行：朗读、复制对照
+        self._action_row = QWidget(self)
+        act_layout = QHBoxLayout(self._action_row)
+        act_layout.setContentsMargins(0, 0, 0, 0)
+        act_layout.setSpacing(theme.SPACE_CTRL)
+
+        self._btn_speak = QPushButton("朗读", self._action_row)
+        self._btn_speak.setIcon(icons.create_line_icon("speaker", theme.SECONDARY, 14))
+        self._btn_speak.setProperty("class", "SecondaryBtn")
+        self._btn_speak.setCursor(Qt.PointingHandCursor)
+        self._btn_speak.clicked.connect(self._on_speak_clicked)
+        act_layout.addWidget(self._btn_speak)
+
+        self._btn_copy = QPushButton("复制对照", self._action_row)
+        self._btn_copy.setIcon(icons.create_line_icon("copy", theme.SECONDARY, 14))
+        self._btn_copy.setProperty("class", "SecondaryBtn")
+        self._btn_copy.setCursor(Qt.PointingHandCursor)
+        self._btn_copy.clicked.connect(self._on_copy_clicked)
+        act_layout.addWidget(self._btn_copy)
+        act_layout.addStretch(1)
+        root.addWidget(self._action_row)
+
         # 复习提示条：文案由 review_hint() 在 set_record() 里按真实字段生成，
         # 这里只留空标签，不再写死任何阶段 / 天数文案。
         self._lbl_review = QLabel("", self)
@@ -395,6 +417,7 @@ class HistoryDetailPanel(QFrame):
         self._lbl_created.setVisible(has_record)
         self._lbl_source.setVisible(has_record)
         self._trans_card.setVisible(has_record)
+        self._action_row.setVisible(has_record)
         self._lbl_review.setVisible(has_record)
         self._lbl_feedback_head.setVisible(has_record)
         self._feedback_row.setVisible(has_record)
@@ -429,6 +452,26 @@ class HistoryDetailPanel(QFrame):
         """三档按钮 → ``feedback_given(记录 id, 反馈键)``；本面板不写库。"""
         record = self._record or {}
         self.feedback_given.emit(int(record.get("id", 0) or 0), str(feedback))
+
+    def _on_speak_clicked(self) -> None:
+        if self._record:
+            text = str(self._record.get("source_text", "") or self._record.get("target_text", "") or "")
+            if text:
+                from core.tts import tts_player
+                tts_player.speak(text)
+
+    def _on_copy_clicked(self) -> None:
+        if self._record:
+            src = str(self._record.get("source_text", "") or "")
+            tgt = str(self._record.get("target_text", "") or "")
+            pyperclip.copy(f"{src}\n{tgt}")
+            self._btn_copy.setText("已复制 ✓")
+            self._btn_copy.setIcon(icons.create_line_icon("check", theme.BRAND_GREEN, 14))
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(1200, lambda: (
+                self._btn_copy.setText("复制对照"),
+                self._btn_copy.setIcon(icons.create_line_icon("copy", theme.SECONDARY, 14))
+            ))
 
 
 class HistoryWindow(QWidget):
@@ -635,11 +678,12 @@ QLabel#HistoryStatus {{
         counts = _record_counts()
         pill_labels = (
             ("all", f"全部 ({counts['all']})"),
-            ("starred", f"★ 生词本 ({counts['starred']})"),
-            ("ocr", f"截图 ({counts['ocr']})"),
+            ("starred", f"生词本 ({counts['starred']})"),
+            ("ocr", f"截图 OCR ({counts['ocr']})"),
         )
         for index, (key, text) in enumerate(pill_labels):
-            pill = make_pill_button(text, checked=(key == "all"), parent=left)
+            icon_kind = "star_filled" if key == "starred" else "frame" if key == "ocr" else ""
+            pill = make_pill_button(text, icon_kind=icon_kind, checked=(key == "all"), parent=left)
             pill.setObjectName(f"FilterPill_{key}")
             pill.setCursor(Qt.PointingHandCursor)
             pill.clicked.connect(
@@ -753,17 +797,27 @@ QLabel#HistoryStatus {{
                       else theme.WARM_ACCENT_PALE if resolved == "light"
                       else P["pill_bg"])
                 fg = theme.WARM_ACCENT_DARK
+                border = theme.WARM_ACCENT_BORDER if checked else "transparent"
+                pill.setIcon(icons.create_line_icon("star_filled", theme.WARM_ACCENT, 13))
             elif checked:
                 bg = P["brand_green_soft"]
                 fg = P["brand_green_deep"]
+                border = P["brand_green_border"]
+                if key == "ocr":
+                    pill.setIcon(icons.create_line_icon("frame", P["brand_green_deep"], 13))
             else:
                 bg = P["pill_bg"]
                 fg = P["secondary"]
+                border = "transparent"
+                if key == "ocr":
+                    pill.setIcon(icons.create_line_icon("frame", P["secondary"], 13))
             pill.setStyleSheet(
                 f"QPushButton {{ background-color: {bg}; color: {fg}; "
-                f"border: none; border-radius: {theme.RADIUS_PILL}px; "
-                f"padding: 6px 14px; font-size: {theme.FS_BADGE}px; "
+                f"border: 1px solid {border}; border-radius: {theme.RADIUS_PILL}px; "
+                f"padding: 5px 13px; font-size: {theme.FS_BADGE}px; "
                 f"font-weight: {'600' if checked else '500'}; }}"
+                f"QPushButton:hover {{ background-color: {P['brand_green_soft']}; border-color: {P['brand_green_border']}; }}"
+                f"QPushButton:pressed {{ background-color: {P['brand_green_pale']}; padding-top: 6px; padding-bottom: 4px; }}"
             )
 
     def _on_filter_changed(self, key: str) -> None:
@@ -887,8 +941,8 @@ QLabel#HistoryStatus {{
         counts = _record_counts()
         labels = {
             "all": f"全部 ({counts['all']})",
-            "starred": f"★ 生词本 ({counts['starred']})",
-            "ocr": f"截图 ({counts['ocr']})",
+            "starred": f"生词本 ({counts['starred']})",
+            "ocr": f"截图 OCR ({counts['ocr']})",
         }
         for key, pill in self._filter_pills.items():
             if key in labels:
