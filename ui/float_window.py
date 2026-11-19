@@ -504,6 +504,14 @@ class FloatResultWindow(QWidget):
         self._drag_pos = None
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self._auto_hide_after_result = False
+            self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.WindowDeactivate:
             if getattr(self, "_auto_hide_after_result", False) and QApplication.activePopupWidget() is None:
@@ -565,8 +573,18 @@ class FloatResultWindow(QWidget):
         try:
             import ctypes
             hwnd = int(self.winId())
-            ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+            fore_hwnd = user32.GetForegroundWindow()
+            fore_thread = user32.GetWindowThreadProcessId(fore_hwnd, None)
+            cur_thread = kernel32.GetCurrentThreadId()
+            if fore_thread and fore_thread != cur_thread:
+                user32.AttachThreadInput(cur_thread, fore_thread, True)
+                user32.SetForegroundWindow(hwnd)
+                user32.AttachThreadInput(cur_thread, fore_thread, False)
+            else:
+                user32.SetForegroundWindow(hwnd)
         except Exception as e:
             _log_debug("FLOAT", f"SetWindowPos/SetForegroundWindow failed: {e}")
         # 译文已完整弹出：本轮结果允许失焦自动隐藏（见 changeEvent）。
