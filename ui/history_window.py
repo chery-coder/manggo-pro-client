@@ -25,7 +25,7 @@ import io
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import Qt, QSize, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -509,6 +509,7 @@ class HistoryWindow(QWidget):
         self._init_ui()
         self.refresh_data()
         theme.register_theme_window(self)
+        theme.enable_window_shadow(self)
 
     # ------------------------------------------------------------------
     # 样式：公共骨架 + 本窗口 objectName 规则（浅深同源）
@@ -633,7 +634,7 @@ QLabel#HistoryStatus {{
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         layout.addWidget(self.title_bar, 0)
 
@@ -918,6 +919,15 @@ QLabel#HistoryStatus {{
         if self._learning_dialog is not None:
             self._learning_dialog.on_theme_changed(resolved)
         self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isMaximized():
+            painter = QPainter(self)
+            border_color = theme.window_border_color(getattr(self, "_mode", "light"))
+            painter.setPen(border_color)
+            painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
 
     def on_app_state_changed(self) -> None:
         self.title_bar.refresh_status()

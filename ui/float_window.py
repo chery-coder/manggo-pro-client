@@ -204,13 +204,13 @@ class FloatResultWindow(QWidget):
             QFrame#FloatCard {{
                 background-color: {theme.SURFACE};
                 border-radius: {theme.RADIUS_CARD_LARGE}px;
-                border: {theme.HAIRLINE_WIDTH}px solid {theme.BORDER};
+                border: 1px solid {theme.WINDOW_BORDER_LIGHT};
             }}
         """)
         shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(12)
-        shadow.setColor(QColor(0, 0, 0, 30))
-        shadow.setOffset(0, 2)
+        shadow.setBlurRadius(16)
+        shadow.setColor(QColor(0, 0, 0, 45))
+        shadow.setOffset(0, 3)
         self.card.setGraphicsEffect(shadow)
 
         card_layout = QVBoxLayout(self.card)

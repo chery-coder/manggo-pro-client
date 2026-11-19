@@ -85,6 +85,10 @@ SURFACE_MUTED = "#F7F7F8"
 SURFACE_GRAY = "#F7F7F8"
 APP_BG = "#FFFFFF"
 
+# 窗口外轮廓边框：浅色采用清晰 Slate-300 (#CBD5E1) 确保纯白背景下轮廓分明；深色采用 #383A49
+WINDOW_BORDER_LIGHT = "#CBD5E1"
+WINDOW_BORDER_DARK = "#383A49"
+
 PAPER = "#FFFFFF"
 WARM_GRAY = "#8A857C"
 WARM_FAINT = "#8A857C"
@@ -231,6 +235,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "surface": "#FFFFFF",
         "surface_muted": "#F7F7F8",
         "border": "#ECECEE",
+        "window_border": WINDOW_BORDER_LIGHT,
         "ink": "#232120",
         "secondary": "#8A857C",
         "brand_green": BRAND_GREEN,
@@ -271,6 +276,7 @@ PALETTES: dict[str, dict[str, str]] = {
         "surface": "#1B1C26",
         "surface_muted": "#232531",
         "border": "rgba(255, 255, 255, 0.08)",
+        "window_border": WINDOW_BORDER_DARK,
         "ink": "#E8E9EC",
         "secondary": "#9A9BA6",
         "brand_green": "#4ADE80",
@@ -1414,3 +1420,58 @@ def system_prefers_dark() -> bool:
         return scheme == Qt.ColorScheme.Dark
     except Exception:
         return False
+
+
+def window_border_color(mode: str | None = None):
+    """返回窗口外轮廓边框 QColor 对象。"""
+    from PySide6.QtGui import QColor
+
+    m = mode or current_mode()
+    hex_or_str = PALETTES.get(m, PALETTES["light"]).get("window_border", WINDOW_BORDER_LIGHT)
+    return QColor(hex_or_str)
+
+
+def enable_window_shadow(window: Any) -> None:
+    """为无边框窗口启用 Windows DWM 原生投影与圆角。
+
+    在 Windows 平台下，无边框窗口默认失去 DWM 投影与系统级视觉层次。
+    通过调用 dwmapi.DwmExtendFrameIntoClientArea 扩展 1px 边距，
+    触发 DWM 渲染系统阴影；若在 Windows 11 上同时请求系统圆角。
+    非 Windows 或调用失败时静默忽略，不影响窗口正常显示。
+    """
+    import sys
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import c_int, byref, Structure, sizeof
+
+        class MARGINS(Structure):
+            _fields_ = [
+                ("cxLeftWidth", c_int),
+                ("cxRightWidth", c_int),
+                ("cyTopHeight", c_int),
+                ("cyBottomHeight", c_int),
+            ]
+
+        hwnd = int(window.winId())
+        if not hwnd:
+            return
+
+        dwmapi = ctypes.windll.dwmapi
+
+        # 1. 扩展 1px 边框以启用 DWM 投影
+        margins = MARGINS(1, 1, 1, 1)
+        dwmapi.DwmExtendFrameIntoClientArea(hwnd, byref(margins))
+
+        # 2. Windows 11 圆角偏好 (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
+        DWMWA_WINDOW_CORNER_PREFERENCE = 33
+        DWMWCP_ROUND = c_int(2)
+        dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            byref(DWMWCP_ROUND),
+            sizeof(DWMWCP_ROUND),
+        )
+    except Exception:
+        pass

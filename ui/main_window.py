@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit,
     QPushButton, QComboBox, QFrame, QSplitter,
 )
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtGui import QFont, QTextCursor, QPainter
 import pyperclip
 
 from core.platform import IS_MAC
@@ -119,6 +119,7 @@ class MainWindow(QWidget):
         self._apply_icon_colors(self._mode)
         self._setup_default_language()
         theme.register_theme_window(self)
+        theme.enable_window_shadow(self)
 
     # ------------------------------------------------------------------
     # 样式：公共骨架 + 本窗口独有的 objectName 规则（浅深同源）
@@ -197,7 +198,7 @@ QLabel#StatusBarText {{
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setContentsMargins(1, 1, 1, 1)
         main_layout.setSpacing(0)
         # 根布局第 0 行：自绘标题栏（无边框窗口的等价拖拽/最小化/关闭）。
         main_layout.addWidget(self.title_bar, 0)
@@ -576,6 +577,15 @@ QLabel#StatusBarText {{
         self._apply_vocabulary(resolved)
         self._apply_dark_readability(resolved)
         self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isMaximized():
+            painter = QPainter(self)
+            border_color = theme.window_border_color(getattr(self, "_mode", "light"))
+            painter.setPen(border_color)
+            painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
 
     def _apply_dark_readability(self, mode: str) -> None:
         """K03/K04 深色专用可读性覆写；浅色清空行内样式交还公共 QSS。
