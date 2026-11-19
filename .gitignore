@@ -10,8 +10,13 @@ config.json
 .venv-build/
 build/
 dist-*/
+dist/
+dist_new/
 installer-out/
 release-assets/
+release-*/
+mac-arm64/
+mac-intel/
 
 # 本地打包产物：有时会顺手在仓库根打包，别误提交
 ManggoProClient-*.zip
