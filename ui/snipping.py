@@ -97,23 +97,29 @@ class SnippingWidget(QWidget):
         self._drag_mode = ""
         self.setCursor(Qt.CrossCursor)
 
-        if IS_MAC:
-            # 不用原生全屏：它会新建 Space，遮罩关闭后应用会被留在
-            # 空黑 Space 里（实测 OCR 完成后关掉结果窗、应用黑屏）。
-            # 无边框置顶窗 + 已设好的全屏几何足够铺满屏幕。
-            self.setWindowState(Qt.WindowNoState)
-        else:
-            self.setWindowState(Qt.WindowFullScreen)
+        # 虚拟桌面多屏全覆盖：无边框置顶窗口（Frameless + TopMost + Tool）。
+        # 绝不使用 Qt.WindowFullScreen：操作系统原生全屏机制会强行把窗口收缩并锚定到单个物理屏幕，
+        # 导致双屏/多屏环境下首次截图遮罩只覆盖主屏幕。
+        self.setWindowState(Qt.WindowNoState)
+        self.setGeometry(total_rect)
         self.show()
+        self.setGeometry(total_rect)
         self.raise_()
         self.activateWindow()
-        try:
-            import ctypes
-            hwnd = int(self.winId())
-            ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-        except Exception as e:
-            _log_debug("SNIPPING", f"SetWindowPos/SetForegroundWindow failed: {e}")
+        if IS_WINDOWS:
+            try:
+                import ctypes
+                hwnd = int(self.winId())
+                # 显式向 Windows 锁定虚拟桌面总尺寸与全屏置顶，双屏 100% 同步完全覆盖
+                ctypes.windll.user32.SetWindowPos(
+                    hwnd, -1,
+                    total_rect.x(), total_rect.y(),
+                    total_rect.width(), total_rect.height(),
+                    0x0040  # SWP_SHOWWINDOW
+                )
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+            except Exception as e:
+                _log_debug("SNIPPING", f"SetWindowPos/SetForegroundWindow failed: {e}")
 
     def _grab_is_blank(self):
         """抓到的图是否为空/全黑（macOS 无屏幕录制权限时的典型产物）。"""
