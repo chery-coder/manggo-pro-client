@@ -1239,6 +1239,7 @@ class SettingsWindow(QWidget):
         self._theme_ui_ready = True
 
         theme.register_theme_window(self)
+        theme.enable_window_shadow(self)
 
         # 在线更新状态（静默备包流程，见 _handle_release 起的方法组）。
         self._update_worker = None
@@ -1408,7 +1409,7 @@ QLabel#AppName {{
     # ------------------------------------------------------------------
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setContentsMargins(1, 1, 1, 1)
         root_layout.setSpacing(0)
         # 第 0 行：自绘标题栏（无边框窗口的拖拽 / 最小化 / 关闭）。
         root_layout.addWidget(self.title_bar, 0)
@@ -1636,6 +1637,15 @@ QLabel#AppName {{
             widget.apply_mode(resolved)
         self._apply_inline_theme(resolved)
         self.style().polish(self)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isMaximized():
+            painter = QPainter(self)
+            border_color = theme.window_border_color(getattr(self, "_mode", "light"))
+            painter.setPen(border_color)
+            painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
 
     def _apply_inline_theme(self, mode: str) -> None:
         """刷新窗口内少量行内样式的文字颜色（浅深都要可读）。"""
