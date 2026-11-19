@@ -68,18 +68,23 @@ _PILL_QSS = f"""
 QPushButton {{
     background-color: {theme.SURFACE_MUTED};
     color: {theme.SECONDARY};
-    border: none;
+    border: 1px solid {theme.BORDER};
     border-radius: {theme.RADIUS_PILL}px;
     padding: 4px 12px;
     font-size: {theme.FS_BADGE}px;
+    font-weight: 500;
 }}
 QPushButton:hover {{
     background-color: {theme.BRAND_GREEN_SOFT};
     color: {theme.BRAND_GREEN_DEEP};
+    border-color: {theme.BRAND_GREEN_BORDER};
 }}
 QPushButton:pressed {{
     background-color: {theme.BRAND_GREEN_PALE};
-    color: {theme.BRAND_GREEN_DEEP};
+    color: {theme.BRAND_GREEN_DARK};
+    border-color: {theme.BRAND_GREEN};
+    padding-top: 5px;
+    padding-bottom: 3px;
 }}
 """
 
@@ -212,7 +217,7 @@ class FloatResultWindow(QWidget):
         card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(8)
 
-        # 1. 标题行：橙 ✦ 图标 +「划词翻译」+ 语言方向 + 关闭
+        # 1. 标题行：精密矢量 ✦ 图标 +「划词翻译」+ 来源胶囊 + 置顶固定 + 关闭
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
         lbl_title_icon = QLabel(self.card)
@@ -222,30 +227,48 @@ class FloatResultWindow(QWidget):
         lbl_title_icon.setFixedSize(14, 14)
         top_bar.addWidget(lbl_title_icon)
 
-        self.lbl_title = QLabel("划词翻译", self.card)
+        self.lbl_title = QLabel("Manggo 划词翻译", self.card)
         self.lbl_title.setStyleSheet(
             f"color: {theme.INK}; font-size: {theme.FS_HEAD}px; "
             "font-weight: 700; background: transparent; border: none;"
         )
         top_bar.addWidget(self.lbl_title)
-        top_bar.addStretch(1)
 
-        self.lbl_lang = QLabel("英语 → 中文", self.card)
+        self.lbl_lang = QLabel("划选来源", self.card)
         self.lbl_lang.setStyleSheet(
-            f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; background: transparent;"
+            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
+            f"border: 1px solid {theme.BRAND_GREEN_BORDER}; border-radius: 8px; "
+            f"padding: 1px 7px; font-size: 11px; font-weight: 600;"
         )
         top_bar.addWidget(self.lbl_lang)
+        top_bar.addStretch(1)
+
+        self._pinned = False
+        self.btn_pin = QPushButton(self.card)
+        self.btn_pin.setIcon(create_line_icon("pin", theme.SECONDARY, 12))
+        self.btn_pin.setIconSize(QSize(12, 12))
+        self.btn_pin.setFixedSize(22, 22)
+        self.btn_pin.setToolTip("固定窗口（不自动隐藏）")
+        self.btn_pin.setCursor(Qt.PointingHandCursor)
+        self.btn_pin.setStyleSheet(
+            f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 11px; }}"
+            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; border-color: {theme.BORDER}; }}"
+            f"QPushButton:pressed {{ background-color: {theme.BORDER}; }}"
+        )
+        self.btn_pin.clicked.connect(self._toggle_pin)
+        top_bar.addWidget(self.btn_pin)
 
         btn_close = QPushButton(self.card)
         btn_close.setIcon(create_line_icon("close", theme.SECONDARY, 12))
         btn_close.setIconSize(QSize(12, 12))
-        btn_close.setFixedSize(20, 20)
+        btn_close.setFixedSize(22, 22)
         btn_close.setFlat(True)
-        btn_close.setToolTip("关闭")
+        btn_close.setToolTip("关闭 (Esc)")
         btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.setStyleSheet(
-            f"QPushButton {{ border: none; background: transparent; border-radius: 10px; }}"
-            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; }}"
+            f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 11px; }}"
+            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; border-color: {theme.BORDER}; }}"
+            f"QPushButton:pressed {{ background-color: {theme.BORDER}; }}"
         )
         btn_close.clicked.connect(self.hide)
         top_bar.addWidget(btn_close)
@@ -444,6 +467,19 @@ class FloatResultWindow(QWidget):
         else:
             btn.setProperty("_orig_text", btn.text())
         btn.setText(text)
+        if "已复制" in text:
+            btn.setIcon(create_line_icon("check", theme.BRAND_GREEN, 12))
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {theme.BRAND_GREEN_SOFT};
+                    color: {theme.BRAND_GREEN_DEEP};
+                    border: 1px solid {theme.BRAND_GREEN_BORDER};
+                    border-radius: {theme.RADIUS_PILL}px;
+                    padding: 4px 12px;
+                    font-size: {theme.FS_BADGE}px;
+                    font-weight: 600;
+                }}
+            """)
         timer = QTimer(self)
         timer.setSingleShot(True)
         timer.timeout.connect(lambda: self._unflash(btn))
@@ -455,6 +491,9 @@ class FloatResultWindow(QWidget):
         orig = btn.property("_orig_text")
         if orig:
             btn.setText(orig)
+        if btn is getattr(self, "btn_copy_tgt", None):
+            btn.setIcon(create_line_icon("copy", theme.SECONDARY, 12))
+            btn.setStyleSheet(_PILL_QSS)
 
     def _on_copy(self, btn, text):
         try:
@@ -472,6 +511,18 @@ class FloatResultWindow(QWidget):
         self._speaking_btn = btn
         btn.setProperty("_orig_text", btn.text())
         btn.setText("朗读中…")
+        btn.setIcon(create_line_icon("speaker", theme.BRAND_GREEN, 12))
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {theme.BRAND_GREEN_SOFT};
+                color: {theme.BRAND_GREEN_DEEP};
+                border: 1px solid {theme.BRAND_GREEN_BORDER};
+                border-radius: {theme.RADIUS_PILL}px;
+                padding: 4px 12px;
+                font-size: {theme.FS_BADGE}px;
+                font-weight: 600;
+            }}
+        """)
         tts_player.speak(text, on_done=lambda: self._speak_done.emit())
 
     def _on_speak_done(self):
@@ -480,6 +531,8 @@ class FloatResultWindow(QWidget):
             orig = btn.property("_orig_text")
             if orig:
                 btn.setText(orig)
+            btn.setIcon(create_line_icon("speaker", theme.SECONDARY, 12))
+            btn.setStyleSheet(_PILL_QSS)
 
     # 无边框窗口的拖动：按住标题行或卡片空白处拖动；点在文本框
     # （要选文字）和按钮上不触发拖动，避免跟选词、复制抢鼠标。
@@ -514,7 +567,7 @@ class FloatResultWindow(QWidget):
 
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.WindowDeactivate:
-            if getattr(self, "_auto_hide_after_result", False) and QApplication.activePopupWidget() is None:
+            if not getattr(self, "_pinned", False) and getattr(self, "_auto_hide_after_result", False) and QApplication.activePopupWidget() is None:
                 self._auto_hide_after_result = False
                 self.hide()
         return super().event(event)
@@ -529,6 +582,7 @@ class FloatResultWindow(QWidget):
             (event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow())
         )
         if is_deactivated \
+                and not getattr(self, "_pinned", False) \
                 and getattr(self, "_auto_hide_after_result", False) \
                 and QApplication.activePopupWidget() is None:
             self._auto_hide_after_result = False
@@ -601,12 +655,51 @@ class FloatResultWindow(QWidget):
         self.btn_star.setIcon(create_line_icon(
             "star_filled" if self.is_starred else "star_outline", color, 12
         ))
-        self.btn_star.setStyleSheet(_PILL_QSS)
+        if self.is_starred:
+            self.btn_star.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {theme.WARM_ACCENT_SOFT_BG};
+                    color: {theme.WARM_ACCENT};
+                    border: 1px solid {theme.WARM_ACCENT_BORDER};
+                    border-radius: {theme.RADIUS_PILL}px;
+                    padding: 4px 12px;
+                    font-size: {theme.FS_BADGE}px;
+                    font-weight: 600;
+                }}
+                QPushButton:hover {{
+                    background-color: {theme.WARM_ACCENT_PALE};
+                    border-color: {theme.WARM_ACCENT};
+                }}
+                QPushButton:pressed {{
+                    background-color: {theme.WARM_ACCENT_BORDER};
+                    padding-top: 5px;
+                    padding-bottom: 3px;
+                }}
+            """)
+        else:
+            self.btn_star.setStyleSheet(_PILL_QSS)
 
     def _toggle_star(self):
         if self.current_record_id > 0:
             self.is_starred = db.toggle_star(self.current_record_id)
             self._refresh_star()
+
+    def _toggle_pin(self):
+        self._pinned = not getattr(self, "_pinned", False)
+        if self._pinned:
+            self.btn_pin.setIcon(create_line_icon("pin", theme.BRAND_GREEN, 12))
+            self.btn_pin.setToolTip("取消固定")
+            self.btn_pin.setStyleSheet(
+                f"QPushButton {{ border: 1px solid {theme.BRAND_GREEN_BORDER}; background-color: {theme.BRAND_GREEN_SOFT}; border-radius: 11px; }}"
+            )
+        else:
+            self.btn_pin.setIcon(create_line_icon("pin", theme.SECONDARY, 12))
+            self.btn_pin.setToolTip("固定窗口（不自动隐藏）")
+            self.btn_pin.setStyleSheet(
+                f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 11px; }}"
+                f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; border-color: {theme.BORDER}; }}"
+                f"QPushButton:pressed {{ background-color: {theme.BORDER}; }}"
+            )
 
     # ---- T04：语速 / 重播 / 词卡 / 润色对比 / 流式 / 元信息 ----
     def _current_rate(self) -> str:

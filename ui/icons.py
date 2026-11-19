@@ -383,6 +383,53 @@ def _draw_plus(p: QPainter, s: float) -> None:
     _line(p, s, 0.2, 0.5, 0.8, 0.5)
 
 
+def _draw_pin(p: QPainter, s: float) -> None:
+    """精密图钉：顶部圆帽 + 针脚。"""
+    _line(p, s, 0.32, 0.22, 0.68, 0.22)
+    _poly(p, s, [(0.4, 0.22), (0.44, 0.46), (0.34, 0.54), (0.66, 0.54), (0.56, 0.46), (0.6, 0.22)])
+    _line(p, s, 0.5, 0.54, 0.5, 0.82)
+
+
+def _draw_external_link(p: QPainter, s: float) -> None:
+    """外部链接 ↗：窗口与斜箭头。"""
+    _poly(p, s, [(0.46, 0.22), (0.22, 0.22), (0.22, 0.78), (0.78, 0.78), (0.78, 0.54)])
+    _line(p, s, 0.48, 0.52, 0.78, 0.22)
+    _poly(p, s, [(0.56, 0.22), (0.78, 0.22), (0.78, 0.44)])
+
+
+def _draw_brand_deepseek(p: QPainter, s: float) -> None:
+    """DeepSeek 智能流体几何晶体。"""
+    _poly(p, s, [(0.2, 0.55), (0.35, 0.25), (0.65, 0.25), (0.8, 0.5), (0.6, 0.75), (0.35, 0.75)], close=True)
+    _line(p, s, 0.42, 0.38, 0.42, 0.62)
+    _line(p, s, 0.42, 0.5, 0.58, 0.5)
+
+
+def _draw_brand_openai(p: QPainter, s: float) -> None:
+    """OpenAI 几何六边形螺旋。"""
+    _circle(p, s, 0.5, 0.5, 0.34)
+    _circle(p, s, 0.5, 0.5, 0.16)
+    for i in range(6):
+        ang = math.radians(i * 60)
+        _line(p, s, 0.5 + 0.16 * math.cos(ang), 0.5 + 0.16 * math.sin(ang),
+              0.5 + 0.34 * math.cos(ang + 0.5), 0.5 + 0.34 * math.sin(ang + 0.5))
+
+
+def _draw_brand_qwen(p: QPainter, s: float) -> None:
+    """通义千问双星菱形晶格。"""
+    _poly(p, s, [(0.5, 0.16), (0.84, 0.5), (0.5, 0.84), (0.16, 0.5)], close=True)
+    _circle(p, s, 0.5, 0.5, 0.12)
+
+
+def _draw_brand_ollama(p: QPainter, s: float) -> None:
+    """本地离线/Ollama 智能芯片。"""
+    _rect(p, s, 0.22, 0.28, 0.78, 0.72)
+    _line(p, s, 0.36, 0.18, 0.36, 0.28)
+    _line(p, s, 0.64, 0.18, 0.64, 0.28)
+    _circle(p, s, 0.38, 0.46, 0.05)
+    _circle(p, s, 0.62, 0.46, 0.05)
+    _line(p, s, 0.42, 0.6, 0.58, 0.6)
+
+
 _DRAWERS: dict[str, Callable[[QPainter, float], None]] = {
     "globe": _draw_globe,
     "language": _draw_globe,
@@ -426,6 +473,12 @@ _DRAWERS: dict[str, Callable[[QPainter, float], None]] = {
     "eye": _draw_eye,
     "link": _draw_link,
     "plus": _draw_plus,
+    "pin": _draw_pin,
+    "external_link": _draw_external_link,
+    "brand_deepseek": _draw_brand_deepseek,
+    "brand_openai": _draw_brand_openai,
+    "brand_qwen": _draw_brand_qwen,
+    "brand_ollama": _draw_brand_ollama,
 }
 
 # 别名：兼容施工图与下游可能使用的同义 kind，避免 KeyError。
@@ -433,6 +486,13 @@ _ALIASES: dict[str, str] = {
     "star": "star_filled",
     "star_empty": "star_outline",
     "star_off": "star_outline",
+    "pin_on": "pin",
+    "pin_off": "pin",
+    "external": "external_link",
+    "deepseek": "brand_deepseek",
+    "openai": "brand_openai",
+    "qwen": "brand_qwen",
+    "ollama": "brand_ollama",
     "recent": "clock",
     "time": "clock",
     "vocabulary": "book",
