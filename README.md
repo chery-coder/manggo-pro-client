@@ -6,9 +6,9 @@
 
 **桌面全功能翻译与听写工作台**
 
-中文 | [English](README_EN.md) | [在线介绍页](https://programmerguohuajing.github.io/manggo-pro-client/)
+中文 | [English](README_EN.md) | [在线介绍页](https://chery-coder.github.io/manggo-pro-client/)
 
-[![Tests](https://github.com/programmerguohuajing/manggo-pro-client/actions/workflows/test.yml/badge.svg)](https://github.com/programmerguohuajing/manggo-pro-client/actions/workflows/test.yml)
+[![Tests](https://github.com/chery-coder/manggo-pro-client/actions/workflows/test.yml/badge.svg)](https://github.com/chery-coder/manggo-pro-client/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/desktop-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 ![Python](https://img.shields.io/badge/python-3.12-3776ab)
@@ -71,7 +71,7 @@
 
 ## 🚀 下载与安装
 
-到 [Releases](https://github.com/programmerguohuajing/manggo-pro-client/releases) 页下载对应平台的包：
+到 [Releases](https://github.com/chery-coder/manggo-pro-client/releases) 页下载对应平台的包：
 
 | 平台 | 文件 | 说明 |
 | :--- | :--- | :--- |
@@ -146,7 +146,7 @@ node extension/build.mjs        # 一次产出全部目标（含可分发的 zip
 
 | 平台 | 状态 |
 | :--- | :--- |
-| Android | 六屏界面已完成；**三连空格翻译输入法**（`InputMethodService`）已实现；CI 滚动发布 APK（[`android-latest`](https://github.com/programmerguohuajing/manggo-pro-client/releases/tag/android-latest)）。 |
+| Android | 六屏界面已完成；**三连空格翻译输入法**（`InputMethodService`）已实现；CI 滚动发布 APK（[`android-latest`](https://github.com/chery-coder/manggo-pro-client/releases/tag/android-latest)）。 |
 | iOS | 六屏界面已完成；CI 产出未签名 IPA（`ios-latest`，需自行重签或用 Sideloadly 安装）；键盘扩展待实现。 |
 | HarmonyOS NEXT | ArkTS / ArkUI 原生客户端，六屏与输入法扩展已落地；出包为三条路径——**自备 Linux 主机跑 [`tools/ci/build-hap-linux.sh`](tools/ci/build-hap-linux.sh)（推荐，当前主用）**、Gitee Go 云端（[`.workflow/harmony-hap.yml`](.workflow/harmony-hap.yml)，备选）、本地 DevEco Studio（首编译核对）；另保留 GitHub Actions（[`harmony.yml`](.github/workflows/harmony.yml)，账号恢复后可用）。配齐签名变量为已签名包，否则为未签名 HAP（不可装真机）。 |
 

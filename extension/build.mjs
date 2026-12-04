@@ -70,7 +70,7 @@ function baseManifest() {
     version: VERSION,
     description: '划词翻译、输入框三连空格就地转译；可复用 Manggo Pro 桌面端翻译通道与生词本。',
     author: 'Manggo Pro Client',
-    homepage_url: 'https://github.com/programmerguohuajing/manggo-pro-client',
+    homepage_url: 'https://github.com/chery-coder/manggo-pro-client',
     icons: Object.fromEntries(ICONS.map((size) => [size.replace('.png', ''), `icons/${size}`])),
     permissions: ['storage', 'activeTab', 'contextMenus', 'clipboardWrite'],
     content_scripts: [{
@@ -112,7 +112,7 @@ function firefoxManifest(mv3) {
     optional_permissions: ['*://*/*'],
     browser_specific_settings: {
       gecko: {
-        id: 'manggo-pro@programmerguohuajing.github.io',
+        id: 'manggo-pro@chery-coder.github.io',
         strict_min_version: mv3 ? '121.0' : '78.0'
       }
     },

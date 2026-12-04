@@ -419,11 +419,11 @@ class ReleaseNotesToHtmlTest(unittest.TestCase):
 
     def test_bold_and_compare_link(self):
         out = updater.release_notes_to_html(
-            "**Full Changelog**: https://github.com/programmerguohuajing/manggo-pro-client/compare/v1.0.20...v1.0.21"
+            "**Full Changelog**: https://github.com/chery-coder/manggo-pro-client/compare/v1.0.20...v1.0.21"
         )
         self.assertIn("<b>Full Changelog</b>", out)
         self.assertIn(
-            '<a href="https://github.com/programmerguohuajing/manggo-pro-client/compare/v1.0.20...v1.0.21">查看完整更新日志</a>',
+            '<a href="https://github.com/chery-coder/manggo-pro-client/compare/v1.0.20...v1.0.21">查看完整更新日志</a>',
             out,
         )
         self.assertNotIn("**", out)
