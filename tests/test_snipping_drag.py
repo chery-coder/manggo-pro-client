@@ -16,9 +16,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect
-from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication
+try:
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+except ModuleNotFoundError as exc:
+    raise unittest.SkipTest(f"PySide6 unavailable: {exc}")
 
 _APP = QApplication.instance() or QApplication([])
 

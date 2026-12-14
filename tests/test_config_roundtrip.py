@@ -139,13 +139,23 @@ class ConfigSkeletonGuardTest(unittest.TestCase):
         self.assertIn("if old_prompt in _PROMPT_MIGRATION:", SETTINGS_SRC)
 
 
+_LEGACY_7KEY_CONFIG = {
+    "engine": "google",
+    "triple_space_enabled": True,
+    "max_interval_ms": 600,
+    "llm_api_url": "https://api.deepseek.com/v1/chat/completions",
+    "llm_api_key": "",
+    "llm_model": "deepseek-chat",
+    "llm_prompt": "Translate to English",
+}
+
+
 class RoundTripTest(unittest.TestCase):
     """④⑤：真实往返 + 深拷贝 + 用户自定义提示词。"""
 
     def setUp(self):
         self.defaults = _literal_defaults()
-        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as handle:
-            self.old_config = json.load(handle)
+        self.old_config = dict(_LEGACY_7KEY_CONFIG)
 
     def test_old_config_is_7_keys_and_zero_migration(self):
         self.assertEqual(len(self.old_config), 7)

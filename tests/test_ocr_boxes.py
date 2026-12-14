@@ -16,8 +16,11 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import numpy as np
-from PIL import Image
+try:
+    import numpy as np
+    from PIL import Image
+except ModuleNotFoundError as exc:
+    raise unittest.SkipTest(f"OCR test dependency unavailable: {exc}")
 
 from core import ocr
 from core.offline_backend import ModelNotInstalledError

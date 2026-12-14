@@ -13,7 +13,7 @@ SRC = open(os.path.join(ROOT, "ui", "settings_window.py"), encoding="utf-8").rea
 
 class CheckUpdateButtonTest(unittest.TestCase):
     def test_button_has_bordered_class(self):
-        idx = SRC.index('btn_check_update = QPushButton("检查更新")')
+        idx = SRC.index('btn_check_update = QPushButton("检查更新"')
         after = SRC[idx:idx + 400]
         self.assertIn('btn_check_update.setProperty("class", "SecondaryBtn")', after)
 
