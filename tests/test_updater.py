@@ -505,14 +505,16 @@ class SplitVolumeTest(unittest.TestCase):
 
     def test_select_split_asset_for_portable(self):
         release = self._release([self.ZIP + ".part.aa", self.ZIP + ".part.ab"])
-        split = updater.select_split_asset(release, channel="便携版")
+        with mock.patch.object(updater.sys, "platform", "win32"):
+            split = updater.select_split_asset(release, channel="便携版")
         self.assertIsNotNone(split)
         self.assertEqual(split["name"], self.ZIP)
         self.assertEqual(len(split["parts"]), 2)
 
     def test_no_split_asset_returns_none(self):
         release = self._release(["ManggoProClient-Setup.exe"])
-        self.assertIsNone(updater.select_split_asset(release, channel="便携版"))
+        with mock.patch.object(updater.sys, "platform", "win32"):
+            self.assertIsNone(updater.select_split_asset(release, channel="便携版"))
 
     def test_merge_and_verify_success(self):
         import hashlib
@@ -644,7 +646,8 @@ class SplitVolumeTest(unittest.TestCase):
             f"{self.BASE}/{self.TAG}/SHA256SUMS": sums.encode("utf-8"),
         }
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(updater, "update_cache_dir", return_value=tmp), \
+            with mock.patch.object(updater.sys, "platform", "win32"), \
+                mock.patch.object(updater, "update_cache_dir", return_value=tmp), \
                 mock.patch("core.version.get_channel", return_value="便携版"), \
                 mock.patch(
                     "urllib.request.urlopen", side_effect=self._fake_urlopen(mapping)
