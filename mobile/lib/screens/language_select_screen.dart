@@ -121,6 +121,8 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
                     child: TextField(
                       controller: _controller,
                       textInputAction: TextInputAction.search,
+                      keyboardAppearance:
+                          isDark ? Brightness.dark : Brightness.light,
                       onChanged: (v) => setState(() => _query = v),
                       style: const TextStyle(fontSize: 14),
                       decoration: const InputDecoration(
@@ -154,6 +156,8 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
                             TextStyle(color: Color(0xFF8A9099), fontSize: 13)),
                   )
                 : ListView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (common.isNotEmpty) ...[
                         _section('常用'),

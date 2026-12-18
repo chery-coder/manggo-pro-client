@@ -42,14 +42,20 @@ class TranslateSeed {
   });
 }
 
-class _TranslateScreenState extends State<TranslateScreen> {
+class _TranslateScreenState extends State<TranslateScreen>
+    with WidgetsBindingObserver {
   late Language _src = AppSettings.defaultFromLang.value;
   late Language _dst = AppSettings.defaultToLang.value;
   final _srcController = TextEditingController();
   String _dstText = '';
   bool _translating = false;
   bool _listening = false;
+  bool _pipActive = false;
   bool _spaceGuard = false;
+
+  /// 剪贴板轻探测：记录最近一次已处理的 changeCount，避免重复提示
+  int? _lastClipboardChangeCount;
+  bool _showClipboardPrompt = false;
 
   /// 上次翻译的错误信息；非空时译文卡显示错误而不是空白
   String? _dstErr;
@@ -65,26 +71,128 @@ class _TranslateScreenState extends State<TranslateScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _srcController.addListener(_onInputChanged);
     VocabStore.entries.addListener(_onStoreChanged);
     AppSettings.defaultFromLang.addListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.addListener(_onDefaultLangChanged);
+    AppSettings.pipAutoTranslate.addListener(_syncPipOptions);
     widget.seed?.addListener(_applySeed);
+
+    PlatformService.setPipCallbacks(
+      onState: (active) {
+        if (!mounted) return;
+        setState(() => _pipActive = active);
+      },
+      onTranslated: (src, dst, fromCode, toCode) {
+        HistoryStore.add(
+          src: src,
+          dst: dst,
+          fromCode: fromCode,
+          toCode: toCode,
+        );
+      },
+    );
+    _captureInitialClipboardCount();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_listening) {
       PlatformService.stopSpeechRecognition();
     }
     PlatformService.clearSpeechCallbacks();
+    PlatformService.clearPipCallbacks();
     widget.seed?.removeListener(_applySeed);
+    AppSettings.pipAutoTranslate.removeListener(_syncPipOptions);
     AppSettings.defaultFromLang.removeListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.removeListener(_onDefaultLangChanged);
     VocabStore.entries.removeListener(_onStoreChanged);
     _srcController.removeListener(_onInputChanged);
     _srcController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkExternalClipboard();
+    }
+  }
+
+  Future<void> _captureInitialClipboardCount() async {
+    final peek = await PlatformService.peekClipboard();
+    if (!mounted || peek == null) return;
+    _lastClipboardChangeCount = peek.changeCount;
+  }
+
+  Future<void> _checkExternalClipboard() async {
+    if (!AppSettings.clipboardTranslateEnabled.value) return;
+    final peek = await PlatformService.peekClipboard();
+    if (!mounted || peek == null) return;
+    if (!peek.hasStrings) return;
+    if (_lastClipboardChangeCount != null &&
+        peek.changeCount == _lastClipboardChangeCount) {
+      return;
+    }
+    _lastClipboardChangeCount = peek.changeCount;
+    setState(() => _showClipboardPrompt = true);
+  }
+
+  Future<void> _translateFromClipboard() async {
+    setState(() => _showClipboardPrompt = false);
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      _toast('剪贴板里没有可翻译的文本');
+      return;
+    }
+    _spaceGuard = true;
+    _srcController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    _tripleSpaceDetector.reset(_srcController.value);
+    _spaceGuard = false;
+    await _translate();
+  }
+
+  void _dismissClipboardPrompt() {
+    setState(() => _showClipboardPrompt = false);
+  }
+
+  void _syncPipOptions() {
+    if (!_pipActive || !mounted) return;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    PlatformService.pipUpdateOptions(
+      isDark: isDark,
+      autoTranslate: AppSettings.pipAutoTranslate.value,
+    );
+  }
+
+  Future<void> _togglePipWindow() async {
+    if (_pipActive) {
+      await PlatformService.pipStop();
+      if (mounted) {
+        setState(() => _pipActive = false);
+        _toast('已关闭悬浮翻译小窗');
+      }
+      return;
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final res = await PlatformService.pipStart(
+      isDark: isDark,
+      autoTranslate: AppSettings.pipAutoTranslate.value,
+    );
+    if (!mounted) return;
+    if (!res.ok) {
+      _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
+      return;
+    }
+    setState(() => _pipActive = true);
+    _toast('悬浮翻译小窗已开启，可切到任意 App 复制后点 ▶ 翻译');
   }
 
   TranslateSeed? _lastSeed;
@@ -183,6 +291,13 @@ class _TranslateScreenState extends State<TranslateScreen> {
         fromCode: fromCode,
         toCode: toCode,
       );
+      if (_pipActive) {
+        PlatformService.pipUpdateText(
+          src: src,
+          dst: r.text!,
+          isDark: Theme.of(context).brightness == Brightness.dark,
+        );
+      }
     } else {
       _toast(r.error ?? '翻译失败');
     }
@@ -312,6 +427,11 @@ class _TranslateScreenState extends State<TranslateScreen> {
       return;
     }
     await Clipboard.setData(ClipboardData(text: text));
+    // 同步自身复制后的 changeCount，避免回到页面时把自己刚复制的内容当成外部剪贴板提醒
+    final peek = await PlatformService.peekClipboard();
+    if (peek != null) {
+      _lastClipboardChangeCount = peek.changeCount;
+    }
     _toast('已复制');
   }
 
@@ -411,6 +531,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
     // 顶部留出状态栏高度，内容可从状态栏下方滚过，由全局渐隐遮罩收边
     final topInset = MediaQuery.of(context).padding.top;
     return SingleChildScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(16, 8 + topInset, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -427,6 +548,14 @@ class _TranslateScreenState extends State<TranslateScreen> {
                       height: 1.2)),
               Row(
                 children: [
+                  _topAction(
+                    _pipActive
+                        ? Icons.picture_in_picture_alt_rounded
+                        : Icons.picture_in_picture_alt_outlined,
+                    tooltip: _pipActive ? '关闭悬浮翻译小窗' : '画中画悬浮翻译小窗',
+                    active: _pipActive,
+                    onTap: _togglePipWindow,
+                  ),
                   _topAction(
                     _listening ? Icons.mic_rounded : Icons.mic_none_rounded,
                     tooltip: _listening ? '停止语音输入' : '语音输入',
@@ -504,6 +633,55 @@ class _TranslateScreenState extends State<TranslateScreen> {
                         size: 18, color: Manggo.accent),
                   ],
                 ),
+              ),
+            ),
+          ],
+          if (_showClipboardPrompt) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1C1E22) : Colors.white,
+                border: Border.all(
+                  color: Manggo.primary.withValues(alpha: 0.45),
+                ),
+                borderRadius: BorderRadius.circular(Manggo.radiusSm),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.content_paste_go_rounded,
+                      size: 18, color: Manggo.primary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '检测到剪贴板有新内容，是否翻译？',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _dismissClipboardPrompt,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('忽略',
+                        style:
+                            TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
+                  ),
+                  const SizedBox(width: 4),
+                  FilledButton(
+                    onPressed: _translateFromClipboard,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Manggo.primary,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('翻译', style: TextStyle(fontSize: 13)),
+                  ),
+                ],
               ),
             ),
           ],

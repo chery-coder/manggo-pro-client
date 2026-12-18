@@ -14,18 +14,32 @@ enum KeyboardTranslator {
 
     // MARK: - 常量
 
-    private static let endpoint = URL(string: "https://translate.googleapis.com/translate_a/single")!
-    private static let timeout: TimeInterval = 12
+    private static let googleEndpoint = URL(string: "https://translate.googleapis.com/translate_a/single")!
+    private static let myMemoryEndpoint = "https://api.mymemory.translated.net/get"
+    private static let timeout: TimeInterval = 5
+    private static let fallbackTimeout: TimeInterval = 4
+    private static let cooldownDuration: TimeInterval = 60
+    private static let myMemoryMaxChars = 450
     /// 单次请求上限，超长按句切分
     private static let chunkLimit = 1800
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout
+        config.timeoutIntervalForResource = timeout + 2
+        config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
+
+    /// NSCache 在内存紧张时自动释放，适配 iOS 键盘扩展的严格内存上限。
+    private static let cache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 200
+        return c
+    }()
+    private static let stateLock = NSLock()
+    private static var channelCooldown: [String: Date] = [:]
 
     // MARK: - 对外入口
 
@@ -39,10 +53,20 @@ enum KeyboardTranslator {
 
         let source = hasCJK(input) ? "zh-CN" : "en"
         let target = hasCJK(input) ? "en" : "zh-CN"
+        let cacheKey = "\(source)\u{0001}\(target)\u{0001}\(input)" as NSString
+        if let hit = cache.object(forKey: cacheKey) {
+            DispatchQueue.main.async {
+                completion(KeyboardTranslation(text: hit as String, online: true))
+            }
+            return
+        }
 
         requestAll(chunks: split(input), source: source, target: target) { online in
             DispatchQueue.main.async {
                 if let onlineText = online {
+                    if input.count <= 2048 {
+                        cache.setObject(onlineText as NSString, forKey: cacheKey)
+                    }
                     completion(KeyboardTranslation(text: onlineText, online: true))
                 } else if let offline = offlineLookup(input) {
                     completion(KeyboardTranslation(text: offline, online: false))
@@ -55,41 +79,120 @@ enum KeyboardTranslator {
 
     // MARK: - 网络
 
-    /// 逐块请求并拼接；任何一块失败整体返回 nil（与 Android 一致，不做半截替换）
+    private static func isCooled(_ channel: String) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard let until = channelCooldown[channel] else { return false }
+        return Date() < until
+    }
+
+    private static func markChannel(_ channel: String, ok: Bool) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if ok {
+            channelCooldown.removeValue(forKey: channel)
+        } else {
+            channelCooldown[channel] = Date().addingTimeInterval(cooldownDuration)
+        }
+    }
+
+    /// 并发请求各分块（最多 4 并发）并按原文顺序拼接；任何一块失败整体返回 nil。
     private static func requestAll(chunks: [String],
                                    source: String,
                                    target: String,
                                    completion: @escaping (String?) -> Void) {
-        var collected: [String] = []
-        var index = 0
-
-        func next() {
-            guard index < chunks.count else {
-                let joined = collected.joined(separator: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                completion(joined.isEmpty ? nil : joined)
-                return
+        if chunks.count == 1 {
+            requestChunkWithFallback(chunks[0], source: source, target: target) { part in
+                let trimmed = part?.trimmingCharacters(in: .whitespacesAndNewlines)
+                completion((trimmed?.isEmpty == false) ? trimmed : nil)
             }
-            let chunk = chunks[index]
-            index += 1
-            requestOnce(chunk, source: source, target: target) { part in
-                guard let part = part, !part.isEmpty else {
+            return
+        }
+
+        let group = DispatchGroup()
+        let semaphore = DispatchSemaphore(value: 4)
+        let lock = NSLock()
+        var results = Array<String?>(repeating: nil, count: chunks.count)
+        var anyFailed = false
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            for (idx, chunk) in chunks.enumerated() {
+                semaphore.wait()
+                lock.lock()
+                let aborted = anyFailed
+                lock.unlock()
+                if aborted {
+                    semaphore.signal()
+                    break
+                }
+                group.enter()
+                requestChunkWithFallback(chunk, source: source, target: target) { part in
+                    lock.lock()
+                    if let part = part, !part.isEmpty {
+                        results[idx] = part
+                    } else {
+                        anyFailed = true
+                    }
+                    lock.unlock()
+                    semaphore.signal()
+                    group.leave()
+                }
+            }
+            group.notify(queue: .global(qos: .userInitiated)) {
+                lock.lock()
+                let failed = anyFailed || results.contains(where: { $0 == nil })
+                let ordered = results.compactMap { $0 }
+                lock.unlock()
+                if failed {
                     completion(nil)
                     return
                 }
-                collected.append(part)
-                next()
+                let joined = ordered.joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                completion(joined.isEmpty ? nil : joined)
             }
         }
-
-        next()
     }
 
-    private static func requestOnce(_ text: String,
-                                    source: String,
-                                    target: String,
-                                    completion: @escaping (String?) -> Void) {
-        var request = URLRequest(url: endpoint)
+    private static func requestChunkWithFallback(_ text: String,
+                                                 source: String,
+                                                 target: String,
+                                                 completion: @escaping (String?) -> Void) {
+        var channels = ["google"]
+        if text.count <= myMemoryMaxChars {
+            channels.append("mymemory")
+        }
+        channels.sort { (isCooled($0) ? 1 : 0) < (isCooled($1) ? 1 : 0) }
+
+        func tryAt(_ idx: Int) {
+            guard idx < channels.count else {
+                completion(nil)
+                return
+            }
+            let ch = channels[idx]
+            let done: (String?) -> Void = { part in
+                if let part = part, !part.isEmpty {
+                    markChannel(ch, ok: true)
+                    completion(part)
+                } else {
+                    markChannel(ch, ok: false)
+                    tryAt(idx + 1)
+                }
+            }
+            if ch == "google" {
+                requestGoogle(text, source: source, target: target, completion: done)
+            } else {
+                requestMyMemory(text, source: source, target: target, completion: done)
+            }
+        }
+        tryAt(0)
+    }
+
+    private static func requestGoogle(_ text: String,
+                                      source: String,
+                                      target: String,
+                                      completion: @escaping (String?) -> Void) {
+        var request = URLRequest(url: googleEndpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/x-www-form-urlencoded; charset=utf-8",
@@ -116,7 +219,45 @@ enum KeyboardTranslator {
                 completion(nil)
                 return
             }
-            completion(parse(data))
+            completion(parseGoogle(data))
+        }.resume()
+    }
+
+    private static func requestMyMemory(_ text: String,
+                                        source: String,
+                                        target: String,
+                                        completion: @escaping (String?) -> Void) {
+        let q = percentEncode(text)
+        let pair = percentEncode("\(source)|\(target)")
+        guard let url = URL(string: "\(myMemoryEndpoint)?q=\(q)&langpair=\(pair)") else {
+            completion(nil)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = fallbackTimeout
+        request.setValue("ManggoPro/1.0 (iOS Keyboard)", forHTTPHeaderField: "User-Agent")
+
+        session.dataTask(with: request) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let data = data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let respData = root["responseData"] as? [String: Any],
+                  let raw = respData["translatedText"] as? String else {
+                completion(nil)
+                return
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let upper = trimmed.uppercased()
+            guard !trimmed.isEmpty,
+                  !upper.hasPrefix("MYMEMORY"),
+                  !upper.contains("QUERY LENGTH LIMIT") else {
+                completion(nil)
+                return
+            }
+            completion(trimmed)
         }.resume()
     }
 
@@ -127,7 +268,7 @@ enum KeyboardTranslator {
     }
 
     /// 响应形如 `[[["译文","原文",null,...]],null,"en",...]`，长句分多段需拼接
-    private static func parse(_ data: Data) -> String? {
+    private static func parseGoogle(_ data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data),
               let top = root as? [Any],
               let segments = top.first as? [Any] else {

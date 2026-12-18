@@ -254,6 +254,7 @@ final class ManggoPlatformBridge: NSObject {
   private let legacyChannel: FlutterMethodChannel
   private let synthesizer = AVSpeechSynthesizer()
   private let cameraManager = ManggoCameraManager()
+  private let pipTranslator = FloatingPipTranslator()
   private let ioQueue = DispatchQueue(label: "com.manggo.io", qos: .userInitiated)
 
   // 语音识别状态
@@ -283,6 +284,18 @@ final class ManggoPlatformBridge: NSObject {
     }
     legacyChannel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
+    }
+
+    pipTranslator.onStateChanged = { [weak self] active in
+      self?.channel.invokeMethod("onPipState", arguments: ["active": active])
+    }
+    pipTranslator.onTranslated = { [weak self] src, dst, fromCode, toCode in
+      self?.channel.invokeMethod("onPipTranslated", arguments: [
+        "src": src,
+        "dst": dst,
+        "from": fromCode,
+        "to": toCode,
+      ])
     }
   }
 
@@ -370,6 +383,45 @@ final class ManggoPlatformBridge: NSObject {
     case "pickImageAndOcr":
       let lang = (args["lang"] as? String) ?? "zh"
       pickImageAndOcr(lang: lang, result: result)
+
+    // ---- 剪贴板轻探测（不触发 iOS 16+ 粘贴弹窗） ----
+
+    case "peekClipboard":
+      let pb = UIPasteboard.general
+      result([
+        "changeCount": pb.changeCount,
+        "hasStrings": pb.hasStrings,
+      ])
+
+    // ---- 画中画全局悬浮翻译小窗（AVPictureInPictureController） ----
+
+    case "pipIsSupported":
+      result(pipTranslator.isSupported)
+
+    case "pipIsActive":
+      result(pipTranslator.isActive)
+
+    case "pipStart":
+      let isDark = (args["isDark"] as? Bool) ?? true
+      let autoTranslate = (args["autoTranslate"] as? Bool) ?? false
+      pipTranslator.start(isDark: isDark, autoTranslate: autoTranslate, completion: result)
+
+    case "pipStop":
+      pipTranslator.stop()
+      result(true)
+
+    case "pipUpdateText":
+      let src = (args["src"] as? String) ?? ""
+      let dst = (args["dst"] as? String) ?? ""
+      let isDark = args["isDark"] as? Bool
+      pipTranslator.updateContent(source: src, translated: dst, isDark: isDark)
+      result(true)
+
+    case "pipUpdateOptions":
+      let isDark = (args["isDark"] as? Bool) ?? true
+      let autoTranslate = (args["autoTranslate"] as? Bool) ?? false
+      pipTranslator.updateOptions(isDark: isDark, autoTranslate: autoTranslate)
+      result(true)
 
     default:
       result(FlutterMethodNotImplemented)

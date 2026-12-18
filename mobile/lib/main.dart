@@ -93,6 +93,12 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
       theme: Manggo.lightTheme,
       darkTheme: Manggo.darkTheme,
       themeMode: themeMode,
+      // 全局点击空白处自动收起键盘（TextField 与按钮自身会赢下点击竞技场，不会误收）
+      builder: (context, child) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: child,
+      ),
       // 接入 Flutter 官方多语言代理（含 Cupertino 文本长按菜单：拷贝/粘贴/全选等），
       // 不写死 locale，运行时自动跟随系统语言动态切换。
       localizationsDelegates: const [
@@ -186,7 +192,10 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
               ),
               bottomNavigationBar: AppDock(
                 currentIndex: _tab,
-                onTap: (i) => setState(() => _tab = i),
+                onTap: (i) {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  setState(() => _tab = i);
+                },
               ),
             );
           },

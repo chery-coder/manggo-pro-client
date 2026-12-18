@@ -15,6 +15,14 @@ class AppSettings {
   /// 语音播报总开关，设置页与各处的喇叭按钮共享同一份状态
   static final ValueNotifier<bool> speechEnabled = ValueNotifier<bool>(true);
 
+  /// 从其他 App 复制文本后，切回主 App 时是否弹出「是否翻译剪贴板」提示条
+  static final ValueNotifier<bool> clipboardTranslateEnabled =
+      ValueNotifier<bool>(true);
+
+  /// 画中画悬浮翻译小窗检测到新复制时是否自动翻译（关=先提示，点小窗 ▶ 再翻译；开=直接自动翻译）
+  static final ValueNotifier<bool> pipAutoTranslate =
+      ValueNotifier<bool>(false);
+
   /// 默认翻译语言对
   static final ValueNotifier<Language> defaultFromLang =
       ValueNotifier<Language>(Language.zh);
@@ -32,6 +40,16 @@ class AppSettings {
     final speechRaw = map['speechEnabled'];
     if (speechRaw is bool) {
       speechEnabled.value = speechRaw;
+    }
+
+    final clipRaw = map['clipboardTranslateEnabled'];
+    if (clipRaw is bool) {
+      clipboardTranslateEnabled.value = clipRaw;
+    }
+
+    final pipAutoRaw = map['pipAutoTranslate'];
+    if (pipAutoRaw is bool) {
+      pipAutoTranslate.value = pipAutoRaw;
     }
 
     final fromCode = map['defaultFromLang'] as String?;
@@ -57,6 +75,18 @@ class AppSettings {
     _persist();
   }
 
+  static void setClipboardTranslateEnabled(bool enabled) {
+    if (clipboardTranslateEnabled.value == enabled) return;
+    clipboardTranslateEnabled.value = enabled;
+    _persist();
+  }
+
+  static void setPipAutoTranslate(bool enabled) {
+    if (pipAutoTranslate.value == enabled) return;
+    pipAutoTranslate.value = enabled;
+    _persist();
+  }
+
   static void setDefaultLanguages(Language from, Language to) {
     defaultFromLang.value = from;
     defaultToLang.value = to;
@@ -66,6 +96,8 @@ class AppSettings {
   static void resetForTest() {
     themeMode.value = ThemeMode.system;
     speechEnabled.value = true;
+    clipboardTranslateEnabled.value = true;
+    pipAutoTranslate.value = false;
     defaultFromLang.value = Language.zh;
     defaultToLang.value = Language.en;
   }
@@ -74,6 +106,8 @@ class AppSettings {
     LocalStorage.writeJson(_fileName, <String, dynamic>{
       'themeMode': _serializeThemeMode(themeMode.value),
       'speechEnabled': speechEnabled.value,
+      'clipboardTranslateEnabled': clipboardTranslateEnabled.value,
+      'pipAutoTranslate': pipAutoTranslate.value,
       'defaultFromLang': defaultFromLang.value.code,
       'defaultToLang': defaultToLang.value.code,
     });

@@ -73,7 +73,7 @@ class UpdateService {
   UpdateService._();
 
   /// 仓库与发布信息。改仓库/换自建 CDN 只需动这里。
-  static const String repo = 'programmerguohuajing/manggo-pro-client';
+  static const String repo = 'chery-coder/manggo-pro-client';
   static const String giteeRepo = 'JingRuirui/manggo-pro-client';
   static const String releaseTag = 'android-latest';
 

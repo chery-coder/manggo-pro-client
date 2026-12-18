@@ -30,6 +30,25 @@ class SpeechStartResult {
   });
 }
 
+/// 剪贴板轻探测结果（仅读 changeCount 与 hasStrings，不触发 iOS 16+ 粘贴弹窗）。
+class ClipboardPeek {
+  final int changeCount;
+  final bool hasStrings;
+
+  const ClipboardPeek({
+    required this.changeCount,
+    required this.hasStrings,
+  });
+}
+
+/// 启动画中画悬浮翻译小窗的结果。
+class PipStartResult {
+  final bool ok;
+  final String? error;
+
+  const PipStartResult({required this.ok, this.error});
+}
+
 /// 跨平台能力封装：语音播报、语音识别、拍照/相册 OCR、系统分享、输入法设置、本地存储路径。
 ///
 /// Android 侧在 MainActivity.kt、iOS 侧在 AppDelegate.swift 的 `manggo/platform`
@@ -40,6 +59,9 @@ class PlatformService {
   static bool _handlerInstalled = false;
   static void Function(String text, bool isFinal)? _onSpeechResult;
   static void Function(bool listening, String? error)? _onSpeechState;
+  static void Function(bool active)? _onPipState;
+  static void Function(String src, String dst, String fromCode, String toCode)?
+      _onPipTranslated;
 
   static void _ensureCallHandler() {
     if (_handlerInstalled) return;
@@ -59,9 +81,38 @@ class PlatformService {
           final error = args['error'] as String?;
           _onSpeechState?.call(listening, error);
           break;
+        case 'onPipState':
+          final active = args['active'] as bool? ?? false;
+          _onPipState?.call(active);
+          break;
+        case 'onPipTranslated':
+          final src = args['src'] as String? ?? '';
+          final dst = args['dst'] as String? ?? '';
+          final fromCode = args['from'] as String? ?? 'zh';
+          final toCode = args['to'] as String? ?? 'en';
+          if (src.isNotEmpty && dst.isNotEmpty) {
+            _onPipTranslated?.call(src, dst, fromCode, toCode);
+          }
+          break;
       }
       return null;
     });
+  }
+
+  /// 注册画中画悬浮小窗状态与译文回调。
+  static void setPipCallbacks({
+    void Function(bool active)? onState,
+    void Function(String src, String dst, String fromCode, String toCode)?
+        onTranslated,
+  }) {
+    _ensureCallHandler();
+    _onPipState = onState;
+    _onPipTranslated = onTranslated;
+  }
+
+  static void clearPipCallbacks() {
+    _onPipState = null;
+    _onPipTranslated = null;
   }
 
   /// 注册语音识别实时回调。
@@ -246,6 +297,77 @@ class PlatformService {
       );
     }
   }
+
+  // ---------------- 剪贴板轻探测与画中画悬浮翻译小窗 ----------------
+
+  static Future<ClipboardPeek?> peekClipboard() async {
+    try {
+      final map = await _channel
+          .invokeMapMethod<String, dynamic>('peekClipboard', const {});
+      if (map == null) return null;
+      return ClipboardPeek(
+        changeCount: (map['changeCount'] as num?)?.toInt() ?? 0,
+        hasStrings: map['hasStrings'] as bool? ?? false,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<bool> pipIsSupported() => _invoke('pipIsSupported', const {});
+
+  static Future<bool> pipIsActive() => _invoke('pipIsActive', const {});
+
+  static Future<PipStartResult> pipStart({
+    required bool isDark,
+    required bool autoTranslate,
+  }) async {
+    _ensureCallHandler();
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'pipStart',
+        {'isDark': isDark, 'autoTranslate': autoTranslate},
+      );
+      if (map == null) {
+        return const PipStartResult(ok: false, error: '当前平台暂不支持画中画悬浮窗');
+      }
+      return PipStartResult(
+        ok: map['ok'] as bool? ?? false,
+        error: map['error'] as String?,
+      );
+    } on MissingPluginException {
+      return const PipStartResult(ok: false, error: '当前平台暂不支持画中画悬浮窗');
+    } on PlatformException catch (e) {
+      return PipStartResult(
+        ok: false,
+        error: e.message ?? '无法启动画中画悬浮窗',
+      );
+    }
+  }
+
+  static Future<bool> pipStop() => _invoke('pipStop', const {});
+
+  static Future<bool> pipUpdateText({
+    required String src,
+    required String dst,
+    bool? isDark,
+  }) =>
+      _invoke('pipUpdateText', {
+        'src': src,
+        'dst': dst,
+        if (isDark != null) 'isDark': isDark,
+      });
+
+  static Future<bool> pipUpdateOptions({
+    required bool isDark,
+    required bool autoTranslate,
+  }) =>
+      _invoke('pipUpdateOptions', {
+        'isDark': isDark,
+        'autoTranslate': autoTranslate,
+      });
 
   // ---------------- 在线更新 ----------------
 

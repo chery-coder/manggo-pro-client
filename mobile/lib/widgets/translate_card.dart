@@ -90,6 +90,8 @@ class TranslateCard extends StatelessWidget {
               ? TextField(
                   controller: controller,
                   maxLines: null,
+                  keyboardAppearance:
+                      isDark ? Brightness.dark : Brightness.light,
                   decoration: const InputDecoration(
                     border: InputBorder.none,
                     hintText: '输入要翻译的内容，连按三次空格即翻译…',

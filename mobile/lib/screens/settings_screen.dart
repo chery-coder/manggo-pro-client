@@ -34,6 +34,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     AppSettings.speechEnabled.addListener(_onSettingsChanged);
+    AppSettings.clipboardTranslateEnabled.addListener(_onSettingsChanged);
+    AppSettings.pipAutoTranslate.addListener(_onSettingsChanged);
     AppSettings.defaultFromLang.addListener(_onSettingsChanged);
     AppSettings.defaultToLang.addListener(_onSettingsChanged);
 
@@ -53,6 +55,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     AppSettings.speechEnabled.removeListener(_onSettingsChanged);
+    AppSettings.clipboardTranslateEnabled.removeListener(_onSettingsChanged);
+    AppSettings.pipAutoTranslate.removeListener(_onSettingsChanged);
     AppSettings.defaultFromLang.removeListener(_onSettingsChanged);
     AppSettings.defaultToLang.removeListener(_onSettingsChanged);
     super.dispose();
@@ -136,6 +140,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } else {
       await PlatformService.stopSpeak();
+    }
+  }
+
+  Future<void> _startFloatingPip() async {
+    final active = await PlatformService.pipIsActive();
+    if (active) {
+      await PlatformService.pipStop();
+      if (mounted) _toast('已关闭画中画悬浮翻译小窗');
+      return;
+    }
+    if (!mounted) return;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final res = await PlatformService.pipStart(
+      isDark: isDark,
+      autoTranslate: AppSettings.pipAutoTranslate.value,
+    );
+    if (!mounted) return;
+    if (!res.ok) {
+      _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
+    } else {
+      _toast('悬浮翻译小窗已启动，可切到任意 App 复制后点 ▶ 翻译');
     }
   }
 
@@ -308,6 +333,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final topInset = MediaQuery.of(context).padding.top;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final speechOn = AppSettings.speechEnabled.value;
+    final clipboardOn = AppSettings.clipboardTranslateEnabled.value;
+    final pipAutoOn = AppSettings.pipAutoTranslate.value;
     final from = AppSettings.defaultFromLang.value;
     final to = AppSettings.defaultToLang.value;
 
@@ -384,6 +411,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: imeSubtitle,
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _openImeSettings,
+                ),
+                _row(
+                  title: '画中画悬浮翻译小窗',
+                  subtitle: '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译',
+                  trailing: const Icon(Icons.picture_in_picture_alt_rounded,
+                      color: Manggo.primary),
+                  onTap: _startFloatingPip,
+                ),
+                _row(
+                  title: '剪贴板复制询问翻译',
+                  subtitle: clipboardOn
+                      ? '在任意 App 复制文本切回后，顶部询问是否立即翻译'
+                      : '已关闭，切回前台不再检测剪贴板',
+                  trailing: Switch(
+                    value: clipboardOn,
+                    activeThumbColor: Manggo.primary,
+                    onChanged: AppSettings.setClipboardTranslateEnabled,
+                  ),
+                ),
+                _row(
+                  title: '悬浮小窗自动翻译',
+                  subtitle: pipAutoOn
+                      ? '画中画检测到新复制时直接自动翻译'
+                      : '画中画检测到新复制时先提示，点 ▶ 才翻译',
+                  trailing: Switch(
+                    value: pipAutoOn,
+                    activeThumbColor: Manggo.primary,
+                    onChanged: (v) {
+                      AppSettings.setPipAutoTranslate(v);
+                      PlatformService.pipUpdateOptions(
+                        isDark: isDark,
+                        autoTranslate: v,
+                      );
+                    },
+                  ),
                 ),
                 _row(
                   title: '检查更新',

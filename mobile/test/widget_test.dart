@@ -19,9 +19,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   final List<MethodCall> platformCalls = <MethodCall>[];
+  int mockClipboardChangeCount = 1;
+  bool mockClipboardHasStrings = false;
 
   setUp(() {
     platformCalls.clear();
+    mockClipboardChangeCount = 1;
+    mockClipboardHasStrings = false;
     // Widget 测试默认走纯内存模式，避免 FakeAsync 阻塞真实文件 I/O
     LocalStorage.setTestDirectory(null);
     AppSettings.resetForTest();
@@ -43,9 +47,22 @@ void main() {
         case 'openAppSettings':
         case 'cameraStop':
         case 'stopSpeechRecognition':
+        case 'pipStop':
+        case 'pipUpdateText':
+        case 'pipUpdateOptions':
           return true;
         case 'isKeyboardEnabled':
+        case 'pipIsActive':
           return false;
+        case 'pipIsSupported':
+          return true;
+        case 'pipStart':
+          return <String, dynamic>{'ok': true, 'active': true};
+        case 'peekClipboard':
+          return <String, dynamic>{
+            'changeCount': mockClipboardChangeCount,
+            'hasStrings': mockClipboardHasStrings,
+          };
         case 'cameraStart':
           return <String, dynamic>{'status': 'denied'};
         case 'startSpeechRecognition':
@@ -534,7 +551,7 @@ void main() {
 
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(Switch));
+    await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(AppSettings.speechEnabled.value, isFalse);
 
@@ -616,5 +633,91 @@ void main() {
     await tester.tap(find.text('翻译').last);
     await tester.pumpAndSettle();
     expect(find.text('译文将显示在这里'), findsOneWidget);
+  });
+
+  testWidgets('点击空白区域自动失焦收起键盘，且输入框 keyboardAppearance 随主题自适应',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const ManggoApp());
+    await tester.pumpAndSettle();
+
+    // 1. 浅色模式下 TextField 透传 Brightness.light
+    AppSettings.setThemeMode(ThemeMode.light);
+    await tester.pumpAndSettle();
+    var field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.keyboardAppearance, Brightness.light);
+
+    // 2. 切换深色模式后 TextField 透传 Brightness.dark
+    AppSettings.setThemeMode(ThemeMode.dark);
+    await tester.pumpAndSettle();
+    field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.keyboardAppearance, Brightness.dark);
+
+    // 3. 点击输入框获取焦点，随后点击空白区域自动失焦收起键盘
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    final editableState =
+        tester.state<EditableTextState>(find.byType(EditableText));
+    expect(editableState.widget.focusNode.hasFocus, isTrue);
+
+    // 点击译文卡片空白处
+    await tester.tap(find.text('译文将显示在这里'));
+    await tester.pumpAndSettle();
+    expect(editableState.widget.focusNode.hasFocus, isFalse);
+
+    // 再次聚焦后点击页面下方空白区域同样失焦
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expect(editableState.widget.focusNode.hasFocus, isTrue);
+
+    await tester.tapAt(const Offset(200, 520));
+    await tester.pumpAndSettle();
+    expect(editableState.widget.focusNode.hasFocus, isFalse);
+  });
+
+  testWidgets('外部复制切回前台弹出剪贴板询问条，支持忽略或点击翻译，且画中画入口可正常调起',
+      (WidgetTester tester) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': 'Good morning'};
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    await tester.pumpWidget(const ManggoApp());
+    await tester.pumpAndSettle();
+
+    // 1. 模拟从其他 App 复制新内容后切回前台：弹出询问条
+    mockClipboardChangeCount = 2;
+    mockClipboardHasStrings = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsOneWidget);
+
+    // 点击「忽略」关闭询问条
+    await tester.tap(find.text('忽略'));
+    await tester.pumpAndSettle();
+    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsNothing);
+
+    // 2. 再次复制新内容切回后点击「翻译」：自动填入并智能切换方向为英 -> 中
+    mockClipboardChangeCount = 3;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '翻译'));
+    await tester.pump();
+    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsNothing);
+    expect(find.text('源语言 · English'), findsOneWidget);
+    expect(find.text('译文 · 中文（简体）'), findsOneWidget);
+
+    // 3. 点击画中画悬浮窗按钮调起原生 pipStart
+    await tester.tap(find.byTooltip('画中画悬浮翻译小窗'));
+    await tester.pumpAndSettle();
+    expect(platformCalls.where((c) => c.method == 'pipStart').length, 1);
   });
 }

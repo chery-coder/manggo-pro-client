@@ -181,6 +181,8 @@ class _IosKeyboardGuideSheetState extends State<_IosKeyboardGuideSheet>
               TextField(
                 controller: _testController,
                 maxLines: 2,
+                keyboardAppearance:
+                    isDark ? Brightness.dark : Brightness.light,
                 decoration: InputDecoration(
                   hintText: '点此调出键盘，切到 Manggo 后输入并连按三次空格测试…',
                   hintStyle: const TextStyle(
