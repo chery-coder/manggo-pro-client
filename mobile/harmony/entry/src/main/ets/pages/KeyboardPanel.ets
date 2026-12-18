@@ -1,4 +1,4 @@
-import { ImeBridge } from '../inputmethod/ImeBridge';
+import { ImeBridge, ImeClient } from '../inputmethod/ImeBridge';
 import { KeyboardTranslator, KeyboardTranslation } from '../inputmethod/KeyboardTranslator';
 import { PinyinCandidate, PinyinEngine } from '../inputmethod/PinyinEngine';
 import { TripleSpaceDetector } from '../services/TripleSpaceDetector';
@@ -34,8 +34,6 @@ struct KeyboardPanel {
   private detector: TripleSpaceDetector = new TripleSpaceDetector();
 
   private readonly idleStatus: string = '空格 ×3 翻译这一段';
-  /** OHOS KeyCode.KEYCODE_ENTER */
-  private readonly keyCodeEnter: number = 2054;
 
   private readonly row1: string[] = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
   private readonly row2: string[] = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
@@ -354,7 +352,7 @@ struct KeyboardPanel {
   }
 
   private async insertText(text: string): Promise<void> {
-    const client = ImeBridge.getInstance().getClient();
+    const client: ImeClient | undefined = ImeBridge.getInstance().getClient();
     if (client === undefined) {
       return;
     }
@@ -447,7 +445,7 @@ struct KeyboardPanel {
         : [];
       return;
     }
-    const client = ImeBridge.getInstance().getClient();
+    const client: ImeClient | undefined = ImeBridge.getInstance().getClient();
     if (client !== undefined) {
       try {
         await client.deleteForward(1);
@@ -463,13 +461,7 @@ struct KeyboardPanel {
       await this.commitComposingRaw();
       return;
     }
-    const client = ImeBridge.getInstance().getClient();
-    if (client !== undefined) {
-      try {
-        await client.sendKeyFunction({ keyCode: this.keyCodeEnter });
-      } catch (err) {
-      }
-    }
+    await ImeBridge.getInstance().sendEnter();
     this.detector.reset();
   }
 
@@ -561,7 +553,7 @@ struct KeyboardPanel {
     if (this.translating) {
       return;
     }
-    const client = ImeBridge.getInstance().getClient();
+    const client: ImeClient | undefined = ImeBridge.getInstance().getClient();
     if (client === undefined) {
       this.setStatus('输入框未就绪');
       return;

@@ -240,11 +240,12 @@ export class PlatformService {
     // 优先尝试系统级悬浮窗 TYPE_FLOAT；若设备未授悬浮窗权限则平滑降级为应用悬浮子窗
     if (this.uiContext !== undefined) {
       try {
-        win = await window.createWindow({
+        const cfg: window.Configuration = {
           name: 'manggo_float_translator',
           windowType: window.WindowType.TYPE_FLOAT,
           ctx: this.uiContext
-        });
+        };
+        win = await window.createWindow(cfg);
       } catch (err) {
         win = undefined;
       }
@@ -342,11 +343,16 @@ export class PlatformService {
       return false;
     }
     try {
-      const engine = await textToSpeech.createEngine({
-        languageContext: PlatformService.locale(lang),
-        person: 0
-      });
-      await engine.speak(value, {});
+      const initParams: textToSpeech.CreateEngineParams = {
+        language: PlatformService.locale(lang),
+        person: 0,
+        online: 1
+      };
+      const engine: textToSpeech.TextToSpeechEngine = await textToSpeech.createEngine(initParams);
+      const speakParams: textToSpeech.SpeakParams = {
+        requestId: Date.now().toString()
+      };
+      engine.speak(value, speakParams);
       return true;
     } catch (err) {
       return false;

@@ -1,24 +1,25 @@
-import { InputClient } from '@kit.IMEKit';
+import { inputMethodEngine } from '@kit.IMEKit';
 
+export type ImeClient = inputMethodEngine.TextInputClient;
 export type StatusListener = (text: string) => void;
 
 /**
  * 输入法 Ability 与键盘面板（ArkUI 页面）之间的桥。
  *
- * 两者跑在同一个进程里，但没有直接的引用关系：Ability 在 onCreate 里拿到
- * InputClient，面板页面通过这个单例把它取走，状态文案反向回传给面板。
+ * 两者跑在同一个进程里，但没有直接的引用关系：Ability 在 inputStart 拿到
+ * TextInputClient，面板页面通过这个单例取用（避免 pages/ 直接 import @kit.IMEKit）。
  */
 export class ImeBridge {
   private static readonly INSTANCE: ImeBridge = new ImeBridge();
 
-  private client: InputClient | undefined = undefined;
+  private client: ImeClient | undefined = undefined;
   private listener: StatusListener | undefined = undefined;
 
   static getInstance(): ImeBridge {
     return ImeBridge.INSTANCE;
   }
 
-  attach(client: InputClient): void {
+  attach(client: ImeClient): void {
     this.client = client;
   }
 
@@ -26,8 +27,23 @@ export class ImeBridge {
     this.client = undefined;
   }
 
-  getClient(): InputClient | undefined {
+  getClient(): ImeClient | undefined {
     return this.client;
+  }
+
+  async sendEnter(): Promise<void> {
+    const c: ImeClient | undefined = this.client;
+    if (c === undefined) {
+      return;
+    }
+    try {
+      await c.sendKeyFunction(inputMethodEngine.EnterKeyType.NEWLINE);
+    } catch (err) {
+      try {
+        await c.insertText('\n');
+      } catch (innerErr) {
+      }
+    }
   }
 
   setListener(listener: StatusListener): void {
