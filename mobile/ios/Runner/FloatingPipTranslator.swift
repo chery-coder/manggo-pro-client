@@ -8,7 +8,7 @@ import UIKit
 /// 实现的 iOS 全局悬浮翻译小窗（类似直播小窗口）。
 ///
 /// 工作方式：
-/// - 将最新翻译状态实时绘制为 640×240 直播流帧送入 `AVSampleBufferDisplayLayer`，
+/// - 将最新翻译状态实时绘制为 720×360 直播流帧送入 `AVSampleBufferDisplayLayer`，
 ///   iOS 将其以系统级画中画窗口悬浮在任意 App（微信/Safari/PDF 等）上方；
 /// - 监听 `UIPasteboard.general.changeCount` + `hasStrings`（不触发 iOS 16+ 粘贴弹窗），
 ///   检测到剪贴板有新内容时在小窗内提示「检测到新复制 · 点 ▶ 翻译」（或自动模式直接翻译）；
@@ -42,6 +42,9 @@ final class FloatingPipTranslator: NSObject {
     private var currentTitle = "Manggo 悬浮翻译"
     private var currentSubtitle = "复制任意文本后，点小窗 ▶ 翻译"
     private var currentBody = "已开启全局悬浮小窗，可切到其他 App 使用"
+    private var currentPages: [String] = []
+    private var currentPageIndex = 0
+    private var currentFontSize: CGFloat = 24
     private var translateSeq = 0
     private var pendingStartCompletion: (([String: Any]) -> Void)?
 
@@ -100,7 +103,7 @@ final class FloatingPipTranslator: NSObject {
             self.lastSeenChangeCount = UIPasteboard.general.changeCount
             self.currentTitle = "Manggo 悬浮翻译"
             self.currentSubtitle = autoTranslate ? "自动模式：复制后自动翻译" : "询问模式：复制后点小窗 ▶ 翻译"
-            self.currentBody = "切到微信、Safari 等任意 App 复制文本即可使用"
+            self.setBodyText("切到微信、Safari 等任意 App 复制文本即可使用")
             self.renderCurrentFrame()
 
             guard let pip = self.pipController else {
@@ -176,7 +179,7 @@ final class FloatingPipTranslator: NSObject {
             if !dstTrim.isEmpty {
                 self.currentTitle = "Manggo 悬浮翻译"
                 self.currentSubtitle = srcTrim.isEmpty ? "点 ▶ 翻译最新剪贴板" : srcTrim
-                self.currentBody = dstTrim
+                self.setBodyText(dstTrim)
                 self.lastSeenChangeCount = UIPasteboard.general.changeCount
                 self.renderCurrentFrame()
             }
@@ -203,10 +206,10 @@ final class FloatingPipTranslator: NSObject {
         cleanupHost()
 
         guard let window = activeKeyWindow() else { return }
-        let host = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        let host = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
         host.alpha = 0.01
         host.isUserInteractionEnabled = false
-        host.displayLayer.videoGravity = .resizeAspectFill
+        host.displayLayer.videoGravity = .resizeAspect
         window.addSubview(host)
         self.hostView = host
 
@@ -276,7 +279,7 @@ final class FloatingPipTranslator: NSObject {
         } else {
             currentTitle = "检测到新复制内容"
             currentSubtitle = "点击小窗播放键 ▶ 立即翻译"
-            currentBody = "不想翻译可直接忽略，继续使用当前 App"
+            setBodyText("不想翻译可直接忽略，继续使用当前 App")
             renderCurrentFrame()
         }
     }
@@ -286,7 +289,7 @@ final class FloatingPipTranslator: NSObject {
         guard pb.hasStrings else {
             currentTitle = "剪贴板为空"
             currentSubtitle = "请先复制一段文字再点 ▶"
-            currentBody = "支持中英文自动互译"
+            setBodyText("支持中英文自动互译")
             renderCurrentFrame()
             return
         }
@@ -295,7 +298,7 @@ final class FloatingPipTranslator: NSObject {
         guard !raw.isEmpty else {
             currentTitle = "需要粘贴权限"
             currentSubtitle = "系统限制后台读取剪贴板"
-            currentBody = "请到「设置 → Manggo Pro → 从其他 App 粘贴」选允许，或点展开键回 App 翻译"
+            setBodyText("请到「设置 → Manggo Pro → 从其他 App 粘贴」选允许，或点展开键回 App 翻译")
             renderCurrentFrame()
             return
         }
@@ -307,7 +310,7 @@ final class FloatingPipTranslator: NSObject {
 
         currentTitle = "翻译中…"
         currentSubtitle = clipped
-        currentBody = "正在请求译文…"
+        setBodyText("正在请求译文…")
         renderCurrentFrame()
 
         translateSeq += 1
@@ -318,13 +321,13 @@ final class FloatingPipTranslator: NSObject {
                 guard let dst = translated, !dst.isEmpty else {
                     self.currentTitle = "翻译失败"
                     self.currentSubtitle = clipped
-                    self.currentBody = "请检查网络后点 ▶ 重试"
+                    self.setBodyText("请检查网络后点 ▶ 重试")
                     self.renderCurrentFrame()
                     return
                 }
                 self.currentTitle = isChinese ? "中 → 英 · 点 ▶ 刷新" : "英 → 中 · 点 ▶ 刷新"
                 self.currentSubtitle = clipped
-                self.currentBody = dst
+                self.setBodyText(dst)
                 self.renderCurrentFrame()
                 self.onTranslated?(clipped, dst, fromCode, toCode)
             }
@@ -333,15 +336,126 @@ final class FloatingPipTranslator: NSObject {
 
     // MARK: - 渲染画面到 AVSampleBufferDisplayLayer
 
+    private static let frameWidth: Int = 720
+    private static let frameHeight: Int = 360
+    private static let padX: CGFloat = 28
+    private static let bodyTopY: CGFloat = 88
+    private static let bodyBottomPad: CGFloat = 20
+
+    private static var bodyRect: CGRect {
+        CGRect(
+            x: padX,
+            y: bodyTopY,
+            width: CGFloat(frameWidth) - padX * 2,
+            height: CGFloat(frameHeight) - bodyTopY - bodyBottomPad
+        )
+    }
+
+    private func setBodyText(_ text: String) {
+        currentBody = text
+        let layout = Self.layoutBodyPages(text, in: Self.bodyRect.size)
+        currentFontSize = layout.fontSize
+        currentPages = layout.pages
+        currentPageIndex = 0
+    }
+
+    private func flipPage(delta: Int) -> Bool {
+        guard currentPages.count > 1 else { return false }
+        let total = currentPages.count
+        currentPageIndex = (currentPageIndex + delta + total) % total
+        renderCurrentFrame()
+        return true
+    }
+
+    private static func makeBodyParagraphStyle(lineSpacing: CGFloat) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byWordWrapping
+        style.lineSpacing = lineSpacing
+        return style
+    }
+
+    private static func bodyAttributes(fontSize: CGFloat, color: UIColor) -> [NSAttributedString.Key: Any] {
+        let lineSpacing: CGFloat = fontSize >= 24 ? 5 : (fontSize >= 18 ? 4 : 2.5)
+        let weight: UIFont.Weight = fontSize >= 20 ? .semibold : .medium
+        return [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: weight),
+            .foregroundColor: color,
+            .paragraphStyle: makeBodyParagraphStyle(lineSpacing: lineSpacing),
+        ]
+    }
+
+    /// 自动选择可完整容纳全文的最大字号；若最低字号（15pt）仍超出一屏，按实际排版逐页切分。
+    private static func layoutBodyPages(_ text: String, in boxSize: CGSize) -> (fontSize: CGFloat, pages: [String]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (26, [""]) }
+
+        let candidates: [CGFloat] = [30, 27, 24, 22, 20, 18, 16, 15]
+        for size in candidates {
+            let attrs = bodyAttributes(fontSize: size, color: .white)
+            let rect = (trimmed as NSString).boundingRect(
+                with: CGSize(width: boxSize.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            if ceil(rect.height) <= boxSize.height {
+                return (size, [trimmed])
+            }
+        }
+
+        // 超长译文（> 1 屏）：使用 NSLayoutManager 按真实行宽与行高精准分页，绝不丢字
+        let minSize: CGFloat = 15
+        let attrs = bodyAttributes(fontSize: minSize, color: .white)
+        let nsText = trimmed as NSString
+        let storage = NSTextStorage(string: trimmed, attributes: attrs)
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+
+        var pages: [String] = []
+        var glyphIndex = 0
+        let totalGlyphs = layoutManager.numberOfGlyphs
+        while glyphIndex < totalGlyphs && pages.count < 20 {
+            let container = NSTextContainer(size: boxSize)
+            container.lineFragmentPadding = 0
+            container.lineBreakMode = .byWordWrapping
+            layoutManager.addTextContainer(container)
+
+            let glyphRange = layoutManager.glyphRange(for: container)
+            if glyphRange.length == 0 {
+                break
+            }
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let chunk = nsText.substring(with: charRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty {
+                pages.append(chunk)
+            }
+            glyphIndex = NSMaxRange(glyphRange)
+        }
+        return (minSize, pages.isEmpty ? [trimmed] : pages)
+    }
+
     private func renderCurrentFrame() {
         guard let layer = hostView?.displayLayer else { return }
         if layer.status == .failed {
             layer.flush()
         }
+        if currentPages.isEmpty {
+            setBodyText(currentBody)
+        }
+        let totalPages = max(1, currentPages.count)
+        let safeIndex = min(max(0, currentPageIndex), totalPages - 1)
+        let pageText = currentPages[safeIndex]
+        let displayTitle: String
+        if totalPages > 1 {
+            displayTitle = "\(currentTitle) · 第 \(safeIndex + 1)/\(totalPages) 页（点 ⏩ 翻页）"
+        } else {
+            displayTitle = currentTitle
+        }
         guard let sampleBuffer = makeSampleBuffer(
-            title: currentTitle,
+            title: displayTitle,
             subtitle: currentSubtitle,
-            body: currentBody,
+            body: pageText,
+            fontSize: currentFontSize,
             isDark: isDark
         ) else { return }
 
@@ -353,9 +467,10 @@ final class FloatingPipTranslator: NSObject {
     private func makeSampleBuffer(title: String,
                                   subtitle: String,
                                   body: String,
+                                  fontSize: CGFloat,
                                   isDark: Bool) -> CMSampleBuffer? {
-        let width = 640
-        let height = 260
+        let width = Self.frameWidth
+        let height = Self.frameHeight
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey: true,
@@ -411,42 +526,45 @@ final class FloatingPipTranslator: NSObject {
         bgColor.setFill()
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-        let padX: CGFloat = 28
+        let padX = Self.padX
         let contentW = CGFloat(width) - padX * 2
 
         let singleLine = NSMutableParagraphStyle()
         singleLine.lineBreakMode = .byTruncatingTail
 
-        let multiLine = NSMutableParagraphStyle()
-        multiLine.lineBreakMode = .byTruncatingTail
-        multiLine.lineSpacing = 4
-
         (title as NSString).draw(
-            in: CGRect(x: padX, y: 20, width: contentW, height: 28),
-            withAttributes: [
+            with: CGRect(x: padX, y: 18, width: contentW, height: 28),
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+            attributes: [
                 .font: UIFont.systemFont(ofSize: 20, weight: .semibold),
                 .foregroundColor: titleColor,
                 .paragraphStyle: singleLine,
-            ]
+            ],
+            context: nil
         )
 
-        (subtitle as NSString).draw(
-            in: CGRect(x: padX, y: 54, width: contentW, height: 30),
-            withAttributes: [
-                .font: UIFont.systemFont(ofSize: 19, weight: .regular),
+        let compactSubtitle = subtitle
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        (compactSubtitle as NSString).draw(
+            with: CGRect(x: padX, y: 50, width: contentW, height: 28),
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 18, weight: .regular),
                 .foregroundColor: subColor,
                 .paragraphStyle: singleLine,
-            ]
+            ],
+            context: nil
         )
 
-        let bodyFontSize: CGFloat = body.count > 48 ? 22 : (body.count > 24 ? 26 : 30)
+        let bodyRect = Self.bodyRect
+        let bodyAttrs = Self.bodyAttributes(fontSize: fontSize, color: bodyColor)
         (body as NSString).draw(
-            in: CGRect(x: padX, y: 94, width: contentW, height: 146),
-            withAttributes: [
-                .font: UIFont.systemFont(ofSize: bodyFontSize, weight: .semibold),
-                .foregroundColor: bodyColor,
-                .paragraphStyle: multiLine,
-            ]
+            with: bodyRect,
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+            attributes: bodyAttrs,
+            context: nil
         )
 
         var formatDescOut: CMVideoFormatDescription?
@@ -641,7 +759,10 @@ extension FloatingPipTranslator: AVPictureInPictureControllerDelegate,
         skipByInterval skipInterval: CMTime,
         completion completionHandler: @escaping () -> Void
     ) {
-        translateClipboardNow()
+        let delta = skipInterval.seconds < 0 ? -1 : 1
+        if !flipPage(delta: delta) {
+            translateClipboardNow()
+        }
         completionHandler()
     }
 }
