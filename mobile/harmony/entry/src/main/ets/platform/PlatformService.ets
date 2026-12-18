@@ -31,7 +31,10 @@ export class PlatformService {
   private floatWindow: window.Window | undefined = undefined;
   private floatPosX: number = 48;
   private floatPosY: number = 180;
-  private lastClipboardChangeCount: number = -1;
+  private clipboardSeq: number = 0;
+  private lastSeenClipboardSeq: number = 0;
+  private suppressNextClipUpdate: boolean = false;
+  private clipboardWatcherRegistered: boolean = false;
 
   static getInstance(): PlatformService {
     return PlatformService.INSTANCE;
@@ -131,47 +134,57 @@ export class PlatformService {
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value);
       const board = pasteboard.getSystemPasteboard();
+      this.suppressNextClipUpdate = true;
       await board.setData(data);
       this.syncClipboardChangeCount();
       return true;
     } catch (err) {
+      this.suppressNextClipUpdate = false;
       return false;
     }
   }
 
-  /** 记录当前系统剪贴板变更计数，不读取正文内容。 */
-  syncClipboardChangeCount(): void {
-    if (!PlatformService.hasClipboardApi()) {
+  /** 注册系统剪贴板变化监听（API 9+ 通用，仅递增序号不读取正文）。 */
+  private ensureClipboardWatcher(): void {
+    if (this.clipboardWatcherRegistered || !PlatformService.hasClipboardApi()) {
       return;
     }
     try {
       const board = pasteboard.getSystemPasteboard();
-      this.lastClipboardChangeCount = board.getChangeCount();
+      board.on('update', () => {
+        if (this.suppressNextClipUpdate) {
+          this.suppressNextClipUpdate = false;
+          return;
+        }
+        this.clipboardSeq += 1;
+      });
+      this.clipboardWatcherRegistered = true;
     } catch (err) {
       // 忽略低版本兼容异常
     }
   }
 
+  /** 同步当前剪贴板序号基线，不读取正文内容。 */
+  syncClipboardChangeCount(): void {
+    this.ensureClipboardWatcher();
+    this.lastSeenClipboardSeq = this.clipboardSeq;
+  }
+
   /**
-   * 仅检查剪贴板 changeCount 是否发生变化且存在文本，不主动读取正文，避免骚扰权限弹窗。
-   * 首次调用初始化基线并返回 false；外部复制新内容后返回 true。
+   * 仅检查剪贴板是否发生了外部更新且存在内容，不主动读取正文，避免骚扰权限弹窗。
    */
   async peekClipboardChanged(): Promise<boolean> {
     if (!PlatformService.hasClipboardApi() ||
         !PlatformService.declared(PlatformService.SYSCAP_PASTEBOARD)) {
       return false;
     }
+    this.ensureClipboardWatcher();
+    if (this.clipboardSeq === this.lastSeenClipboardSeq) {
+      return false;
+    }
+    this.lastSeenClipboardSeq = this.clipboardSeq;
     try {
       const board = pasteboard.getSystemPasteboard();
-      const count: number = board.getChangeCount();
-      if (this.lastClipboardChangeCount < 0) {
-        this.lastClipboardChangeCount = count;
-        return false;
-      }
-      if (count === this.lastClipboardChangeCount) {
-        return false;
-      }
-      this.lastClipboardChangeCount = count;
       const hasData: boolean = await board.hasData();
       return hasData;
     } catch (err) {
@@ -253,7 +266,7 @@ export class PlatformService {
       await win.resize(840, 480);
       await win.moveWindowTo(this.floatPosX, this.floatPosY);
       await win.setUIContent('pages/FloatingTranslatorPage');
-      await win.setWindowBackgroundColor('#00000000');
+      win.setWindowBackgroundColor('#00000000');
       await win.showWindow();
       AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, true);
       return true;

@@ -292,11 +292,20 @@ jobs:
         working-directory: ${{ env.HARMONY_DIR }}
         run: |
           set -euo pipefail
+          set +e
           hvigorw assembleHap \
             --mode module \
             -p product=default \
             -p buildMode="${BUILD_MODE}" \
-            --no-daemon
+            --no-daemon 2>&1 | tee /tmp/hvigor-assemble.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            grep -E "ERROR|Error:|arkts-|File:" /tmp/hvigor-assemble.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$RC"
+          fi
 
       - name: Collect HAP
         run: |

@@ -1,9 +1,5 @@
-import AbilityConstant from '@ohos.app.ability.AbilityConstant';
-import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
-import { Configuration } from '@ohos.app.ability.Configuration';
-import UIAbility from '@ohos.app.ability.UIAbility';
-import Want from '@ohos.app.ability.Want';
-import window from '@ohos.window';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { StoreBootstrap } from '../services/StoreBootstrap';
 import { AppSettings } from '../services/AppSettings';
 import { PlatformService } from '../platform/PlatformService';
@@ -19,7 +15,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     StoreBootstrap.seedDefaults();
     const isDark: boolean =
-      this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      this.context.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppSettings.getInstance().setSystemDark(isDark);
     void StoreBootstrap.load(this.context).then(() => {
       PlatformService.getInstance().syncClipboardChangeCount();
