@@ -5,6 +5,13 @@
     <!-- 在线更新：下载完 APK 后要交给系统安装器。Android 8+ 还需用户在
          「安装未知应用」里单独授权，未授权时代码会跳设置页引导。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- 全局悬浮翻译小窗（对标 iOS 画中画悬浮翻译）与前台服务保活 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- 系统语音识别输入 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="manggo_pro"
         android:name="${applicationName}"
@@ -31,6 +38,15 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Manggo 全局悬浮翻译小窗服务 -->
+        <service
+            android:name=".FloatingTranslatorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_translator_overlay" />
+        </service>
         <!-- Manggo 翻译输入法：在任意 App 的输入框连按三次空格即可翻译并替换当前行 -->
         <service
             android:name=".ime.ManggoImeService"

@@ -338,11 +338,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final from = AppSettings.defaultFromLang.value;
     final to = AppSettings.defaultToLang.value;
 
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final pipTitle = isAndroid ? '全局悬浮翻译小窗' : '画中画悬浮翻译小窗';
+    final pipSubtitle = isAndroid
+        ? '常驻任意 App 上方自由拖拽，支持滚动查看完整译文与剪贴板翻译'
+        : '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译';
     final imeSubtitle = defaultTargetPlatform == TargetPlatform.iOS
         ? (_iosKeyboardEnabled == true
             ? '已开启 · 任意 App 切到 Manggo 键盘连按三次空格翻译'
             : '连按三次空格原地翻译 · 点击查看启用步骤并前往设置')
-        : '连按三次空格，任意 App 里翻译并替换整行';
+        : '支持中英拼音输入、剪贴板翻译与三连空格原地替换';
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(16, 16 + topInset, 16, 16),
@@ -413,8 +418,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _openImeSettings,
                 ),
                 _row(
-                  title: '画中画悬浮翻译小窗',
-                  subtitle: '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译',
+                  title: pipTitle,
+                  subtitle: pipSubtitle,
                   trailing: const Icon(Icons.picture_in_picture_alt_rounded,
                       color: Manggo.primary),
                   onTap: _startFloatingPip,
