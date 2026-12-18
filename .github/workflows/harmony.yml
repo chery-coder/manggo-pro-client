@@ -301,9 +301,21 @@ jobs:
           RC=${PIPESTATUS[0]}
           set -e
           if [ "$RC" -ne 0 ]; then
-            grep -E "ERROR|Error:|arkts-|File:" /tmp/hvigor-assemble.log | tail -n 20 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
+            python3 - <<'PY'
+lines = open('/tmp/hvigor-assemble.log', 'r', encoding='utf-8', errors='replace').read().splitlines()
+emitted = 0
+for i, line in enumerate(lines):
+    if 'ArkTS:ERROR' in line or 'COMPILE RESULT:FAIL' in line or ('hvigor ERROR:' in line and 'ArkTS Compiler Error' not in line):
+        block = ' | '.join(x.strip() for x in lines[i:i+3] if x.strip())
+        print(f'::error::{block}')
+        emitted += 1
+        if emitted >= 8:
+            break
+if emitted == 0:
+    for line in lines[-8:]:
+        if line.strip():
+            print(f'::error::{line.strip()}')
+PY
             exit "$RC"
           fi
 

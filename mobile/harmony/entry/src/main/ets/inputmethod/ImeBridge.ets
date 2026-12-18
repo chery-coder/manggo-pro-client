@@ -37,12 +37,8 @@ export class ImeBridge {
       return;
     }
     try {
-      await c.sendKeyFunction(inputMethodEngine.EnterKeyType.NEWLINE);
+      await c.insertText('\n');
     } catch (err) {
-      try {
-        await c.insertText('\n');
-      } catch (innerErr) {
-      }
     }
   }
 
