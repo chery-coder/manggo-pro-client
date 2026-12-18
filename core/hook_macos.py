@@ -31,9 +31,11 @@
 
 import ctypes
 import ctypes.util
+import os
+import sys
 import threading
 import time
-from typing import Callable, Dict, FrozenSet, Optional
+from typing import Callable, Dict, FrozenSet, Optional, Tuple
 
 from core.hotkey_engine import HotkeyEngine
 from core.hotkeys import normalize_hotkeys, parse_hotkey
@@ -55,6 +57,13 @@ kCGEventFlagMaskControl = 1 << 18
 kCGEventFlagMaskAlternate = 1 << 19  # Option
 kCGEventFlagMaskCommand = 1 << 20
 kCGHIDEventTapPost = 0  # CGEventPost 的 tap 位置：HID 层
+kCGEventSourceStatePrivate = -1  # 私有事件源：不继承物理修饰键残态
+kCGWindowListOptionOnScreenOnly = 1 << 0
+kCGWindowListExcludeDesktopElements = 1 << 4
+kCFStringEncodingUTF8 = 0x08000100
+kCFNumberSInt64Type = 4
+kCFNumberDoubleType = 6
+_NSApplicationActivateIgnoringOtherApps = 1 << 1
 
 # ANSI 物理键位 → 配置主键名（Events.h kVK_ANSI_*；与键盘布局无关，
 # 指物理键位置，自定义热键 Q/W 之外也按同一张表走）。
@@ -367,6 +376,8 @@ def _cg_lib():
     lib = _load_lib("CoreGraphics")
     if lib is None:
         raise RuntimeError("CoreGraphics 不可用")
+    lib.CGEventSourceCreate.restype = ctypes.c_void_p
+    lib.CGEventSourceCreate.argtypes = [ctypes.c_int]
     lib.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
     lib.CGEventCreateKeyboardEvent.argtypes = [
         ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool
@@ -374,6 +385,189 @@ def _cg_lib():
     lib.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
     lib.CGEventPost.argtypes = [ctypes.c_int, ctypes.c_void_p]
     return lib
+
+
+_OBJC_LOCK = threading.Lock()
+_OBJC_STATE = {}
+
+
+def _objc_appkit():
+    """懒加载 libobjc + AppKit，按 arm64 ABI 显式声明每条 objc_msgSend 签名。"""
+    if _OBJC_STATE.get("ready"):
+        return _OBJC_STATE
+    if sys.platform != "darwin":
+        return None
+    objc_path = ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib"
+    objc = ctypes.CDLL(objc_path)
+    appkit = ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+    objc.objc_getClass.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+    objc.objc_autoreleasePoolPush.argtypes = []
+    objc.objc_autoreleasePoolPop.restype = None
+    objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+    msg_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+
+    def proto(restype, *argtypes):
+        return ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(msg_addr)
+
+    _OBJC_STATE.update(
+        objc=objc,
+        appkit=appkit,
+        msg_id=proto(ctypes.c_void_p),
+        msg_int=proto(ctypes.c_int),
+        msg_cstr=proto(ctypes.c_char_p),
+        msg_id_int=proto(ctypes.c_void_p, ctypes.c_int),
+        msg_bool_ulong=proto(ctypes.c_bool, ctypes.c_ulong),
+        cls_ws=objc.objc_getClass(b"NSWorkspace"),
+        cls_running_app=objc.objc_getClass(b"NSRunningApplication"),
+        sel_shared_ws=objc.sel_registerName(b"sharedWorkspace"),
+        sel_frontmost=objc.sel_registerName(b"frontmostApplication"),
+        sel_pid=objc.sel_registerName(b"processIdentifier"),
+        sel_localized_name=objc.sel_registerName(b"localizedName"),
+        sel_utf8=objc.sel_registerName(b"UTF8String"),
+        sel_app_by_pid=objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"),
+        sel_activate=objc.sel_registerName(b"activateWithOptions:"),
+    )
+    _OBJC_STATE["ready"] = True
+    return _OBJC_STATE
+
+
+def frontmost_app_info() -> Tuple[int, str]:
+    """返回当前前台应用的 (pid, localizedName)；失败或非 macOS 返回 (0, '')。"""
+    if sys.platform != "darwin":
+        return 0, ""
+    try:
+        with _OBJC_LOCK:
+            s = _objc_appkit()
+            if not s or not s["cls_ws"]:
+                return 0, ""
+            pool = s["objc"].objc_autoreleasePoolPush()
+            try:
+                ws = s["msg_id"](s["cls_ws"], s["sel_shared_ws"])
+                if not ws:
+                    return 0, ""
+                app = s["msg_id"](ws, s["sel_frontmost"])
+                if not app:
+                    return 0, ""
+                pid = int(s["msg_int"](app, s["sel_pid"]))
+                name_ns = s["msg_id"](app, s["sel_localized_name"])
+                raw = s["msg_cstr"](name_ns, s["sel_utf8"]) if name_ns else b""
+                name = raw.decode("utf-8", errors="replace") if raw else ""
+                return pid, name
+            finally:
+                s["objc"].objc_autoreleasePoolPop(pool)
+    except Exception:
+        return 0, ""
+
+
+def top_external_window_pid(exclude_pid: int = 0) -> int:
+    """按屏幕 Z 序返回最前方的普通层（layer==0）外部窗口所属 PID。
+
+    用于托盘菜单弹出前若本进程已被激活，仍能回溯用户刚离开的目标应用。
+    """
+    if sys.platform != "darwin":
+        return 0
+    if not exclude_pid:
+        exclude_pid = os.getpid()
+    cg = _load_lib("CoreGraphics")
+    cf = _load_lib("CoreFoundation")
+    if cg is None or cf is None:
+        return 0
+    cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cf.CFArrayGetCount.restype = ctypes.c_long
+    cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+    cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+    cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+    cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+    cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    cf.CFNumberGetValue.restype = ctypes.c_bool
+    cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFStringCreateWithCString.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32
+    ]
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+    options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
+    arr = cg.CGWindowListCopyWindowInfo(options, 0)
+    if not arr:
+        return 0
+    k_layer = cf.CFStringCreateWithCString(None, b"kCGWindowLayer", kCFStringEncodingUTF8)
+    k_pid = cf.CFStringCreateWithCString(None, b"kCGWindowOwnerPID", kCFStringEncodingUTF8)
+    k_alpha = cf.CFStringCreateWithCString(None, b"kCGWindowAlpha", kCFStringEncodingUTF8)
+    try:
+        count = int(cf.CFArrayGetCount(arr))
+        for i in range(count):
+            entry = cf.CFArrayGetValueAtIndex(arr, i)
+            if not entry:
+                continue
+            layer_ref = cf.CFDictionaryGetValue(entry, k_layer)
+            pid_ref = cf.CFDictionaryGetValue(entry, k_pid)
+            alpha_ref = cf.CFDictionaryGetValue(entry, k_alpha)
+            layer = ctypes.c_int64(-1)
+            if not (layer_ref and cf.CFNumberGetValue(layer_ref, kCFNumberSInt64Type, ctypes.byref(layer))):
+                continue
+            if layer.value != 0:
+                continue
+            alpha = ctypes.c_double(1.0)
+            if alpha_ref and cf.CFNumberGetValue(alpha_ref, kCFNumberDoubleType, ctypes.byref(alpha)):
+                if alpha.value <= 0.0:
+                    continue
+            pid = ctypes.c_int64(0)
+            if pid_ref and cf.CFNumberGetValue(pid_ref, kCFNumberSInt64Type, ctypes.byref(pid)):
+                if pid.value > 0 and int(pid.value) != exclude_pid:
+                    return int(pid.value)
+        return 0
+    except Exception:
+        return 0
+    finally:
+        for ref in (k_layer, k_pid, k_alpha, arr):
+            if ref:
+                cf.CFRelease(ref)
+
+
+def activate_app_by_pid(pid: int, wait_timeout: float = 0.5) -> bool:
+    """将指定 PID 的应用切回前台，并等待其真正成为 frontmostApplication。
+
+    托盘菜单点击「划选文本翻译」时，菜单弹窗会抢走原应用（如 Telegram）
+    的焦点；捕获前先切回原应用并等窗口服务器完成焦点切换，Cmd+C 才能落对窗口。
+    """
+    if sys.platform != "darwin" or not pid or pid <= 0:
+        return False
+    cur_pid, _ = frontmost_app_info()
+    if cur_pid == pid:
+        time.sleep(0.05)
+        return True
+    try:
+        with _OBJC_LOCK:
+            s = _objc_appkit()
+            if not s or not s["cls_running_app"]:
+                return False
+            pool = s["objc"].objc_autoreleasePoolPush()
+            try:
+                app = s["msg_id_int"](s["cls_running_app"], s["sel_app_by_pid"], int(pid))
+                if not app:
+                    return False
+                s["msg_bool_ulong"](
+                    app, s["sel_activate"], _NSApplicationActivateIgnoringOtherApps
+                )
+            finally:
+                s["objc"].objc_autoreleasePoolPop(pool)
+    except Exception:
+        return False
+    deadline = time.time() + max(0.0, float(wait_timeout))
+    while time.time() < deadline:
+        now_pid, _ = frontmost_app_info()
+        if now_pid == pid:
+            # 再留一小段给目标应用恢复 keyWindow / firstResponder。
+            time.sleep(0.06)
+            return True
+        time.sleep(0.015)
+    return frontmost_app_info()[0] == pid
 
 
 def is_accessibility_trusted():
@@ -412,7 +606,11 @@ def wait_until_modifiers_released(timeout: float = 1.2) -> float:
         lib.CGEventSourceFlagsState.restype = ctypes.c_uint64
     except Exception:
         return 0.0
-    mask = kCGEventFlagMaskAlternate | kCGEventFlagMaskControl
+    mask = (
+        kCGEventFlagMaskAlternate
+        | kCGEventFlagMaskControl
+        | kCGEventFlagMaskShift
+    )
     start = time.time()
     while True:
         try:
@@ -429,25 +627,29 @@ def wait_until_modifiers_released(timeout: float = 1.2) -> float:
 def post_key(keycode: int, flags: int = 0, delay: float = 0.02):
     """合成一次按键（按下 + 抬起），flags 显式指定，与物理修饰键无关。
 
-    返回 True 仅当按下与抬起两个事件都成功创建并投递；事件创建
-    失败（NULL）返回 False——此前是静默 continue，调用方无从判断
-    合成键到底发出去没有。
+    使用私有事件源（kCGEventSourceStatePrivate）并显式写入 flags（含 0），
+    避免继承物理 HID 修饰键残留。返回 True 仅当按下与抬起两个事件都成功
+    创建并投递；事件创建失败（NULL）返回 False。
     """
     lib = _cg_lib()
     cf = _cf_lib()
+    source = lib.CGEventSourceCreate(kCGEventSourceStatePrivate)
     ok = True
-    for down in (True, False):
-        ev = lib.CGEventCreateKeyboardEvent(None, keycode, down)
-        if not ev:
-            ok = False
-            continue
-        if flags:
+    try:
+        for down in (True, False):
+            ev = lib.CGEventCreateKeyboardEvent(source or None, keycode, down)
+            if not ev:
+                ok = False
+                continue
             lib.CGEventSetFlags(ev, flags)
-        lib.CGEventPost(kCGHIDEventTapPost, ev)
-        if cf is not None:
-            cf.CFRelease(ev)
-        time.sleep(delay)
-    return ok
+            lib.CGEventPost(kCGHIDEventTapPost, ev)
+            if cf is not None:
+                cf.CFRelease(ev)
+            time.sleep(delay)
+        return ok
+    finally:
+        if source and cf is not None:
+            cf.CFRelease(source)
 
 
 def post_cmd_key(name: str):

@@ -7,7 +7,15 @@
   var C = root.ManggoConstants;
   var bridgeState = { port: 0, online: false, checkedAt: 0 };
   var resultCache = new Map();
-  var BRIDGE_TTL = 10000; // 桌面端没开时最多每 10 秒重探一次端口
+  var inFlight = new Map();
+  var channelCooldown = Object.create(null);
+  var channelLatency = Object.create(null);
+  var BRIDGE_ONLINE_TTL = 10000;
+  var BRIDGE_OFFLINE_TTL = 30000; // 桌面端未开时 30 秒内不再重复扫端口
+  var FREE_CHUNK_LIMIT = 450;
+  var MAX_CHUNK_CONCURRENCY = 4;
+  var COOLDOWN_NET_MS = 60000;
+  var COOLDOWN_AUTH_MS = 120000;
 
   function now() { return Date.now(); }
 
@@ -45,33 +53,56 @@
     return ports;
   }
 
-  /** 探测桌面端桥接；返回 {online, port, info}。结果带 10 秒缓存。 */
+  function probeSinglePort(port, settings, timeoutMs) {
+    return fetch(bridgeUrl(port, '/health'), {
+      method: 'GET',
+      headers: bridgeHeaders(settings, false),
+      signal: timeoutSignal(timeoutMs)
+    }).then(function (resp) {
+      if (!resp.ok) return null;
+      return resp.json().then(function (data) {
+        if (!data || !data.bridge || data.app !== 'manggo-pro-client') return null;
+        return { online: true, port: port, info: data };
+      }).catch(function () { return null; });
+    }).catch(function () { return null; });
+  }
+
+  /** 探测桌面端桥接；先测首选端口，未命中时其余端口并行探测（离线耗时从 ~2.6s 降到 ~150ms）。 */
   function probeBridge(settings, force) {
-    if (!force && bridgeState.checkedAt && (now() - bridgeState.checkedAt) < BRIDGE_TTL) {
+    var ttl = bridgeState.online ? BRIDGE_ONLINE_TTL : BRIDGE_OFFLINE_TTL;
+    if (!force && bridgeState.checkedAt && (now() - bridgeState.checkedAt) < ttl) {
       return Promise.resolve({ online: bridgeState.online, port: bridgeState.port, info: bridgeState.info || null });
     }
     var ports = candidatePorts(settings);
-    var index = 0;
-    function attempt() {
-      if (index >= ports.length) {
-        bridgeState = { port: 0, online: false, checkedAt: now(), info: null };
-        return Promise.resolve({ online: false, port: 0, info: null });
-      }
-      var port = ports[index++];
-      return fetch(bridgeUrl(port, '/health'), {
-        method: 'GET',
-        headers: bridgeHeaders(settings, false),
-        signal: timeoutSignal(220)
-      }).then(function (resp) {
-        if (!resp.ok) return attempt();
-        return resp.json().then(function (data) {
-          if (!data || !data.bridge || data.app !== 'manggo-pro-client') return attempt();
-          bridgeState = { port: port, online: true, checkedAt: now(), info: data };
-          return { online: true, port: port, info: data };
-        });
-      }).catch(function () { return attempt(); });
+    if (!ports.length) {
+      bridgeState = { port: 0, online: false, checkedAt: now(), info: null };
+      return Promise.resolve({ online: false, port: 0, info: null });
     }
-    return attempt();
+    // 快速路径：先探首选/缓存端口，避免桌面端就在默认端口时发多余探测
+    return probeSinglePort(ports[0], settings, 150).then(function (hit) {
+      if (hit) {
+        bridgeState = { port: hit.port, online: true, checkedAt: now(), info: hit.info };
+        return hit;
+      }
+      var rest = ports.slice(1);
+      if (!rest.length) {
+        bridgeState = { port: 0, online: false, checkedAt: now(), info: null };
+        return { online: false, port: 0, info: null };
+      }
+      return Promise.all(rest.map(function (p) { return probeSinglePort(p, settings, 150); }))
+        .then(function (results) {
+          for (var i = 0; i < results.length; i += 1) {
+            if (results[i]) {
+              bridgeState = {
+                port: results[i].port, online: true, checkedAt: now(), info: results[i].info
+              };
+              return results[i];
+            }
+          }
+          bridgeState = { port: 0, online: false, checkedAt: now(), info: null };
+          return { online: false, port: 0, info: null };
+        });
+    });
   }
 
   function bridgePost(settings, path, body) {
@@ -181,6 +212,7 @@
       model: settings.llmModel || 'deepseek-chat',
       messages: buildLLMMessages(request.text, request.targetLang, settings.style, request.action),
       temperature: 0.2,
+      max_tokens: Math.max(Math.min(request.text.length * 4, 4096), 512),
       stream: false
     };
     var headers = { 'Content-Type': 'application/json' };
@@ -211,63 +243,190 @@
       });
   }
 
-  function translateViaFree(request) {
-    var text = request.text;
-    var source = detectSourceLang(text);
-    var target = request.targetLang;
-    var encoded = encodeURIComponent(text);
-    var directionsOk = (source === 'zh-CN' && target === 'en') || (source === 'en' && target === 'zh-CN');
-    var steps = [];
+  function recordChannelOk(name, ms) {
+    delete channelCooldown[name];
+    var prev = channelLatency[name];
+    channelLatency[name] = prev == null ? ms : (prev * 0.65 + ms * 0.35);
+  }
 
-    if (directionsOk) {
-      steps.push(function () {
-        return freeRequest('https://aidemo.youdao.com/trans', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'q=' + encoded + '&from=Auto&to=Auto'
-        }, 4000).then(function (data) {
-          var value = data && data.translation && data.translation[0];
-          if (!value) throw new Error('有道返回空');
-          return String(value).trim();
-        });
+  function recordChannelFail(name, cooldownMs) {
+    channelCooldown[name] = now() + cooldownMs;
+  }
+
+  function orderChannels(list) {
+    var ts = now();
+    var healthy = [];
+    var cooled = [];
+    for (var i = 0; i < list.length; i += 1) {
+      var item = list[i];
+      var until = channelCooldown[item.name] || 0;
+      if (until > ts) {
+        cooled.push({ until: until, idx: i, item: item });
+      } else {
+        var lat = channelLatency[item.name];
+        healthy.push({ unknown: lat == null ? 1 : 0, lat: lat == null ? 0 : lat, idx: i, item: item });
+      }
+    }
+    healthy.sort(function (a, b) {
+      return (a.unknown - b.unknown) || (a.lat - b.lat) || (a.idx - b.idx);
+    });
+    cooled.sort(function (a, b) {
+      return (a.until - b.until) || (a.idx - b.idx);
+    });
+    return healthy.map(function (x) { return x.item; }).concat(cooled.map(function (x) { return x.item; }));
+  }
+
+  function splitFreeChunks(text, limit) {
+    var maxLen = limit || FREE_CHUNK_LIMIT;
+    if (text.length <= maxLen) return [text];
+    var chunks = [];
+    var buf = '';
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      buf += ch;
+      if (buf.length >= maxLen || ('。！？.!?\n'.indexOf(ch) >= 0 && buf.length >= Math.floor(maxLen / 3))) {
+        if (buf.trim()) chunks.push(buf);
+        buf = '';
+      }
+    }
+    if (buf.trim()) chunks.push(buf);
+    return chunks.length ? chunks : [text];
+  }
+
+  function mapLimit(items, concurrency, worker) {
+    var results = new Array(items.length);
+    var cursor = 0;
+    var active = Math.min(concurrency, items.length);
+    function runWorker() {
+      if (cursor >= items.length) return Promise.resolve();
+      var idx = cursor++;
+      return Promise.resolve().then(function () {
+        return worker(items[idx], idx);
+      }).then(function (val) {
+        results[idx] = val;
+        return runWorker();
       });
     }
-    steps.push(function () {
-      var url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl='
-        + encodeURIComponent(source) + '&tl=' + encodeURIComponent(target) + '&dt=t&q=' + encoded;
-      return freeRequest(url, {}, 6000).then(function (data) {
-        if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error('Google 返回异常');
-        var value = data[0].map(function (seg) { return seg && seg[0] ? seg[0] : ''; }).join('');
-        if (!value.trim()) throw new Error('Google 返回空');
-        return value.trim();
-      });
-    });
-    steps.push(function () {
-      var url = 'https://api.mymemory.translated.net/get?q=' + encoded
-        + '&langpair=' + encodeURIComponent(source) + '|' + encodeURIComponent(target);
-      return freeRequest(url, {}, 6000).then(function (data) {
-        var value = data && data.responseData && data.responseData.translatedText;
-        if (!value || /^MYMEMORY/i.test(value) || /QUERY LENGTH LIMIT/i.test(value)) {
-          throw new Error('MyMemory 返回异常');
+    var runners = [];
+    for (var i = 0; i < active; i += 1) runners.push(runWorker());
+    return Promise.all(runners).then(function () { return results; });
+  }
+
+  function translateFreeOnce(text, source, target) {
+    var encoded = encodeURIComponent(text);
+    var directionsOk = (source === 'zh-CN' && target === 'en') || (source === 'en' && target === 'zh-CN');
+    var channels = [];
+
+    if (directionsOk) {
+      channels.push({
+        name: 'youdao',
+        run: function () {
+          var t0 = now();
+          return freeRequest('https://aidemo.youdao.com/trans', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+            body: 'q=' + encoded + '&from=Auto&to=' + (target === 'zh-CN' ? 'zh-CHS' : 'en')
+          }, 2500).then(function (data) {
+            var value = data && data.translation && data.translation[0];
+            if (!value) {
+              var code = data && (data.code || data.errorCode);
+              recordChannelFail('youdao', code && String(code) !== '0' ? COOLDOWN_AUTH_MS : COOLDOWN_NET_MS);
+              throw new Error('有道返回空');
+            }
+            recordChannelOk('youdao', now() - t0);
+            return String(value).trim();
+          }, function (err) {
+            recordChannelFail('youdao', COOLDOWN_NET_MS);
+            throw err;
+          });
         }
-        return String(value).trim();
       });
+    }
+    channels.push({
+      name: 'google',
+      run: function () {
+        var t0 = now();
+        var body = 'client=gtx&sl=' + encodeURIComponent(source)
+          + '&tl=' + encodeURIComponent(target) + '&dt=t&q=' + encoded;
+        return freeRequest('https://translate.googleapis.com/translate_a/single', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+          body: body
+        }, 3500).then(function (data) {
+          if (!Array.isArray(data) || !Array.isArray(data[0])) {
+            recordChannelFail('google', COOLDOWN_NET_MS);
+            throw new Error('Google 返回异常');
+          }
+          var value = data[0].map(function (seg) { return seg && seg[0] ? seg[0] : ''; }).join('');
+          if (!value.trim()) {
+            recordChannelFail('google', COOLDOWN_NET_MS);
+            throw new Error('Google 返回空');
+          }
+          recordChannelOk('google', now() - t0);
+          return value.trim();
+        }, function (err) {
+          recordChannelFail('google', COOLDOWN_NET_MS);
+          throw err;
+        });
+      }
+    });
+    channels.push({
+      name: 'mymemory',
+      run: function () {
+        var t0 = now();
+        var url = 'https://api.mymemory.translated.net/get?q=' + encoded
+          + '&langpair=' + encodeURIComponent(source) + '|' + encodeURIComponent(target);
+        return freeRequest(url, {}, 3000).then(function (data) {
+          var value = data && data.responseData && data.responseData.translatedText;
+          if (!value || /^MYMEMORY/i.test(value) || /QUERY LENGTH LIMIT/i.test(value)) {
+            recordChannelFail('mymemory', COOLDOWN_NET_MS);
+            throw new Error('MyMemory 返回异常');
+          }
+          recordChannelOk('mymemory', now() - t0);
+          return String(value).trim();
+        }, function (err) {
+          recordChannelFail('mymemory', COOLDOWN_NET_MS);
+          throw err;
+        });
+      }
     });
 
+    var ordered = orderChannels(channels);
     var i = 0;
     function next(lastError) {
-      if (i >= steps.length) {
+      if (i >= ordered.length) {
         return { ok: false, text: '', channel: 'free',
           error: '免费通道全部失败（有道 / Google / MyMemory）：' + (lastError || '无响应') };
       }
-      var step = steps[i++];
-      return step().then(function (text) {
-        return { ok: true, text: text, channel: 'free', fromCache: false };
+      var step = ordered[i++];
+      return step.run().then(function (translated) {
+        return { ok: true, text: translated, channel: 'free', fromCache: false };
       }).catch(function (error) {
         return next(error && error.message ? error.message : String(error));
       });
     }
     return next('');
+  }
+
+  function translateViaFree(request) {
+    var text = request.text;
+    var source = detectSourceLang(text);
+    var target = request.targetLang;
+    var chunks = splitFreeChunks(text, FREE_CHUNK_LIMIT);
+    if (chunks.length === 1) {
+      return translateFreeOnce(chunks[0], source, target);
+    }
+    return mapLimit(chunks, MAX_CHUNK_CONCURRENCY, function (chunk) {
+      return translateFreeOnce(chunk, source, target).then(function (res) {
+        if (!res || !res.ok) throw new Error((res && res.error) || '分段翻译失败');
+        return res.text;
+      });
+    }).then(function (parts) {
+      return { ok: true, text: parts.join(' ').trim(), channel: 'free', fromCache: false };
+    }).catch(function (error) {
+      return { ok: false, text: '', channel: 'free',
+        error: error && error.message ? error.message : String(error) };
+    });
   }
 
   function cacheKey(request, settings) {
@@ -299,6 +458,9 @@
       var cached = resultCache.get(key);
       return Promise.resolve(Object.assign({}, cached, { fromCache: true }));
     }
+    if (inFlight.has(key)) {
+      return inFlight.get(key);
+    }
 
     var engine = settings.engine || 'auto';
     var hasLLM = !!String(settings.llmApiUrl || '').trim();
@@ -317,17 +479,22 @@
       return translateViaFree(normalized);
     }
 
-    if (engine === 'free' || engine === 'llm') return direct().then(finish);
+    var task = (engine === 'free' || engine === 'llm')
+      ? direct().then(finish)
+      : probeBridge(settings).then(function (state) {
+          if (!state.online) return direct();
+          return translateViaBridge(normalized, settings).then(function (result) {
+            if (result && result.ok) return result;
+            // 桥接在线但翻译失败：不要静默回退到公共接口（会把正文发给第三方），
+            // 与桌面端 allow_public_fallback=False 的隐私口径保持一致。
+            return result || direct();
+          });
+        }).then(finish);
 
-    return probeBridge(settings).then(function (state) {
-      if (!state.online) return direct();
-      return translateViaBridge(normalized, settings).then(function (result) {
-        if (result && result.ok) return result;
-        // 桥接在线但翻译失败：不要静默回退到公共接口（会把正文发给第三方），
-        // 与桌面端 allow_public_fallback=False 的隐私口径保持一致。
-        return result || direct();
-      });
-    }).then(finish);
+    inFlight.set(key, task);
+    var cleanup = function () { inFlight.delete(key); };
+    task.then(cleanup, cleanup);
+    return task;
   }
 
   /** 写历史 / 生词本：优先写桌面端 SQLite，失败时留一份插件本地记录。 */
@@ -370,7 +537,12 @@
     bridgeState = { port: 0, online: false, checkedAt: 0, info: null };
   }
 
-  function clearResultCache() { resultCache.clear(); }
+  function clearResultCache() {
+    resultCache.clear();
+    inFlight.clear();
+    channelCooldown = Object.create(null);
+    channelLatency = Object.create(null);
+  }
 
   root.ManggoTranslate = {
     probeBridge: probeBridge,

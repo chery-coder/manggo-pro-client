@@ -5,27 +5,42 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * 真实翻译（供输入法使用）。
- *
- * 之前这里只有一张手写词表，用户打任何没收录的句子都只会看到「未覆盖」，
- * 等于功能不可用。现在改为调用线上翻译接口；词表退化为**离线兜底**，
- * 只有网络失败时才查，避免把「网络挂了」误报成「这个词没收录」。
- *
- * 与 Flutter 侧的 lib/services/translation_service.dart 使用同一接口与同样的
- * 语言码映射，两端译文保持一致。
+ * 真实翻译（供输入法使用）：复用 Keep-Alive 连接池 + LRU 缓存 + 并发分段 + 多通道冷却回退。
  */
 object RemoteTranslator {
 
-    private const val ENDPOINT =
+    private const val GOOGLE_ENDPOINT =
         "https://translate.googleapis.com/translate_a/single"
+    private const val MYMEMORY_ENDPOINT =
+        "https://api.mymemory.translated.net/get"
 
-    private const val TIMEOUT_MS = 12000
+    private const val CONNECT_TIMEOUT_MS = 3500
+    private const val READ_TIMEOUT_MS = 5000
+    private const val FALLBACK_READ_TIMEOUT_MS = 4000
+    private const val COOLDOWN_MS = 60_000L
+    private const val CACHE_LIMIT = 200
+    private const val MYMEMORY_MAX_CHARS = 450
 
     /** 单次请求上限，超长按句切分 */
     private const val CHUNK_LIMIT = 1800
+
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > CACHE_LIMIT
+        }
+    }
+    private val channelCooldown = ConcurrentHashMap<String, Long>()
+    private val chunkPool = Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "manggo-ime-translate").apply { isDaemon = true }
+    }
 
     /** 源文本含中日韩字符时译成英文，否则译成中文（自绘键盘只能打拉丁字母） */
     fun targetFor(text: String): String = if (hasCjk(text)) "en" else "zh-CN"
@@ -41,14 +56,73 @@ object RemoteTranslator {
         if (input.isEmpty()) return null
         val source = sourceFor(input)
         val target = targetFor(input)
+        val cacheKey = "$source\u0001$target\u0001$input"
+        synchronized(cacheLock) {
+            cache[cacheKey]?.let { return it }
+        }
+
+        val chunks = split(input)
+        val translatedParts: List<String> = if (chunks.size == 1) {
+            val part = requestChunk(chunks[0], source, target) ?: return null
+            listOf(part)
+        } else {
+            val futures = chunks.map { chunk ->
+                chunkPool.submit(Callable { requestChunk(chunk, source, target) })
+            }
+            val collected = ArrayList<String>(chunks.size)
+            for (fut in futures) {
+                val part = try {
+                    fut.get()
+                } catch (_: Exception) {
+                    null
+                }
+                if (part == null) {
+                    futures.forEach { it.cancel(true) }
+                    return null
+                }
+                collected.add(part)
+            }
+            collected
+        }
 
         val out = StringBuilder()
-        for (chunk in split(input)) {
-            val part = request(chunk, source, target) ?: return null
+        for (part in translatedParts) {
             if (out.isNotEmpty() && !out.endsWith("\n")) out.append(' ')
             out.append(part)
         }
-        return out.toString().trim().ifEmpty { null }
+        val finalText = out.toString().trim().ifEmpty { null } ?: return null
+        if (cacheKey.length <= 2048) {
+            synchronized(cacheLock) {
+                cache[cacheKey] = finalText
+            }
+        }
+        return finalText
+    }
+
+    private fun isCooled(name: String): Boolean {
+        val until = channelCooldown[name] ?: return false
+        return System.currentTimeMillis() < until
+    }
+
+    private fun requestChunk(text: String, source: String, target: String): String? {
+        val channels = mutableListOf("google")
+        if (text.length <= MYMEMORY_MAX_CHARS) {
+            channels.add("mymemory")
+        }
+        channels.sortBy { if (isCooled(it)) 1 else 0 }
+        for (ch in channels) {
+            val res = if (ch == "google") {
+                requestGoogle(text, source, target)
+            } else {
+                requestMyMemory(text, source, target)
+            }
+            if (!res.isNullOrEmpty()) {
+                channelCooldown.remove(ch)
+                return res
+            }
+            channelCooldown[ch] = System.currentTimeMillis() + COOLDOWN_MS
+        }
+        return null
     }
 
     /** 按句末标点切分，只在超长时才切 */
@@ -81,7 +155,7 @@ object RemoteTranslator {
         return out
     }
 
-    private fun request(text: String, source: String, target: String): String? {
+    private fun requestGoogle(text: String, source: String, target: String): String? {
         var conn: HttpURLConnection? = null
         try {
             val body = listOf(
@@ -94,33 +168,71 @@ object RemoteTranslator {
                 URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
             }
 
-            conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+            conn = (URL(GOOGLE_ENDPOINT).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 doOutput = true
                 setRequestProperty(
                     "Content-Type",
                     "application/x-www-form-urlencoded; charset=utf-8"
                 )
                 setRequestProperty("User-Agent", "ManggoPro/1.0 (Android)")
+                setRequestProperty("Connection", "keep-alive")
             }
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
 
-            if (conn.responseCode != 200) return null
+            if (conn.responseCode != 200) {
+                try { conn.errorStream?.use { it.readBytes() } } catch (_: Exception) {}
+                return null
+            }
+            // 不调用 conn.disconnect()：正常读完并关闭 inputStream 即可把底层连接归还 Keep-Alive 池。
             val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
                 .use { it.readText() }
 
-            return parse(raw)
-        } catch (e: Exception) {
-            return null
-        } finally {
+            return parseGoogle(raw)
+        } catch (_: Exception) {
             conn?.disconnect()
+            return null
+        }
+    }
+
+    private fun requestMyMemory(text: String, source: String, target: String): String? {
+        var conn: HttpURLConnection? = null
+        try {
+            val url = "$MYMEMORY_ENDPOINT?q=${URLEncoder.encode(text, "UTF-8")}" +
+                "&langpair=${URLEncoder.encode("$source|$target", "UTF-8")}"
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = FALLBACK_READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", "ManggoPro/1.0 (Android)")
+                setRequestProperty("Connection", "keep-alive")
+            }
+            if (conn.responseCode != 200) {
+                try { conn.errorStream?.use { it.readBytes() } } catch (_: Exception) {}
+                return null
+            }
+            val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+                .use { it.readText() }
+            val trans = JSONObject(raw)
+                .optJSONObject("responseData")
+                ?.optString("translatedText", "")
+                ?.trim()
+                ?: return null
+            val upper = trans.uppercase()
+            if (trans.isEmpty() || upper.startsWith("MYMEMORY") || upper.contains("QUERY LENGTH LIMIT")) {
+                return null
+            }
+            return trans
+        } catch (_: Exception) {
+            conn?.disconnect()
+            return null
         }
     }
 
     /** 响应形如 [[["译文","原文",null,...]],null,"en",...]，长句会分多段 */
-    private fun parse(raw: String): String? = try {
+    private fun parseGoogle(raw: String): String? = try {
         val data = JSONArray(raw)
         val segs = data.optJSONArray(0) ?: return null
         val sb = StringBuilder()
@@ -130,7 +242,7 @@ object RemoteTranslator {
             if (piece.isNotEmpty()) sb.append(piece)
         }
         sb.toString().trim().ifEmpty { null }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         null
     }
 

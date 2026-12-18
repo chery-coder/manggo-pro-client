@@ -40,6 +40,8 @@ _ATTR_FOCUSED = "AXFocusedUIElement"
 _ATTR_VALUE = "AXValue"
 _ATTR_SELECTED_RANGE = "AXSelectedTextRange"
 _ATTR_SELECTED_TEXT = "AXSelectedText"
+_ATTR_SELECTED_MARKER_RANGE = "AXSelectedTextMarkerRange"
+_ATTR_STRING_FOR_MARKER_RANGE = "AXStringForTextMarkerRange"
 _ATTR_PARENT = "AXParent"
 
 # AX 读写会让个别 Electron 应用崩溃（用户实测：在飞书输入框里
@@ -123,6 +125,11 @@ def _services():
     lib.AXUIElementCopyAttributeValue.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
     ]
+    lib.AXUIElementCopyParameterizedAttributeValue.restype = ctypes.c_int
+    lib.AXUIElementCopyParameterizedAttributeValue.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
     lib.AXUIElementSetAttributeValue.restype = ctypes.c_int
     lib.AXUIElementSetAttributeValue.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
@@ -205,6 +212,16 @@ class _Ax:
         out = ctypes.c_void_p()
         err = self.ax.AXUIElementCopyAttributeValue(
             element, self.cfstr(name), ctypes.byref(out)
+        )
+        if err != _AX_OK or not out.value:
+            return err, None
+        return err, self.own(out.value)
+
+    def get_param_attr(self, element, name, param_ref):
+        """读取带参数的 AX 属性（如 AXStringForTextMarkerRange）。"""
+        out = ctypes.c_void_p()
+        err = self.ax.AXUIElementCopyParameterizedAttributeValue(
+            element, self.cfstr(name), param_ref, ctypes.byref(out)
         )
         if err != _AX_OK or not out.value:
             return err, None
@@ -329,6 +346,15 @@ def read_focused_selection() -> Optional[str]:
             text = s.to_str(ref) if err == _AX_OK else None
             if text:
                 return text
+            # WebKit / Chromium / 部分原生富文本视图通过 TextMarkerRange 暴露选区。
+            m_err, m_range = s.get_attr(node, _ATTR_SELECTED_MARKER_RANGE)
+            if m_err == _AX_OK and m_range:
+                s_err, s_ref = s.get_param_attr(
+                    node, _ATTR_STRING_FOR_MARKER_RANGE, m_range
+                )
+                m_text = s.to_str(s_ref) if s_err == _AX_OK else None
+                if m_text:
+                    return m_text
             # 退而求其次：全文 + 选区范围切片。
             sel = s.get_range(node)
             value = s.read_value(node)

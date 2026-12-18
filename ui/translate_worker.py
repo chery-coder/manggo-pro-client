@@ -16,16 +16,21 @@ from PySide6.QtCore import QThread, Signal
 
 class TranslateWorker(QThread):
     done = Signal(dict)
+    delta = Signal(str)
 
-    def __init__(self, translate_fn, text, parent=None):
+    def __init__(self, translate_fn, text, parent=None, *, stream: bool = False):
         super().__init__(parent)
         self._fn = translate_fn
         self._text = text
+        self._stream = stream
 
     def run(self):
         start = time.time()
         try:
-            result = self._fn(self._text)
+            if self._stream:
+                result = self._fn(self._text, self.delta.emit)
+            else:
+                result = self._fn(self._text)
             self.done.emit(
                 {
                     "ok": True,
@@ -45,9 +50,12 @@ class TranslateWorker(QThread):
             )
 
 
-def start_translate(parent, workers, translate_fn, text, done_slot):
-    worker = TranslateWorker(translate_fn, text, parent=parent)
+def start_translate(parent, workers, translate_fn, text, done_slot, on_delta_slot=None):
+    stream = on_delta_slot is not None
+    worker = TranslateWorker(translate_fn, text, parent=parent, stream=stream)
     worker.done.connect(done_slot)
+    if on_delta_slot is not None:
+        worker.delta.connect(on_delta_slot)
 
     def _cleanup():
         try:

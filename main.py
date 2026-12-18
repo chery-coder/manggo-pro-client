@@ -55,7 +55,15 @@ from core.autostart import is_autostart_enabled, set_autostart_enabled
 from core.version import get_channel, get_version
 _stage("import-replacer-done")
 from core.hook import GlobalKeyboardHook, hook_self_check
-from core.hook_macos import MacKeyboardHook, post_cmd_key, is_accessibility_trusted, wait_until_modifiers_released
+from core.hook_macos import (
+    MacKeyboardHook,
+    activate_app_by_pid,
+    frontmost_app_info,
+    is_accessibility_trusted,
+    post_cmd_key,
+    top_external_window_pid,
+    wait_until_modifiers_released,
+)
 from core.replacer_macos import MacReplacer
 from core.hook_linux import LinuxKeyboardHook, xtest_ctrl_key, open_display
 from core.replacer_linux import LinuxReplacer
@@ -184,6 +192,8 @@ class AppCoordinator(QObject):
         # 后台翻译线程持有列表（见 ui/translate_worker.start_translate）。
         self._translate_workers = []
 
+        # 划选捕获防重入锁（托盘/热键均在后台线程执行，避免并发抢剪贴板）。
+        self._selection_lock = threading.Lock()
         # 2. UI 组件全矩阵初始化
         self.toast = FloatToast()
         # 配置文件损坏时 load_config 已备份并记下路径，这里提示一次
@@ -397,7 +407,7 @@ class AppCoordinator(QObject):
 
         # 托盘与窗口联动 (100% 对齐原版功能)
         self.tray.open_main_requested.connect(lambda: force_activate_window(self.main_win))
-        self.tray.open_selection_requested.connect(self._on_hotkey_selection)
+        self.tray.open_selection_requested.connect(self._on_tray_selection)
         self.tray.open_snipping_requested.connect(self.snipping_widget.start_snipping)
         self.tray.open_voice_requested.connect(self.voice_win.start_listening)
         self.tray.open_history_requested.connect(lambda: force_activate_window(self.history_win))
@@ -490,18 +500,66 @@ class AppCoordinator(QObject):
     def _notify_bridge(self, status: str, message: str):
         self.notify_signal.emit(status, message)
 
-    def _on_hotkey_selection(self):
+    def _on_tray_selection(self):
+        """托盘菜单「划选文本翻译」入口：绝不阻塞 Qt 主线程。
+
+        此前直接把 open_selection_requested 连到 _on_hotkey_selection，
+        导致捕获流程同步跑在 UI 主线程（阻塞 1.8s+），且 macOS 上弹出
+        托盘菜单会抢走原应用（如 Telegram）的焦点，Cmd+C 落空。这里取出
+        弹窗前记录的外部应用 PID，投到后台线程先还原焦点再抓选区。
+        """
+        restore_pid = 0
+        if IS_MAC and hasattr(self, "tray") and hasattr(self.tray, "consume_last_external_pid"):
+            restore_pid = self.tray.consume_last_external_pid()
+        threading.Thread(
+            target=self._on_hotkey_selection,
+            kwargs={"source": "tray", "restore_pid": restore_pid},
+            daemon=True,
+        ).start()
+
+    def _on_hotkey_selection(self, source: str = "hotkey", restore_pid: int = 0):
+        lock = getattr(self, "_selection_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return
+        try:
+            self._run_selection_capture(source=source, restore_pid=restore_pid)
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def _run_selection_capture(self, source: str = "hotkey", restore_pid: int = 0):
         if IS_MAC:
-            # macOS：合成事件是 Cmd 系，与 Option 触发键不冲突，无需等修饰键松开；
-            # 剪贴板无序号，改用“先清空再等非空”判断复制成功（避免旧剪贴板冒充）。
-            # 全程打日志：此前只有成功才记一行，失败时控制台一片空白，
-            # 看日志无从分辨是授权、投递还是剪贴板坏了（用户实测反馈）。
+            if source == "tray":
+                # 先等 Qt 主线程把刚点的托盘菜单完全收起，再把前台焦点还给原应用。
+                time.sleep(0.06)
+                my_pid = os.getpid()
+                target_pid = restore_pid
+                if not target_pid:
+                    cur_pid, _ = frontmost_app_info()
+                    if cur_pid == my_pid:
+                        target_pid = top_external_window_pid(exclude_pid=my_pid)
+                if target_pid and target_pid != my_pid:
+                    restored = activate_app_by_pid(target_pid, wait_timeout=0.5)
+                    fp, fn = frontmost_app_info()
+                    _log_info(
+                        "APP",
+                        f"[SELECTION] mac tray restore focus target_pid={target_pid} "
+                        f"ok={restored} frontmost={fn}({fp})",
+                    )
+
             trusted = is_accessibility_trusted()
-            _log_info("APP", f"[SELECTION] mac capture start, accessibility_trusted={trusted}")
+            front_pid, front_name = frontmost_app_info()
+            _log_info(
+                "APP",
+                f"[SELECTION] mac capture start, accessibility_trusted={trusted}, "
+                f"source={source}, frontmost={front_name}({front_pid})",
+            )
             # Option+Q 触发时用户多半还按着 Option：等它松开再发
             # Cmd+C，否则部分应用把合成键当成 Option+Cmd+C（不复制）。
             waited = wait_until_modifiers_released()
-            if waited and waited > 0.05:
+            if waited < 0:
+                _log_info("APP", "[SELECTION] modifiers release timed out after 1.2s")
+            elif waited > 0.05:
                 _log_info("APP", f"[SELECTION] waited {waited:.2f}s for modifiers to release")
             # 先试 AX 静默读取选中文本：不发 Cmd+C 就没有「编辑」菜单
             # 闪烁，也不惊动剪贴板；读不到再走下面的合成键流程。
@@ -514,38 +572,90 @@ class AppCoordinator(QObject):
                 _log_info("APP", f"[SELECTION] Captured via AX: {len(_ax_text.strip())} chars")
                 self.selection_translate_signal.emit(_ax_text.strip())
                 return
+
+            # 优先用 NSPasteboard.changeCount 判断 Cmd+C 是否真正写入剪贴板
+            # （与 Windows 的 GetClipboardSequenceNumber 同语义）：既不误读旧内容，
+            # 失败时也不会把用户原有剪贴板（含图片/文件）清空。
+            from core import clipboard_macos as _mac_clip
+            use_change_count = True
+            try:
+                _mac_clip.change_count()
+            except Exception:
+                use_change_count = False
+
             captured = ""
+            ever_changed = False
             for attempt in (1, 2):
                 if attempt == 2:
                     time.sleep(0.1)
-                try:
-                    pyperclip.copy("")
-                except Exception as e:
-                    _log_error("APP", f"[SELECTION] clipboard clear failed: {e}")
-                time.sleep(0.02)
+                cc_before = -1
+                if use_change_count:
+                    try:
+                        cc_before = _mac_clip.change_count()
+                    except Exception:
+                        use_change_count = False
+                if not use_change_count:
+                    try:
+                        pyperclip.copy("")
+                    except Exception as e:
+                        _log_error("APP", f"[SELECTION] clipboard clear failed: {e}")
+                    time.sleep(0.02)
                 try:
                     post_ok = post_cmd_key("C")
                 except Exception as e:
                     post_ok = False
                     _log_error("APP", f"[SELECTION] post Cmd+C raised: {e}")
                 start = time.time()
+                cc_after = cc_before
                 while time.time() - start < 0.8:
-                    try:
-                        text = pyperclip.paste().strip()
-                    except Exception:
-                        text = ""
-                    if text:
-                        captured = text
-                        break
+                    if use_change_count:
+                        try:
+                            cc_after = _mac_clip.change_count()
+                        except Exception:
+                            cc_after = cc_before
+                        if cc_after != cc_before:
+                            ever_changed = True
+                            try:
+                                text = pyperclip.paste().strip()
+                            except Exception:
+                                text = ""
+                            if text:
+                                captured = text
+                                break
+                    else:
+                        try:
+                            text = pyperclip.paste().strip()
+                        except Exception:
+                            text = ""
+                        if text:
+                            ever_changed = True
+                            captured = text
+                            break
                     time.sleep(0.02)
-                _log_info("APP", f"[SELECTION] attempt {attempt}: post_ok={post_ok}, clipboard={len(captured)} chars")
+                cc_note = f", cc={cc_before}->{cc_after}" if use_change_count else ""
+                _log_info(
+                    "APP",
+                    f"[SELECTION] attempt {attempt}: post_ok={post_ok}{cc_note}, "
+                    f"clipboard={len(captured)} chars",
+                )
                 if captured:
                     break
             if captured:
                 _log_info("APP", f"[SELECTION] Captured: {len(captured)} chars")
                 self.selection_translate_signal.emit(captured)
+            elif ever_changed:
+                _log_error(
+                    "APP",
+                    f"[SELECTION] mac capture failed, accessibility_trusted={trusted}, "
+                    f"frontmost={front_name}({front_pid}) (clipboard changed but text empty)",
+                )
+                self.notify_signal.emit("failed", "已复制但未能读取剪贴板内容")
             else:
-                _log_error("APP", f"[SELECTION] mac capture failed, accessibility_trusted={trusted}")
+                _log_error(
+                    "APP",
+                    f"[SELECTION] mac capture failed, accessibility_trusted={trusted}, "
+                    f"frontmost={front_name}({front_pid}) (clipboard unchanged)",
+                )
                 self.notify_signal.emit("failed", "未检测到鼠标选中文本")
             return
         if IS_LINUX:

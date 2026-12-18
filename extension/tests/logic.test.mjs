@@ -239,6 +239,51 @@ test('结果缓存命中时标记 fromCache 且不重复发请求', async () => 
   assert.equal(calls, 1);
 });
 
+test('有道返回 401 冷却后，第二次请求直接跳过有道命中 Google', async () => {
+  const seen = [];
+  mockFetch((url) => {
+    seen.push(url);
+    if (url.includes('aidemo.youdao.com')) {
+      return response({ code: 401, msg: 'not login' });
+    }
+    if (url.includes('translate.googleapis.com')) {
+      return response([[['Hello', '你好']], null, 'en']);
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const config = settings({ engine: 'free', targetLang: 'en' });
+  const r1 = await Translate.translate({ text: '第一句' }, config);
+  assert.equal(r1.ok, true);
+  assert.equal(seen.length, 2);
+
+  seen.length = 0;
+  const r2 = await Translate.translate({ text: '第二句' }, config);
+  assert.equal(r2.ok, true);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].includes('translate.googleapis.com'));
+});
+
+test('并发相同翻译请求去重，只发一次网络请求', async () => {
+  let calls = 0;
+  mockFetch((url) => {
+    if (url.includes('aidemo.youdao.com')) {
+      calls += 1;
+      return new Promise((resolve) => setTimeout(() => resolve(response({ translation: ['Hello'] })), 30));
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const config = settings({ engine: 'free', targetLang: 'en' });
+  const [a, b, c] = await Promise.all([
+    Translate.translate({ text: '并发去重' }, config),
+    Translate.translate({ text: '并发去重' }, config),
+    Translate.translate({ text: '并发去重' }, config)
+  ]);
+  assert.equal(a.text, 'Hello');
+  assert.equal(b.text, 'Hello');
+  assert.equal(c.text, 'Hello');
+  assert.equal(calls, 1);
+});
+
 test('桌面端离线时历史记录落地到插件本地存储', async () => {
   mockFetch(() => { throw new Error('no desktop'); });
   const result = await Translate.saveRecord(

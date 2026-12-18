@@ -24,7 +24,9 @@ _POINTER_FUNCS = (
     "CGEventTapEnable", "CFMachPortCreateRunLoopSource",
     "CFMachPortInvalidate", "CFRunLoopGetCurrent", "CFRunLoopAddSource",
     "CFRunLoopRun", "CFRunLoopStop", "CFRelease",
-    "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventPost",
+    "CGEventSourceCreate", "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventPost",
+    "CGWindowListCopyWindowInfo", "CFArrayGetCount", "CFArrayGetValueAtIndex",
+    "CFDictionaryGetValue", "CFNumberGetValue", "CFStringCreateWithCString",
 )
 
 

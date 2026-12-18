@@ -12,10 +12,17 @@ P5 流式中断不留半截译文、不写缓存；缓存命中标记「来自�
 from __future__ import annotations
 
 from core.logging import error as _log_error, debug as _log_debug
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import http.client
+import io
 import ipaddress
 import json
 import os
 import re
+import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +39,280 @@ from core.translation_cache import TranslationCache, channel_fingerprint, make_c
 
 class TranslationError(Exception):
     """翻译失败：调用方必须把原因展示给用户，绝不能悄悄返回原文冒充译文。"""
+
+
+_ORIG_URLOPEN = urllib.request.urlopen
+_SHARED_SSL_CTX = ssl.create_default_context()
+_PROXY_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_SHARED_SSL_CTX)
+)
+
+
+class _PooledResponse:
+    """兼容 urllib 响应的轻量上下文对象，支持一次性读取与 SSE 逐行流式读取。"""
+
+    def __init__(
+        self,
+        pool: "_KeepAlivePool",
+        key: tuple[str, str, int],
+        conn: http.client.HTTPConnection,
+        resp: http.client.HTTPResponse,
+        *,
+        body: bytes | None = None,
+    ):
+        self._pool = pool
+        self._key = key
+        self._conn = conn
+        self._resp = resp
+        self._body = body
+        self.status = resp.status
+        self.headers = resp.headers
+        self._closed = False
+
+    def read(self) -> bytes:
+        if self._body is not None:
+            return self._body
+        data = self._resp.read()
+        if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                data = gzip.decompress(data)
+            except Exception:
+                pass
+        self._body = data
+        return data
+
+    def __iter__(self):
+        if self._body is not None:
+            return iter(io.BytesIO(self._body))
+        return self._iter_lines()
+
+    def _iter_lines(self):
+        while True:
+            line = self._resp.readline()
+            if not line:
+                break
+            yield line
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._conn is None:
+            return
+        conn = self._conn
+        resp = self._resp
+        self._conn = None
+        try:
+            can_reuse = (
+                resp is not None
+                and not resp.will_close
+                and resp.isclosed()
+            )
+        except Exception:
+            can_reuse = False
+        if can_reuse:
+            self._pool._release(self._key, conn)
+        else:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+
+class _KeepAlivePool:
+    """标准库零依赖 HTTP/1.1 Keep-Alive 连接池 + 共享 SSLContext。
+
+    urllib.request.urlopen 每次请求都重建 TCP + TLS 握手并重读系统 CA 证书，
+    实测单次多耗 300~1200ms。本池按 (scheme, host, port) 复用长连接，并在
+    复用连接遇到对端静默断开时自动重连一次。
+    """
+
+    _MAX_IDLE_PER_HOST = 4
+    _IDLE_TTL = 45.0
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle: dict[tuple[str, str, int], list[tuple[http.client.HTTPConnection, float]]] = {}
+
+    def _acquire(
+        self, key: tuple[str, str, int], timeout: float
+    ) -> tuple[http.client.HTTPConnection, bool]:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.get(key)
+            while bucket:
+                conn, ts = bucket.pop()
+                if now - ts <= self._IDLE_TTL and getattr(conn, "sock", None) is not None:
+                    conn.timeout = timeout
+                    try:
+                        conn.sock.settimeout(timeout)
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        continue
+                    return conn, True
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        scheme, host, port = key
+        if scheme == "https":
+            return http.client.HTTPSConnection(
+                host, port=port, timeout=timeout, context=_SHARED_SSL_CTX
+            ), False
+        return http.client.HTTPConnection(host, port=port, timeout=timeout), False
+
+    def _release(self, key: tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) >= self._MAX_IDLE_PER_HOST:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+            bucket.append((conn, now))
+
+    def close_all(self) -> None:
+        with self._lock:
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            for conn, _ts in bucket:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def open(
+        self,
+        req: urllib.request.Request,
+        timeout: float = 5.0,
+        *,
+        stream: bool = False,
+    ) -> _PooledResponse:
+        parsed = urllib.parse.urlsplit(req.full_url)
+        scheme = (parsed.scheme or "https").lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        method = req.get_method()
+        body = req.data
+        headers = {k: v for k, v in req.header_items()}
+        headers.setdefault("Connection", "keep-alive")
+        if not stream:
+            headers.setdefault("Accept-Encoding", "gzip")
+        key = (scheme, host, port)
+
+        last_exc: Exception | None = None
+        for attempt in (0, 1):
+            conn, reused = self._acquire(key, timeout)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                resp = conn.getresponse()
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                http.client.CannotSendRequest,
+                BrokenPipeError,
+                ConnectionResetError,
+            ) as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                last_exc = exc
+                if reused and attempt == 0:
+                    continue
+                raise urllib.error.URLError(exc) from exc
+            except Exception as exc:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise urllib.error.URLError(exc) from exc
+
+            if resp.status >= 400:
+                err_body = b""
+                try:
+                    err_body = resp.read()
+                except Exception:
+                    pass
+                if not resp.will_close and resp.isclosed():
+                    self._release(key, conn)
+                else:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    resp.status,
+                    resp.reason,
+                    resp.headers,
+                    io.BytesIO(err_body),
+                )
+
+            if stream:
+                return _PooledResponse(self, key, conn, resp, body=None)
+
+            raw = resp.read()
+            if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                try:
+                    raw = gzip.decompress(raw)
+                except Exception:
+                    pass
+            if not resp.will_close and resp.isclosed():
+                self._release(key, conn)
+            else:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            return _PooledResponse(self, key, None, resp, body=raw)
+
+        raise urllib.error.URLError(last_exc or "connection failed")
+
+
+_HTTP_POOL = _KeepAlivePool()
+
+
+def _should_use_proxy(url: str) -> bool:
+    """系统配置了代理且目标非本地地址时，交回 urllib 代理栈处理。"""
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return False
+    if not proxies:
+        return False
+    parsed = urllib.parse.urlsplit(url)
+    scheme = (parsed.scheme or "https").lower()
+    if not (proxies.get(scheme) or proxies.get("all")):
+        return False
+    if _is_local_url(url) or urllib.request.proxy_bypass(parsed.hostname or ""):
+        return False
+    return True
+
+
+def _urlopen(req: urllib.request.Request, timeout: float = 5.0, *, stream: bool = False):
+    """统一 HTTP 入口：单测 mock urlopen 时透传，生产直连走 Keep-Alive 池。"""
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    if _should_use_proxy(req.full_url):
+        return _PROXY_OPENER.open(req, timeout=timeout)
+    return _HTTP_POOL.open(req, timeout=timeout, stream=stream)
 
 
 def _is_local_url(url: str) -> bool:
@@ -251,8 +532,49 @@ class FreeTranslator(BaseTranslator):
     """
     内置开箱即用的免费翻译引擎（基于公用翻译接口，无需 API Key）
     """
+
+    _MAX_CHUNK_WORKERS = 4
+    _COOLDOWN_NET_S = 60.0
+    _COOLDOWN_AUTH_S = 120.0
+
     def __init__(self):
         self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        # 按实例记录通道健康与 EWMA 延迟：生产中 TranslationManager 复用同一实例，
+        # 遇到已失效通道（如 aidemo.youdao.com 返回 401 not login）立即进入冷却，
+        # 后续请求不再每句白等；单测新建 FreeTranslator() 互不影响。
+        self._health_lock = threading.Lock()
+        self._channel_cooldown: dict[str, float] = {}
+        self._channel_latency: dict[str, float] = {}
+
+    def _record_ok(self, name: str, elapsed_s: float) -> None:
+        with self._health_lock:
+            self._channel_cooldown.pop(name, None)
+            prev = self._channel_latency.get(name)
+            self._channel_latency[name] = (
+                elapsed_s if prev is None else (prev * 0.65 + elapsed_s * 0.35)
+            )
+
+    def _record_fail(self, name: str, cooldown_s: float) -> None:
+        with self._health_lock:
+            self._channel_cooldown[name] = time.monotonic() + cooldown_s
+
+    def _order_channels(self, names: list[str]) -> list[str]:
+        now = time.monotonic()
+        with self._health_lock:
+            healthy = []
+            cooled = []
+            for idx, name in enumerate(names):
+                until = self._channel_cooldown.get(name, 0.0)
+                if until > now:
+                    cooled.append((until, idx, name))
+                else:
+                    lat = self._channel_latency.get(name)
+                    healthy.append((lat is None, lat if lat is not None else 0.0, idx, name))
+        # 有历史耗时样本的健康通道按快到慢排；尚未测速的保持默认优先级顺序；
+        # 冷却中的通道挪到末尾兜底（避免网络刚恢复时完全不试）。
+        healthy.sort(key=lambda item: (item[0], item[1], item[2]))
+        cooled.sort(key=lambda item: (item[0], item[1]))
+        return [item[3] for item in healthy] + [item[2] for item in cooled]
 
     def translate(self, text: str, source_lang: str = "auto", target_lang: str = "auto") -> str:
         clean_text = text.strip()
@@ -264,27 +586,141 @@ class FreeTranslator(BaseTranslator):
             target_lang = "en" if is_predominantly_chinese(clean_text) else "zh-CN"
 
         if len(clean_text) > FREE_CHUNK_LIMIT:
-            # 长文本分段翻译（实测：2104 字整段发送时三家免费
-            # 通道全部因长度失败，界面只剩一句“翻译失败”，用户
-            # 观感是“点了没反应”）。任一段失败整体报错并标明
-            # 段号，绝不拿半截译文冒充完整结果。
+            # 长文本分段并发翻译（上限 4 并发），按原文段落顺序拼回；
+            # 任一段失败按最小段号报错，绝不拿半截译文冒充完整结果。
             chunks = split_text_chunks(clean_text)
-            parts = []
-            for idx, (chunk, sep) in enumerate(chunks, start=1):
-                try:
-                    parts.append(
-                        self._translate_once(chunk, source_lang, target_lang) + sep
-                    )
-                except TranslationError as e:
-                    raise TranslationError(
-                        f"长文本分段翻译失败（第 {idx}/{len(chunks)} 段）：{e}"
-                    )
+            workers = min(self._MAX_CHUNK_WORKERS, len(chunks))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(self._translate_once, chunk, source_lang, target_lang)
+                    for chunk, _sep in chunks
+                ]
+                parts: list[str] = []
+                for idx, (fut, (_chunk, sep)) in enumerate(zip(futures, chunks), start=1):
+                    try:
+                        parts.append(fut.result() + sep)
+                    except TranslationError as e:
+                        for rest in futures[idx:]:
+                            rest.cancel()
+                        raise TranslationError(
+                            f"长文本分段翻译失败（第 {idx}/{len(chunks)} 段）：{e}"
+                        )
             return "".join(parts).strip()
 
         return self._translate_once(clean_text, source_lang, target_lang)
 
+    def _try_youdao(self, clean_text: str, target_lang: str, is_zh_target: bool, is_en_target: bool):
+        """返回 (译文或 None, 是否回显)。"""
+        t0 = time.monotonic()
+        try:
+            yd_url = "https://aidemo.youdao.com/trans"
+            yd_to = "zh-CHS" if is_zh_target else ("en" if is_en_target else "Auto")
+            data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": yd_to}).encode("utf-8")
+            req = urllib.request.Request(
+                yd_url,
+                data=data,
+                headers={
+                    "User-Agent": self.user_agent,
+                    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                },
+            )
+            with _urlopen(req, timeout=2.2) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                trans_arr = res.get("translation", [])
+                candidate = ""
+                if trans_arr and trans_arr[0]:
+                    candidate = trans_arr[0].strip()
+                elif res.get("ec", {}).get("word"):
+                    for w in res.get("ec", {}).get("word", []):
+                        trs = w.get("trs", [])
+                        if trs and isinstance(trs[0], dict):
+                            tr_text = trs[0].get("tr", [{}])[0].get("l", {}).get("i", [""])[0]
+                            if tr_text:
+                                candidate = tr_text.strip()
+                                break
+                if not candidate:
+                    code = res.get("code") or res.get("errorCode")
+                    msg = str(res.get("msg") or "")
+                    if code and str(code) != "0":
+                        _log_debug("TRANSLATOR", f"free channel Youdao refused (code={code} msg={msg!r}), cooling down")
+                        self._record_fail("youdao", self._COOLDOWN_AUTH_S)
+                        return None, False
+                    return None, True
+                if not _is_source_echo(clean_text, candidate) \
+                        and not _is_partial_echo(clean_text, candidate) \
+                        and not _is_missing_target_lang(clean_text, candidate, target_lang):
+                    self._record_ok("youdao", time.monotonic() - t0)
+                    return candidate, False
+                _log_debug("TRANSLATOR", "free channel Youdao returned source text (or partial/untranslated echo), trying next channel")
+                return None, True
+        except Exception as e:
+            _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
+            self._record_fail("youdao", self._COOLDOWN_NET_S)
+            return None, False
+
+    def _try_google(self, clean_text: str, google_sl: str, google_tl: str, target_lang: str):
+        t0 = time.monotonic()
+        try:
+            url = "https://translate.googleapis.com/translate_a/single"
+            body = urllib.parse.urlencode({
+                "client": "gtx",
+                "sl": google_sl,
+                "tl": google_tl,
+                "dt": "t",
+                "q": clean_text,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "User-Agent": self.user_agent,
+                    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                },
+            )
+            with _urlopen(req, timeout=3.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                result = "".join([segment[0] for segment in data[0] if segment[0]])
+                if result:
+                    candidate = result.strip()
+                    if candidate and not _is_source_echo(clean_text, candidate) \
+                            and not _is_partial_echo(clean_text, candidate) \
+                            and not _is_missing_target_lang(clean_text, candidate, target_lang):
+                        self._record_ok("google", time.monotonic() - t0)
+                        return candidate, False
+                    _log_debug("TRANSLATOR", "free channel Google returned source text (or partial/untranslated echo), trying next channel")
+                    return None, True
+                return None, False
+        except Exception as e:
+            _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
+            self._record_fail("google", self._COOLDOWN_NET_S)
+            return None, False
+
+    def _try_mymemory(self, clean_text: str, mm_sl: str, mm_tl: str, target_lang: str):
+        t0 = time.monotonic()
+        try:
+            url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={mm_sl}|{mm_tl}"
+            req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+            with _urlopen(req, timeout=2.5) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                trans = res.get("responseData", {}).get("translatedText", "")
+                if trans and not trans.strip().upper().startswith("MYMEMORY") \
+                        and "QUERY LENGTH LIMIT" not in trans.upper():
+                    candidate = trans.strip()
+                    if candidate and not _is_source_echo(clean_text, candidate) \
+                            and not _is_partial_echo(clean_text, candidate) \
+                            and not _is_missing_target_lang(clean_text, candidate, target_lang):
+                        self._record_ok("mymemory", time.monotonic() - t0)
+                        return candidate, False
+                    _log_debug("TRANSLATOR", "free channel MyMemory returned source text (or partial/untranslated echo), trying next channel")
+                    return None, True
+                return None, False
+        except Exception as e:
+            _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
+            self._record_fail("mymemory", self._COOLDOWN_NET_S)
+            return None, False
+
     def _translate_once(self, clean_text: str, source_lang: str, target_lang: str) -> str:
-        """单次（<= FREE_CHUNK_LIMIT 字）翻译：依次试三家免费通道。
+        """单次（<= FREE_CHUNK_LIMIT 字）翻译：按健康度与速度顺序试免费通道。
 
         任一家拿到「原文回显」都不算成功，记日志后继续试下一家；
         三家全回显 / 全失败都抛 ``TranslationError``，绝不返回原文（NFR-6）。
@@ -292,88 +728,34 @@ class FreeTranslator(BaseTranslator):
         attempted = 0
         echoed = 0
 
-        # 1. 优先尝试国内极速通道 (有道公共引擎，国内直连毫秒级响应)。
-        #    有道公共接口支持任意非中文->中文，以及中文->英文。
         is_zh_target = target_lang in ("zh-CN", "zh", "zh-CHS") or (target_lang == "auto" and not is_predominantly_chinese(clean_text))
         is_en_target = target_lang == "en" and is_predominantly_chinese(clean_text)
         can_use_youdao = (source_lang, target_lang) in _YOUDAO_DIRECTIONS or is_zh_target or is_en_target
-        if can_use_youdao:
-            attempted += 1
-            try:
-                yd_url = "https://aidemo.youdao.com/trans"
-                yd_to = "zh-CHS" if is_zh_target else ("en" if is_en_target else "Auto")
-                data = urllib.parse.urlencode({"q": clean_text, "from": "Auto", "to": yd_to}).encode("utf-8")
-                req = urllib.request.Request(yd_url, data=data, headers={"User-Agent": self.user_agent})
-                with urllib.request.urlopen(req, timeout=2.5) as resp:
-                    res = json.loads(resp.read().decode("utf-8"))
-                    trans_arr = res.get("translation", [])
-                    candidate = ""
-                    if trans_arr and trans_arr[0]:
-                        candidate = trans_arr[0].strip()
-                    elif res.get("ec", {}).get("word"):
-                        # 兼容单词/短语截图场景下的词典释义提取
-                        for w in res.get("ec", {}).get("word", []):
-                            trs = w.get("trs", [])
-                            if trs and isinstance(trs[0], dict):
-                                tr_text = trs[0].get("tr", [{}])[0].get("l", {}).get("i", [""])[0]
-                                if tr_text:
-                                    candidate = tr_text.strip()
-                                    break
-                    if candidate and not _is_source_echo(clean_text, candidate) \
-                            and not _is_partial_echo(clean_text, candidate) \
-                            and not _is_missing_target_lang(clean_text, candidate, target_lang):
-                        return candidate
-                    _log_debug("TRANSLATOR", "free channel Youdao returned source text (or partial/untranslated echo), trying next channel")
-                    echoed += 1
-            except Exception as e:
-                _log_debug("TRANSLATOR", f"free channel Youdao failed: {e}")
-
-        # 2. 尝试 Google 网页翻译中继接口；语言码一律走 languages 表。
         google_sl = languages.channel_code(source_lang, "google")
         google_tl = languages.channel_code(target_lang, "google")
-        if google_sl and google_tl:
-            attempted += 1
-            try:
-                url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={google_sl}&tl={google_tl}&dt=t&q={urllib.parse.quote(clean_text)}"
-                req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-                with urllib.request.urlopen(req, timeout=1.8) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    result = "".join([segment[0] for segment in data[0] if segment[0]])
-                    if result:
-                        candidate = result.strip()
-                        if candidate and not _is_source_echo(clean_text, candidate) \
-                                and not _is_partial_echo(clean_text, candidate) \
-                                and not _is_missing_target_lang(clean_text, candidate, target_lang):
-                            return candidate
-                        _log_debug("TRANSLATOR", "free channel Google returned source text (or partial/untranslated echo), trying next channel")
-                        echoed += 1
-            except Exception as e:
-                _log_debug("TRANSLATOR", f"free channel Google failed: {e}")
-
-        # 3. 备选：MyMemory 免费公开接口；langpair 不再写死 zh|en。
         mm_sl = languages.channel_code(source_lang, "mymemory")
         mm_tl = languages.channel_code(target_lang, "mymemory")
+
+        candidates: list[str] = []
+        if can_use_youdao:
+            candidates.append("youdao")
+        if google_sl and google_tl:
+            candidates.append("google")
         if mm_sl and mm_tl:
+            candidates.append("mymemory")
+
+        for channel in self._order_channels(candidates):
             attempted += 1
-            try:
-                url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={mm_sl}|{mm_tl}"
-                req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-                with urllib.request.urlopen(req, timeout=2.0) as resp:
-                    res = json.loads(resp.read().decode("utf-8"))
-                    trans = res.get("responseData", {}).get("translatedText", "")
-                    # MYMEMORY 前缀的都是接口报错文本（含超限、WARNING 等），不是译文；
-                    # 超长报错（QUERY LENGTH LIMIT）不带前缀，也要拦住。
-                    if trans and not trans.strip().upper().startswith("MYMEMORY") \
-                            and "QUERY LENGTH LIMIT" not in trans.upper():
-                        candidate = trans.strip()
-                        if candidate and not _is_source_echo(clean_text, candidate) \
-                                and not _is_partial_echo(clean_text, candidate) \
-                                and not _is_missing_target_lang(clean_text, candidate, target_lang):
-                            return candidate
-                        _log_debug("TRANSLATOR", "free channel MyMemory returned source text (or partial/untranslated echo), trying next channel")
-                        echoed += 1
-            except Exception as e:
-                _log_debug("TRANSLATOR", f"free channel MyMemory failed: {e}")
+            if channel == "youdao":
+                out, was_echo = self._try_youdao(clean_text, target_lang, is_zh_target, is_en_target)
+            elif channel == "google":
+                out, was_echo = self._try_google(clean_text, google_sl, google_tl, target_lang)
+            else:
+                out, was_echo = self._try_mymemory(clean_text, mm_sl, mm_tl, target_lang)
+            if out:
+                return out
+            if was_echo:
+                echoed += 1
 
         if attempted == 0:
             # 三家全部被跳过：显式提示，不静默返回错误语言的结果（A7 / D-5）。
@@ -467,13 +849,13 @@ class LLMTranslator(BaseTranslator):
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def _request(self, payload: dict, timeout: int = 10):
+    def _request(self, payload: dict, timeout: int = 10, *, stream: bool = False):
         req = urllib.request.Request(
             self.api_url,
             data=json.dumps(payload).encode("utf-8"),
             headers=self._headers(),
         )
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _urlopen(req, timeout=timeout, stream=stream)
 
     def translate(
         self,
@@ -540,7 +922,7 @@ class LLMTranslator(BaseTranslator):
         payload = self._payload(clean_text, sys_prompt, stream=True)
         chunks: list[str] = []
         try:
-            with self._request(payload, timeout=15) as resp:
+            with self._request(payload, timeout=15, stream=True) as resp:
                 for piece in _iter_sse_chunks(resp):
                     if cancel is not None and cancel():
                         raise TranslationError("流式输出已取消")
@@ -596,6 +978,9 @@ class TranslationManager:
         self._external_glossary = glossary
         self.glossary = glossary if glossary is not None else self._load_glossary()
         self.cache = cache if cache is not None else self._make_cache()
+        # 同键并发请求去重：连点两次相同文本共享同一次网络往返。
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[str, tuple[threading.Event, list]] = {}
 
     def _load_glossary(self) -> Glossary:
         """术语表落 ``paths.data_file(glossary.json)``；文件不存在返回空表。"""
@@ -709,56 +1094,89 @@ class TranslationManager:
                 # 缓存命中不算静默回退，UI 固定显示「来自缓存」。
                 return TranslateResult(cached, True, [], channel)
 
-        matched = match_entries(clean, glossary_obj) if glossary_obj else []
-        glossary_prompt = build_glossary_prompt(matched)
+        # 同键并发去重（仅非流式、非取消场景）：避免连点触发重复网络请求。
+        dedup = on_delta is None and cancel is None
+        leader_event = None
+        leader_box: list | None = None
+        if dedup:
+            with self._inflight_lock:
+                existing = self._inflight.get(key)
+                if existing is None:
+                    leader_event = threading.Event()
+                    leader_box = []
+                    self._inflight[key] = (leader_event, leader_box)
+            if existing is not None:
+                ev, box = existing
+                ev.wait(timeout=20.0)
+                if box:
+                    ok_flag, val = box[0]
+                    if ok_flag:
+                        return val
+                    raise val
 
-        engine = self.config.get("engine", "free")
-        if engine == "offline":
-            result = self._translate_offline(clean, source_lang, target_lang, cancel)
-        elif engine == "llm" and bool(self.config.get("llm_stream_enabled", True)) and on_delta is not None:
-            result = self.active_translator.translate_stream(
-                clean, source_lang, target_lang, style, glossary_prompt,
-                on_delta, cancel,
-            )
-        elif engine == "llm":
-            result = self.active_translator.translate(
-                clean, source_lang, target_lang, style, glossary_prompt, action
-            )
-        else:
-            # A9：免费通道不启用流式，行为不变。
-            result = self.free_translator.translate(clean, source_lang, target_lang)
+        try:
+            matched = match_entries(clean, glossary_obj) if glossary_obj else []
+            glossary_prompt = build_glossary_prompt(matched)
 
-        missed: list[str] = []
-        if engine == "free" and matched:
-            # 免费通道术语未命中只提示，绝不自动改写译文（A10）。
-            for entry in matched:
-                if entry.target and entry.target not in result:
-                    missed.append(entry.source)
+            engine = self.config.get("engine", "free")
+            if engine == "offline":
+                result = self._translate_offline(clean, source_lang, target_lang, cancel)
+            elif engine == "llm" and bool(self.config.get("llm_stream_enabled", True)) and on_delta is not None:
+                result = self.active_translator.translate_stream(
+                    clean, source_lang, target_lang, style, glossary_prompt,
+                    on_delta, cancel,
+                )
+            elif engine == "llm":
+                result = self.active_translator.translate(
+                    clean, source_lang, target_lang, style, glossary_prompt, action
+                )
+            else:
+                # A9：免费通道不启用流式，行为不变。
+                result = self.free_translator.translate(clean, source_lang, target_lang)
 
-        max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
-        # 关闭缓存时连 put 都不调用：零 SQL、零写入尝试（NFR-1 / A9）。
-        # 原文回显 / 部分回显绝不写缓存（NFR-6），否则会形成永不再重试的自锁。
-        if result and not _is_source_echo(clean, result) \
-                and not (action == "translate" and _is_partial_echo(clean, result)) \
-                and self.cache.enabled and len(clean) <= max_chars:
-            self.cache.put(
-                key, clean, result,
-                {
-                    "target_lang": target_lang,
-                    "channel": channel,
-                    "style": style,
-                    "glossary_version": version,
-                },
-            )
-        # 兜底：LLM / offline / 流式通道若回显原文，同样拦住，绝不冒充译文。
-        # 部分回显/缺失目标语言只在 action=translate 时拦：润色的轻度改写是合法产物。
-        if _is_source_echo(clean, result) or (
-            action == "translate" and (
-                _is_partial_echo(clean, result) or _is_missing_target_lang(clean, result, target_lang)
-            )
-        ):
-            raise TranslationError("翻译结果与原文本相同（或未成功翻译成目标语言），未获得有效译文，请重试或切换翻译通道")
-        return TranslateResult(result, False, missed, channel)
+            missed: list[str] = []
+            if engine == "free" and matched:
+                # 免费通道术语未命中只提示，绝不自动改写译文（A10）。
+                for entry in matched:
+                    if entry.target and entry.target not in result:
+                        missed.append(entry.source)
+
+            max_chars = int(self.config.get("cache_max_chars", 1000) or 1000)
+            # 关闭缓存时连 put 都不调用：零 SQL、零写入尝试（NFR-1 / A9）。
+            # 原文回显 / 部分回显绝不写缓存（NFR-6），否则会形成永不再重试的自锁。
+            if result and not _is_source_echo(clean, result) \
+                    and not (action == "translate" and _is_partial_echo(clean, result)) \
+                    and self.cache.enabled and len(clean) <= max_chars:
+                self.cache.put(
+                    key, clean, result,
+                    {
+                        "target_lang": target_lang,
+                        "channel": channel,
+                        "style": style,
+                        "glossary_version": version,
+                    },
+                )
+            # 兜底：LLM / offline / 流式通道若回显原文，同样拦住，绝不冒充译文。
+            # 部分回显/缺失目标语言只在 action=translate 时拦：润色的轻度改写是合法产物。
+            if _is_source_echo(clean, result) or (
+                action == "translate" and (
+                    _is_partial_echo(clean, result) or _is_missing_target_lang(clean, result, target_lang)
+                )
+            ):
+                raise TranslationError("翻译结果与原文本相同（或未成功翻译成目标语言），未获得有效译文，请重试或切换翻译通道")
+            out = TranslateResult(result, False, missed, channel)
+            if leader_box is not None:
+                leader_box.append((True, out))
+            return out
+        except Exception as exc:
+            if leader_box is not None:
+                leader_box.append((False, exc))
+            raise
+        finally:
+            if leader_event is not None:
+                with self._inflight_lock:
+                    self._inflight.pop(key, None)
+                leader_event.set()
 
     def translate(
         self,

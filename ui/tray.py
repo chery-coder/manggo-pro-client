@@ -25,6 +25,8 @@ S2：``__init__`` / ``set_engine_label()`` 各加一行
 ``on_app_state_changed() → title_bar.refresh_status()``；MainWindow 构造
 早于 tray 时 ``theme.get_engine_label()`` 缺省回退 ``"DeepSeek-V3"``。
 """
+import os
+
 from PySide6.QtCore import Signal, QObject, QTimer, Qt, QSize
 from PySide6.QtGui import QCursor, QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -167,6 +169,9 @@ class TrayManager(QObject):
         self._hotkeys = normalize_hotkeys(hotkeys)
         # macOS 双击合成用的计时器（见 _on_tray_activated）；其他平台不用。
         self._click_timer = None
+        # macOS 托盘弹窗前记住的上一个外部前台应用 PID：点击「划选文本翻译」
+        # 时用来把焦点还给原应用（如 Telegram），避免 Cmd+C 打在本进程上。
+        self._last_external_pid = 0
         if IS_MAC:
             self._click_timer = QTimer(self)
             self._click_timer.setSingleShot(True)
@@ -341,7 +346,32 @@ class TrayManager(QObject):
         self._refresh_status()
         self.toggle_triple_space_requested.emit(self.enabled)
 
+    def _remember_external_app(self):
+        """macOS：在菜单抢走焦点前记下当前外部前台应用的 PID。"""
+        if not IS_MAC:
+            return
+        try:
+            from core.hook_macos import frontmost_app_info, top_external_window_pid
+
+            my_pid = os.getpid()
+            pid, _ = frontmost_app_info()
+            if pid and pid != my_pid:
+                self._last_external_pid = pid
+            elif not self._last_external_pid:
+                top_pid = top_external_window_pid(exclude_pid=my_pid)
+                if top_pid:
+                    self._last_external_pid = top_pid
+        except Exception:
+            pass
+
+    def consume_last_external_pid(self) -> int:
+        """取出并清空最近一次托盘点击前记录的外部应用 PID。"""
+        pid = self._last_external_pid
+        self._last_external_pid = 0
+        return pid
+
     def _show_tray_menu(self):
+        self._remember_external_app()
         geo = self.tray_icon.geometry()
         if geo.isValid() and not geo.isEmpty():
             self._menu.popup(geo.bottomLeft())
@@ -354,6 +384,8 @@ class TrayManager(QObject):
         # 只弹菜单），在 Mac 上手动合成：第一次单击只起计时，间隔
         # 内再来一次算双击开设置，到点没等到就弹菜单——单击菜单
         # 因此慢一个双击间隔，这是同类托盘应用的通行取舍。
+        if IS_MAC:
+            self._remember_external_app()
         if reason == QSystemTrayIcon.DoubleClick:
             if self._click_timer is not None:
                 self._click_timer.stop()

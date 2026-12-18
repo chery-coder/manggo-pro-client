@@ -44,6 +44,10 @@ class ChunkOutcome {
 export class TranslationService {
   private static readonly HEADER_CONTENT_TYPE: string =
     'application/x-www-form-urlencoded; charset=utf-8';
+  private static readonly cache: Map<string, string> = new Map<string, string>();
+  private static readonly inFlight: Map<string, Promise<TranslationResult>> =
+    new Map<string, Promise<TranslationResult>>();
+  private static readonly channelCooldown: Map<string, number> = new Map<string, number>();
 
   /**
    * 指定语言对翻译。from / to 既可以是应用内语言码（zh / en），
@@ -62,20 +66,57 @@ export class TranslationService {
         Messages.SAME_LANGUAGE, source, target);
     }
 
+    const cacheKey: string = source + '\u0001' + target + '\u0001' + input;
+    const hit: string | undefined = TranslationService.cacheGet(cacheKey);
+    if (hit !== undefined) {
+      return TranslationResult.success(hit, true, source, target);
+    }
+    const pending: Promise<TranslationResult> | undefined = TranslationService.inFlight.get(cacheKey);
+    if (pending !== undefined) {
+      return pending;
+    }
+
+    const task: Promise<TranslationResult> =
+      TranslationService.translateUncached(input, source, target, cacheKey);
+    TranslationService.inFlight.set(cacheKey, task);
+    try {
+      return await task;
+    } finally {
+      TranslationService.inFlight.delete(cacheKey);
+    }
+  }
+
+  private static async translateUncached(
+    input: string, source: string, target: string, cacheKey: string
+  ): Promise<TranslationResult> {
     const chunks: string[] = TranslationService.split(input);
     if (chunks.length === 0) {
       return TranslationResult.fail(TranslationErrorCode.EMPTY_INPUT,
         Messages.EMPTY_INPUT, source, target);
     }
 
-    let merged: string = '';
-    for (let i = 0; i < chunks.length; i++) {
-      const outcome: ChunkOutcome = await TranslationService.requestChunk(chunks[i], source, target);
-      if (!outcome.ok) {
-        return TranslationService.fallback(input, source, target, outcome.code, outcome.error);
+    const ordered: string[] = [];
+    const batchSize: number = Constants.CHUNK_CONCURRENCY;
+    for (let base = 0; base < chunks.length; base += batchSize) {
+      const end: number = Math.min(base + batchSize, chunks.length);
+      const promises: Promise<ChunkOutcome>[] = [];
+      for (let i = base; i < end; i++) {
+        promises.push(TranslationService.requestChunkWithFallback(chunks[i], source, target));
       }
+      const outcomes: ChunkOutcome[] = await Promise.all(promises);
+      for (let j = 0; j < outcomes.length; j++) {
+        const outcome: ChunkOutcome = outcomes[j];
+        if (!outcome.ok) {
+          return TranslationService.fallback(input, source, target, outcome.code, outcome.error);
+        }
+        ordered.push(outcome.text);
+      }
+    }
+
+    let merged: string = '';
+    for (let i = 0; i < ordered.length; i++) {
       // 段间补空格，避免分块译文粘连
-      merged += merged.length > 0 ? ' ' + outcome.text : outcome.text;
+      merged += merged.length > 0 ? ' ' + ordered[i] : ordered[i];
     }
 
     const finalText: string = merged.trim();
@@ -83,7 +124,66 @@ export class TranslationService {
       return TranslationService.fallback(input, source, target,
         TranslationErrorCode.EMPTY_RESULT, Messages.EMPTY_RESULT);
     }
+    TranslationService.cachePut(cacheKey, finalText);
     return TranslationResult.success(finalText, true, source, target);
+  }
+
+  private static cacheGet(key: string): string | undefined {
+    const val: string | undefined = TranslationService.cache.get(key);
+    if (val !== undefined) {
+      TranslationService.cache.delete(key);
+      TranslationService.cache.set(key, val);
+    }
+    return val;
+  }
+
+  private static cachePut(key: string, value: string): void {
+    if (key.length > 2048) {
+      return;
+    }
+    TranslationService.cache.delete(key);
+    if (TranslationService.cache.size >= Constants.CACHE_MAX) {
+      const oldest = TranslationService.cache.keys().next();
+      if (!oldest.done && oldest.value !== undefined) {
+        TranslationService.cache.delete(oldest.value);
+      }
+    }
+    TranslationService.cache.set(key, value);
+  }
+
+  private static isCooled(channel: string): boolean {
+    const until: number | undefined = TranslationService.channelCooldown.get(channel);
+    return until !== undefined && Date.now() < until;
+  }
+
+  private static async requestChunkWithFallback(
+    text: string, source: string, target: string
+  ): Promise<ChunkOutcome> {
+    const channels: string[] = ['google'];
+    if (text.length <= Constants.MYMEMORY_MAX_CHARS) {
+      channels.push('mymemory');
+    }
+    channels.sort((a: string, b: string): number => {
+      const ca: number = TranslationService.isCooled(a) ? 1 : 0;
+      const cb: number = TranslationService.isCooled(b) ? 1 : 0;
+      return ca - cb;
+    });
+
+    let lastFail: ChunkOutcome = ChunkOutcome.fail(
+      TranslationErrorCode.NETWORK_UNAVAILABLE, Messages.NETWORK_UNAVAILABLE);
+    for (let i = 0; i < channels.length; i++) {
+      const ch: string = channels[i];
+      const outcome: ChunkOutcome = ch === 'google'
+        ? await TranslationService.requestGoogle(text, source, target)
+        : await TranslationService.requestMyMemory(text, source, target);
+      if (outcome.ok) {
+        TranslationService.channelCooldown.delete(ch);
+        return outcome;
+      }
+      TranslationService.channelCooldown.set(ch, Date.now() + Constants.COOLDOWN_MS);
+      lastFail = outcome;
+    }
+    return lastFail;
   }
 
   /** 含 CJK → zh-CN 转 en；否则 en 转 zh-CN（与输入法侧原有行为一致）。 */
@@ -120,8 +220,8 @@ export class TranslationService {
     return TranslationResult.fail(code, error, source, target);
   }
 
-  /** 单段请求：超时判定用前后 Date.now() 差值；finally 里必须 destroy。 */
-  private static async requestChunk(text: string, source: string, target: string): Promise<ChunkOutcome> {
+  /** 单段请求（Google 主通道）：超时判定用前后 Date.now() 差值；finally 里必须 destroy。 */
+  private static async requestGoogle(text: string, source: string, target: string): Promise<ChunkOutcome> {
     const request = http.createHttp();
     const started: number = Date.now();
     try {
@@ -129,7 +229,8 @@ export class TranslationService {
         '&tl=' + encodeURIComponent(target) +
         '&dt=t&q=' + encodeURIComponent(text);
       const headers: Record<string, string> = {
-        'Content-Type': TranslationService.HEADER_CONTENT_TYPE
+        'Content-Type': TranslationService.HEADER_CONTENT_TYPE,
+        'Connection': 'keep-alive'
       };
       const response = await request.request(Constants.ENDPOINT, {
         method: http.RequestMethod.POST,
@@ -148,6 +249,49 @@ export class TranslationService {
     } catch (err) {
       const elapsed: number = Date.now() - started;
       if (elapsed >= Constants.TIMEOUT_MS) {
+        return ChunkOutcome.fail(TranslationErrorCode.TIMEOUT, Messages.TIMEOUT);
+      }
+      return ChunkOutcome.fail(TranslationErrorCode.NETWORK_UNAVAILABLE,
+        Messages.NETWORK_UNAVAILABLE);
+    } finally {
+      request.destroy();
+    }
+  }
+
+  /** 单段备选通道（MyMemory）：主通道受限/超时时快速兜底。 */
+  private static async requestMyMemory(text: string, source: string, target: string): Promise<ChunkOutcome> {
+    const request = http.createHttp();
+    const started: number = Date.now();
+    try {
+      const url: string = Constants.FALLBACK_ENDPOINT +
+        '?q=' + encodeURIComponent(text) +
+        '&langpair=' + encodeURIComponent(source + '|' + target);
+      const response = await request.request(url, {
+        method: http.RequestMethod.GET,
+        connectTimeout: Constants.FALLBACK_TIMEOUT_MS,
+        readTimeout: Constants.FALLBACK_TIMEOUT_MS,
+        expectDataType: http.HttpDataType.STRING
+      });
+      if (response.responseCode !== 200) {
+        return ChunkOutcome.fail(TranslationErrorCode.HTTP_ERROR,
+          Messages.httpError(response.responseCode));
+      }
+      const raw: string = response.result as string;
+      const root: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
+      const respData: Record<string, Object> = root['responseData'] as Record<string, Object>;
+      const transObj: Object = respData['translatedText'];
+      if (typeof transObj !== 'string') {
+        return ChunkOutcome.fail(TranslationErrorCode.PARSE_ERROR, Messages.PARSE_ERROR);
+      }
+      const trimmed: string = (transObj as string).trim();
+      const upper: string = trimmed.toUpperCase();
+      if (trimmed.length === 0 || upper.startsWith('MYMEMORY') || upper.indexOf('QUERY LENGTH LIMIT') >= 0) {
+        return ChunkOutcome.fail(TranslationErrorCode.EMPTY_RESULT, Messages.EMPTY_RESULT);
+      }
+      return ChunkOutcome.succeed(trimmed);
+    } catch (err) {
+      const elapsed: number = Date.now() - started;
+      if (elapsed >= Constants.FALLBACK_TIMEOUT_MS) {
         return ChunkOutcome.fail(TranslationErrorCode.TIMEOUT, Messages.TIMEOUT);
       }
       return ChunkOutcome.fail(TranslationErrorCode.NETWORK_UNAVAILABLE,

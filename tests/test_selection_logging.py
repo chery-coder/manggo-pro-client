@@ -7,6 +7,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAIN = (ROOT / "main.py").read_text(encoding="utf-8")
 HOOK_MAC = (ROOT / "core" / "hook_macos.py").read_text(encoding="utf-8")
+TRAY = (ROOT / "ui" / "tray.py").read_text(encoding="utf-8")
 
 
 class SelectionLoggingTest(unittest.TestCase):
@@ -27,6 +28,17 @@ class SelectionLoggingTest(unittest.TestCase):
     def test_post_key_reports_success(self):
         self.assertIn("return ok", HOOK_MAC)
         self.assertIn("return post_key(keycode, flags=kCGEventFlagMaskCommand)", HOOK_MAC)
+        self.assertIn("kCGEventSourceStatePrivate", HOOK_MAC)
+
+    def test_tray_selection_is_async_and_restores_mac_focus(self):
+        # 托盘菜单点击「划选文本翻译」必须在后台线程执行，不能阻塞 Qt 主线程，
+        # 且 macOS 需先记下弹窗前的前台外部应用并切回焦点再抓选区。
+        self.assertIn("self.tray.open_selection_requested.connect(self._on_tray_selection)", MAIN)
+        self.assertIn("def _on_tray_selection(self):", MAIN)
+        self.assertIn("activate_app_by_pid(", MAIN)
+        self.assertIn("change_count()", MAIN)
+        self.assertIn("def _remember_external_app(self):", TRAY)
+        self.assertIn("def consume_last_external_pid(self)", TRAY)
 
 
 if __name__ == "__main__":

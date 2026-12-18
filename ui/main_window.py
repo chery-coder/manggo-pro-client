@@ -690,13 +690,36 @@ QLabel#StatusBarText {{
         self.btn_translate.setEnabled(False)
         self.txt_target.setPlainText("翻译中…")
         self._pending_langs = (src_lang, tgt_lang)
+        self._stream_chunks = []
         # 翻译进行中不启用「失焦自动隐藏」，完成后才置位。
         self._auto_hide_after_result = False
-        start_translate(
-            self, self._translate_workers,
-            lambda t: self.translator_mgr.translate(t, src_lang, tgt_lang),
-            src_text, self._on_translate_done,
+        cfg = getattr(self.translator_mgr, "config", None) or {}
+        use_stream = (
+            cfg.get("engine") == "llm"
+            and bool(cfg.get("llm_stream_enabled", True))
+            and hasattr(self.translator_mgr, "translate_with_meta")
         )
+        if use_stream:
+            start_translate(
+                self, self._translate_workers,
+                lambda t, cb: self.translator_mgr.translate_with_meta(
+                    t, src_lang, tgt_lang, on_delta=cb
+                ).text,
+                src_text, self._on_translate_done,
+                on_delta_slot=self._on_translate_delta,
+            )
+        else:
+            start_translate(
+                self, self._translate_workers,
+                lambda t: self.translator_mgr.translate(t, src_lang, tgt_lang),
+                src_text, self._on_translate_done,
+            )
+
+    def _on_translate_delta(self, piece: str):
+        if not piece:
+            return
+        self._stream_chunks.append(piece)
+        self.txt_target.setPlainText("".join(self._stream_chunks))
 
     def _on_translate_done(self, payload):
         self.btn_translate.setEnabled(True)

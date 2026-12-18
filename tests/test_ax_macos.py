@@ -66,6 +66,7 @@ class SignatureGuardTest(unittest.TestCase):
     def test_every_pointer_function_declares_signatures(self):
         for fname in (
             "AXUIElementCopyAttributeValue",
+            "AXUIElementCopyParameterizedAttributeValue",
             "AXUIElementSetAttributeValue",
             "AXValueCreate",
             "AXValueGetValue",
@@ -79,6 +80,7 @@ class SignatureGuardTest(unittest.TestCase):
         for fname in (
             "AXUIElementCreateSystemWide",
             "AXUIElementCopyAttributeValue",
+            "AXUIElementCopyParameterizedAttributeValue",
             "AXUIElementSetAttributeValue",
             "AXValueCreate",
             "AXValueGetValue",
