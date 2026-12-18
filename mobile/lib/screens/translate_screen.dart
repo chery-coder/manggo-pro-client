@@ -8,6 +8,7 @@ import 'package:manggo_pro/services/app_settings.dart';
 import 'package:manggo_pro/services/history_store.dart';
 import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/translation_service.dart';
+import 'package:manggo_pro/services/triple_space_detector.dart';
 import 'package:manggo_pro/services/vocab_store.dart';
 import 'package:manggo_pro/widgets/ios_keyboard_guide_sheet.dart';
 import 'package:manggo_pro/widgets/language_chip.dart';
@@ -58,8 +59,8 @@ class _TranslateScreenState extends State<TranslateScreen> {
 
   bool get _favDst => VocabStore.contains(_dstText);
 
-  /// 输入框末尾连续三个空格（半角或全角）即触发翻译
-  static final RegExp _tripleSpace = RegExp(r'[ \u3000]{3,}$');
+  /// 兼容 iOS 句号快捷键（双击空格插「。」/「. 」）的三连空格检测器
+  final TripleSpaceDetector _tripleSpaceDetector = TripleSpaceDetector();
 
   @override
   void initState() {
@@ -106,6 +107,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
       text: seed.src,
       selection: TextSelection.collapsed(offset: seed.src.length),
     );
+    _tripleSpaceDetector.reset(_srcController.value);
     _spaceGuard = false;
     setState(() {
       if (seed.fromCode != null) {
@@ -126,15 +128,15 @@ class _TranslateScreenState extends State<TranslateScreen> {
 
   void _onInputChanged() {
     if (_spaceGuard) return;
-    final text = _srcController.text;
-    if (!_tripleSpace.hasMatch(text)) return;
+    final match = _tripleSpaceDetector.feed(_srcController.value);
+    if (match == null) return;
     _spaceGuard = true;
-    // 吃掉触发用的空格，避免它们混进译文内容
-    final stripped = text.replaceFirst(_tripleSpace, '');
+    // 吃掉触发用的空格以及 iOS 句号快捷键自动插入的句号，避免混进译文内容
     _srcController.value = TextEditingValue(
-      text: stripped,
-      selection: TextSelection.collapsed(offset: stripped.length),
+      text: match.cleanedText,
+      selection: TextSelection.collapsed(offset: match.cursorOffset),
     );
+    _tripleSpaceDetector.reset(_srcController.value);
     _spaceGuard = false;
     _translate();
   }
@@ -226,6 +228,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
             text: trimmed,
             selection: TextSelection.collapsed(offset: trimmed.length),
           );
+          _tripleSpaceDetector.reset(_srcController.value);
           _spaceGuard = false;
           setState(() {});
         }
@@ -369,7 +372,10 @@ class _TranslateScreenState extends State<TranslateScreen> {
               title: const Text('清空输入'),
               onTap: () {
                 Navigator.pop(sheetContext);
+                _spaceGuard = true;
                 _srcController.clear();
+                _tripleSpaceDetector.reset(_srcController.value);
+                _spaceGuard = false;
                 setState(() {
                   _dstText = '';
                   _dstErr = null;

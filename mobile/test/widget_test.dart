@@ -10,6 +10,7 @@ import 'package:manggo_pro/models/language.dart';
 import 'package:manggo_pro/services/app_settings.dart';
 import 'package:manggo_pro/services/history_store.dart';
 import 'package:manggo_pro/services/local_storage.dart';
+import 'package:manggo_pro/services/triple_space_detector.dart';
 import 'package:manggo_pro/services/vocab_store.dart';
 
 const MethodChannel _platformChannel = MethodChannel('manggo/platform');
@@ -211,6 +212,149 @@ void main() {
     expect(frToEn.switched, isFalse);
     expect(frToEn.from, Language.fr);
     expect(frToEn.to, Language.en);
+  });
+
+  test('TripleSpaceDetector 兼容 iOS 中文/英文句号快捷键并防止误触发', () {
+    TextEditingValue val(String text, {TextRange composing = TextRange.empty}) =>
+        TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+          composing: composing,
+        );
+
+    var now = DateTime(2026, 12, 18, 16, 0, 0);
+    TripleSpaceDetector makeDetector() => TripleSpaceDetector(clock: () => now);
+
+    // 1. iOS 中文句号快捷键（单步替换："你好 " -> "你好。" -> "你好。 "）
+    final d1 = makeDetector();
+    expect(d1.feed(val('你好')), isNull);
+    now = now.add(const Duration(milliseconds: 120));
+    expect(d1.feed(val('你好 ')), isNull);
+    now = now.add(const Duration(milliseconds: 120));
+    expect(d1.feed(val('你好。')), isNull);
+    now = now.add(const Duration(milliseconds: 120));
+    final m1 = d1.feed(val('你好。 '));
+    expect(m1, isNotNull);
+    expect(m1!.cleanedText, '你好');
+    expect(m1.cursorOffset, 2);
+
+    // 2. iOS 中文句号快捷键带尾随空格（"你好 " -> "你好。 " -> "你好。  "）
+    final d2 = makeDetector();
+    expect(d2.feed(val('你好')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d2.feed(val('你好 ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d2.feed(val('你好。 ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    final m2 = d2.feed(val('你好。  '));
+    expect(m2, isNotNull);
+    expect(m2!.cleanedText, '你好');
+
+    // 3. iOS 两段式替换回调（先删空格 "你好 " -> "你好"，紧接着插 "。" -> "你好。" -> "你好。 "）
+    final d3 = makeDetector();
+    expect(d3.feed(val('你好')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d3.feed(val('你好 ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d3.feed(val('你好')), isNull);
+    now = now.add(const Duration(milliseconds: 20));
+    expect(d3.feed(val('你好。')), isNull);
+    now = now.add(const Duration(milliseconds: 120));
+    final m3 = d3.feed(val('你好。 '));
+    expect(m3, isNotNull);
+    expect(m3!.cleanedText, '你好');
+
+    // 4. iOS 英文句号快捷键（"Hello " -> "Hello. " -> "Hello.  "）
+    final d4 = makeDetector();
+    expect(d4.feed(val('Hello')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d4.feed(val('Hello ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d4.feed(val('Hello. ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    final m4 = d4.feed(val('Hello.  '));
+    expect(m4, isNotNull);
+    expect(m4!.cleanedText, 'Hello');
+
+    // 5. 保留用户原本输入的句号（"你好。" 后三连空格仍保留原有 "。"）
+    final d5 = makeDetector();
+    expect(d5.feed(val('你好。')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d5.feed(val('你好。 ')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    expect(d5.feed(val('你好。。')), isNull);
+    now = now.add(const Duration(milliseconds: 100));
+    final m5 = d5.feed(val('你好。。 '));
+    expect(m5, isNotNull);
+    expect(m5!.cleanedText, '你好。');
+
+    // 6. 标准三连空格（逐次输入 + 一次性写入）
+    final d6 = makeDetector();
+    expect(d6.feed(val('测试')), isNull);
+    expect(d6.feed(val('测试 ')), isNull);
+    expect(d6.feed(val('测试  ')), isNull);
+    final m6 = d6.feed(val('测试   '));
+    expect(m6, isNotNull);
+    expect(m6!.cleanedText, '测试');
+
+    final dBatch = makeDetector();
+    final mBatch = dBatch.feed(val('批量   '));
+    expect(mBatch, isNotNull);
+    expect(mBatch!.cleanedText, '批量');
+
+    // 7. 手动输入句号再按一次空格，绝不误触发
+    final dManual = makeDetector();
+    expect(dManual.feed(val('你好')), isNull);
+    expect(dManual.feed(val('你好。')), isNull);
+    expect(dManual.feed(val('你好。 ')), isNull);
+
+    // 8. 超过 1.5s 时间窗口后按空格不误触发
+    final dTimeout = makeDetector();
+    expect(dTimeout.feed(val('你好')), isNull);
+    expect(dTimeout.feed(val('你好 ')), isNull);
+    expect(dTimeout.feed(val('你好。')), isNull);
+    now = now.add(const Duration(seconds: 2));
+    expect(dTimeout.feed(val('你好。 ')), isNull);
+
+    // 9. 拼音组合态不计数，空白输入三连空格不误触发
+    final dGuard = makeDetector();
+    expect(
+      dGuard.feed(val('nihao ', composing: const TextRange(start: 0, end: 5))),
+      isNull,
+    );
+    final dEmpty = makeDetector();
+    expect(dEmpty.feed(val(' ')), isNull);
+    expect(dEmpty.feed(val('  ')), isNull);
+    expect(dEmpty.feed(val('   ')), isNull);
+  });
+
+  testWidgets('翻译页在 iOS 中文句号快捷键下连按三次空格仍可剥离句号并自动触发翻译',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const ManggoApp());
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    final controller = field.controller!;
+
+    TextEditingValue atEnd(String s) => TextEditingValue(
+          text: s,
+          selection: TextSelection.collapsed(offset: s.length),
+        );
+
+    // 模拟：中->英模式下输入英文，随后连按三次空格且第 2 次被 iOS 替换成「。」
+    controller.value = atEnd('Good morning');
+    await tester.pump();
+    controller.value = atEnd('Good morning ');
+    await tester.pump();
+    controller.value = atEnd('Good morning。');
+    await tester.pump();
+    controller.value = atEnd('Good morning。 ');
+    await tester.pump();
+
+    // 触发后系统代插的「。 」应被干净吃掉，且自动切换方向为 English -> 中文（简体）
+    expect(controller.text, 'Good morning');
+    expect(find.text('源语言 · English'), findsOneWidget);
+    expect(find.text('译文 · 中文（简体）'), findsOneWidget);
   });
 
   testWidgets('翻译主页默认空白，不预填示例文本', (WidgetTester tester) async {
