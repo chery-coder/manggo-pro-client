@@ -1,40 +1,43 @@
 /**
  * 设备能力适配层（单例）。
  *
- * ⚠️ 需 DevEco 首编译校验的 Kit 名集中写在下面「这一处」import 块里（见 BUILD.md U7–U10）：
- *   @kit.BasicServicesKit → pasteboard（剪贴板）
+ * 集中承载所有 @kit.* 平台能力：
+ *   @kit.BasicServicesKit → pasteboard（剪贴板读写与变化轻探测）
  *   @kit.CoreSpeechKit    → textToSpeech（语音播报）
  *   @kit.ShareKit         → systemShare（系统分享）
  *   @kit.ArkData          → uniformTypeDescriptor（分享数据类型 UTD）
- *   @kit.ArkUI            → promptAction（轻提示）
- * syscap 字符串同样集中在本文件的 SYSCAP_* 常量块（见 U12）。
- *
- * 每个公开方法：能力探测 → try/catch → 返回 false / 失败结果，绝不把异常抛到 UI。
- * 任何失败都不伪造成功，也不回填假内容。
+ *   @kit.ArkUI            → promptAction / window（轻提示与全局悬浮翻译小窗）
+ *   @kit.IMEKit           → inputMethod（点击空白收起软键盘）
  */
 import { pasteboard } from '@kit.BasicServicesKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
-import { promptAction } from '@kit.ArkUI';
+import { promptAction, window } from '@kit.ArkUI';
+import { inputMethod } from '@kit.IMEKit';
 import { StoreContext, StoreUIContext } from './PreferencesService';
 import { PlatformCapability } from '../common/Result';
+import { StoreKeys } from '../common/Constants';
 
 export class PlatformService {
   private static readonly INSTANCE: PlatformService = new PlatformService();
 
-  /** ⚠️ 需 DevEco 校验：syscap 字符串与目标 SDK 不一致会导致能力被误判为不支持。 */
   private static readonly SYSCAP_PASTEBOARD: string = 'SystemCapability.MiscServices.Pasteboard';
   private static readonly SYSCAP_TTS: string = 'SystemCapability.AI.Component.TextToSpeech';
   private static readonly SYSCAP_SHARE: string = 'SystemCapability.Collaboration.SystemShare';
 
   private uiContext: StoreUIContext | undefined = undefined;
+  private windowStage: window.WindowStage | undefined = undefined;
+  private floatWindow: window.Window | undefined = undefined;
+  private floatPosX: number = 48;
+  private floatPosY: number = 180;
+  private lastClipboardChangeCount: number = -1;
 
   static getInstance(): PlatformService {
     return PlatformService.INSTANCE;
   }
 
-  /** 由 StoreBootstrap.load() 注入，仅系统分享需要 UIAbility 上下文。 */
+  /** 由 StoreBootstrap.load() 注入，用于分享与悬浮窗创建。 */
   setContext(context: StoreContext): void {
     try {
       this.uiContext = context as StoreUIContext;
@@ -43,7 +46,11 @@ export class PlatformService {
     }
   }
 
-  /** syscap 声明式探测；字符串不匹配时由结构探测兜底，避免误判「不支持」。 */
+  /** 由 EntryAbility.onWindowStageCreate() 注入，供应用内子窗悬浮兜底。 */
+  setWindowStage(stage: window.WindowStage): void {
+    this.windowStage = stage;
+  }
+
   private static declared(syscap: string): boolean {
     try {
       return canIUse(syscap);
@@ -109,7 +116,9 @@ export class PlatformService {
     return new PlatformCapability(clipboard, tts, share, hint);
   }
 
-  /** 复制译文；失败返回 false，UI 用 Messages.COPY_FAILED 提示。 */
+  // ---------------- 剪贴板读写与变化轻探测 ----------------
+
+  /** 复制译文并同步内部 changeCount，避免回到前台触发自复制询问。 */
   async copyToClipboard(text: string): Promise<boolean> {
     const value: string = text;
     if (value.length === 0) {
@@ -123,13 +132,194 @@ export class PlatformService {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value);
       const board = pasteboard.getSystemPasteboard();
       await board.setData(data);
+      this.syncClipboardChangeCount();
       return true;
     } catch (err) {
       return false;
     }
   }
 
-  /** 语音播报；不支持或调用失败返回 false，UI 用 Messages.TTS_UNAVAILABLE 提示。 */
+  /** 记录当前系统剪贴板变更计数，不读取正文内容。 */
+  syncClipboardChangeCount(): void {
+    if (!PlatformService.hasClipboardApi()) {
+      return;
+    }
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      this.lastClipboardChangeCount = board.getChangeCount();
+    } catch (err) {
+      // 忽略低版本兼容异常
+    }
+  }
+
+  /**
+   * 仅检查剪贴板 changeCount 是否发生变化且存在文本，不主动读取正文，避免骚扰权限弹窗。
+   * 首次调用初始化基线并返回 false；外部复制新内容后返回 true。
+   */
+  async peekClipboardChanged(): Promise<boolean> {
+    if (!PlatformService.hasClipboardApi() ||
+        !PlatformService.declared(PlatformService.SYSCAP_PASTEBOARD)) {
+      return false;
+    }
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const count: number = board.getChangeCount();
+      if (this.lastClipboardChangeCount < 0) {
+        this.lastClipboardChangeCount = count;
+        return false;
+      }
+      if (count === this.lastClipboardChangeCount) {
+        return false;
+      }
+      this.lastClipboardChangeCount = count;
+      const hasData: boolean = await board.hasData();
+      return hasData;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  /** 切回前台时检测外部剪贴板变化；开启询问开关时发布顶部横幅状态。 */
+  async checkClipboardOnForeground(enabled: boolean): Promise<void> {
+    if (!enabled) {
+      return;
+    }
+    const changed: boolean = await this.peekClipboardChanged();
+    if (changed) {
+      AppStorage.setOrCreate(StoreKeys.CLIPBOARD_PROMPT_VISIBLE, true);
+    }
+  }
+
+  /** 用户主动点击「翻译」后读取剪贴板纯文本。 */
+  async readClipboardText(): Promise<string> {
+    if (!PlatformService.hasClipboardApi() ||
+        !PlatformService.declared(PlatformService.SYSCAP_PASTEBOARD)) {
+      return '';
+    }
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = await board.getData();
+      const text: string = data.getPrimaryText();
+      this.syncClipboardChangeCount();
+      return text.trim();
+    } catch (err) {
+      return '';
+    }
+  }
+
+  // ---------------- 全局悬浮翻译小窗 ----------------
+
+  isFloatingWindowActive(): boolean {
+    return this.floatWindow !== undefined;
+  }
+
+  async startFloatingWindow(): Promise<boolean> {
+    if (this.floatWindow !== undefined) {
+      try {
+        await this.floatWindow.showWindow();
+      } catch (err) {
+      }
+      AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, true);
+      return true;
+    }
+
+    let win: window.Window | undefined = undefined;
+    // 优先尝试系统级悬浮窗 TYPE_FLOAT；若设备未授悬浮窗权限则平滑降级为应用悬浮子窗
+    if (this.uiContext !== undefined) {
+      try {
+        win = await window.createWindow({
+          name: 'manggo_float_translator',
+          windowType: window.WindowType.TYPE_FLOAT,
+          ctx: this.uiContext
+        });
+      } catch (err) {
+        win = undefined;
+      }
+    }
+    if (win === undefined && this.windowStage !== undefined) {
+      try {
+        win = await this.windowStage.createSubWindow('manggo_float_translator');
+      } catch (err) {
+        win = undefined;
+      }
+    }
+    if (win === undefined) {
+      AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, false);
+      return false;
+    }
+
+    try {
+      this.floatWindow = win;
+      await win.resize(840, 480);
+      await win.moveWindowTo(this.floatPosX, this.floatPosY);
+      await win.setUIContent('pages/FloatingTranslatorPage');
+      await win.setWindowBackgroundColor('#00000000');
+      await win.showWindow();
+      AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, true);
+      return true;
+    } catch (err) {
+      await this.stopFloatingWindow();
+      return false;
+    }
+  }
+
+  async stopFloatingWindow(): Promise<void> {
+    const win: window.Window | undefined = this.floatWindow;
+    this.floatWindow = undefined;
+    AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, false);
+    if (win !== undefined) {
+      try {
+        await win.destroyWindow();
+      } catch (err) {
+      }
+    }
+  }
+
+  async moveFloatingWindowBy(dxPx: number, dyPx: number): Promise<void> {
+    const win: window.Window | undefined = this.floatWindow;
+    if (win === undefined) {
+      return;
+    }
+    this.floatPosX = Math.max(0, Math.round(this.floatPosX + dxPx));
+    this.floatPosY = Math.max(40, Math.round(this.floatPosY + dyPx));
+    try {
+      await win.moveWindowTo(this.floatPosX, this.floatPosY);
+    } catch (err) {
+    }
+  }
+
+  async setFloatingCollapsed(collapsed: boolean): Promise<void> {
+    const win: window.Window | undefined = this.floatWindow;
+    if (win === undefined) {
+      return;
+    }
+    try {
+      if (collapsed) {
+        await win.resize(156, 156);
+      } else {
+        await win.resize(840, 480);
+      }
+    } catch (err) {
+    }
+  }
+
+  updateFloatingContent(title: string, source: string, body: string): void {
+    AppStorage.setOrCreate(StoreKeys.FLOAT_TITLE, title);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_SOURCE, source);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_BODY, body);
+  }
+
+  /** 点击页面空白处时主动收起系统软键盘。 */
+  dismissKeyboard(): void {
+    try {
+      const controller = inputMethod.getController();
+      void controller.stopInputSession();
+    } catch (err) {
+    }
+  }
+
+  // ---------------- TTS / 分享 / 轻提示 ----------------
+
   async speak(text: string, lang: string): Promise<boolean> {
     const value: string = text.trim();
     if (value.length === 0) {
@@ -139,7 +329,6 @@ export class PlatformService {
       return false;
     }
     try {
-      // ⚠️ 需 DevEco 校验：CreateEngineParams / SpeakParams 的字段与 speak 的返回形式
       const engine = await textToSpeech.createEngine({
         languageContext: PlatformService.locale(lang),
         person: 0
@@ -151,10 +340,6 @@ export class PlatformService {
     }
   }
 
-  /**
-   * 系统分享。分享能力不可用 / 调用失败时退化为「复制译文」并返回 false，
-   * UI 用 Messages.SHARE_FALLBACK 提示；返回 false 表示「分享没成功」，不是假成功。
-   */
   async shareText(text: string, title: string): Promise<boolean> {
     const value: string = text;
     const context: StoreUIContext | undefined = this.uiContext;
@@ -165,8 +350,6 @@ export class PlatformService {
       return false;
     }
     try {
-      // ⚠️ 需 DevEco 校验：SharedRecord / SharedData / ShareController.show 的签名。
-      // 对象字面量直接作为构造参数传入以获得上下文类型，避免 ArkTS 无类型对象字面量限制。
       const data = new systemShare.SharedData({
         utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
         content: value,
@@ -181,13 +364,11 @@ export class PlatformService {
     }
   }
 
-  /** 轻提示。提示能力不可用时静默失败，不影响主流程。 */
   showToast(msg: string): boolean {
     if (msg.length === 0 || !PlatformService.hasToastApi()) {
       return false;
     }
     try {
-      // ⚠️ 需 DevEco 校验：新版可能要求 uiContext.getPromptAction().showToast()
       promptAction.showToast({ message: msg, duration: 2000 });
       return true;
     } catch (err) {
@@ -195,7 +376,6 @@ export class PlatformService {
     }
   }
 
-  /** 把应用内语言码转成 TTS 引擎可接受的 locale。 */
   private static locale(lang: string): string {
     const code: string = lang.trim().toLowerCase();
     if (code.indexOf('zh') === 0) {

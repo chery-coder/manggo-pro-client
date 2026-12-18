@@ -1,25 +1,23 @@
 import { InputMethodExtensionAbility, InputClient, inputMethodEngine, panel } from '@kit.IMEKit';
-import { Want } from '@kit.AbilityKit';
+import { Configuration, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { ImeBridge } from './ImeBridge';
+import { StoreKeys } from '../common/Constants';
 
 /**
  * Manggo 翻译输入法（HarmonyOS NEXT）。
  *
- * 与 Android 的 ManggoImeService、iOS 的 KeyboardViewController 对应：
- * 软键盘界面由 pages/KeyboardPanel 绘制，本 Ability 只负责
- * 1. 接住系统给的 InputClient（读写输入框内容的唯一通道）
- * 2. 创建软键盘面板并挂上 ArkUI 页面
- *
- * 启用路径：设置 → 系统 → 输入法 → 更多输入法 → 启用「Manggo 翻译键盘」，
- * 再切到它。
+ * 接住系统下发的 InputClient，实时同步系统深/浅色模式给键盘面板，
+ * 并挂接 pages/KeyboardPanel（中英拼音 + 剪贴板翻译 + 三连空格翻译）。
  */
 export default class ManggoImeAbility extends InputMethodExtensionAbility {
   private keyboardPanel: panel.Panel | undefined = undefined;
-  // 类型由 getInputMethodAbility() 推断，避免不同 SDK 版本里类型名不一致
   private inputMethodAbility = inputMethodEngine.getInputMethodAbility();
 
   onCreate(want: Want): void {
-    // 输入框获得焦点时系统下发 InputClient；失去焦点时回收
+    const isDark: boolean =
+      this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate(StoreKeys.THEME_DARK, isDark);
+
     this.inputMethodAbility.on('inputStart', (client: InputClient) => {
       ImeBridge.getInstance().attach(client);
       ImeBridge.getInstance().status('空格 ×3 翻译这一段');
@@ -33,6 +31,12 @@ export default class ManggoImeAbility extends InputMethodExtensionAbility {
     };
     this.keyboardPanel = panel.createPanel(this.context, panelInfo);
     this.keyboardPanel.setUiContent('pages/KeyboardPanel');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    const isDark: boolean =
+      newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate(StoreKeys.THEME_DARK, isDark);
   }
 
   onDestroy(): void {

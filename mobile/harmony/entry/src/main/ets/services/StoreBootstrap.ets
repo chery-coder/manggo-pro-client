@@ -15,7 +15,16 @@ import { VocabStore } from './VocabStore';
 export class StoreBootstrap {
   static seedDefaults(): void {
     AppStorage.setOrCreate(StoreKeys.THEME_DARK, false);
+    AppStorage.setOrCreate(StoreKeys.THEME_MODE, 'system');
     AppStorage.setOrCreate(StoreKeys.TTS_ENABLED, false);
+    AppStorage.setOrCreate(StoreKeys.CLIPBOARD_TRANSLATE, true);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_AUTO_TRANSLATE, false);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_ACTIVE, false);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_TITLE, 'Manggo 悬浮翻译');
+    AppStorage.setOrCreate(StoreKeys.FLOAT_SOURCE, '复制任意文本后，点下方「翻译剪贴板」');
+    AppStorage.setOrCreate(StoreKeys.FLOAT_BODY, '已开启悬浮翻译小窗，支持拖拽与完整多行显示');
+    AppStorage.setOrCreate(StoreKeys.CLIPBOARD_PROMPT_VISIBLE, false);
+    AppStorage.setOrCreate(StoreKeys.IME_ZH_MODE, true);
     AppStorage.setOrCreate(StoreKeys.SRC_LANG, Constants.DEFAULT_SRC_LANG);
     AppStorage.setOrCreate(StoreKeys.DST_LANG, Constants.DEFAULT_DST_LANG);
     AppStorage.setOrCreate(StoreKeys.DEFAULT_DST_LANG, Constants.DEFAULT_DST_LANG);

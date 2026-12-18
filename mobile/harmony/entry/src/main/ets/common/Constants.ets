@@ -9,7 +9,16 @@
 /** AppStorage 键名表，统一 manggo_ 前缀、全小写下划线。 */
 export class StoreKeys {
   static readonly THEME_DARK: string = 'manggo_theme_dark';
+  static readonly THEME_MODE: string = 'manggo_theme_mode';
   static readonly TTS_ENABLED: string = 'manggo_tts_enabled';
+  static readonly CLIPBOARD_TRANSLATE: string = 'manggo_clipboard_translate';
+  static readonly FLOAT_AUTO_TRANSLATE: string = 'manggo_float_auto_translate';
+  static readonly FLOAT_ACTIVE: string = 'manggo_float_active';
+  static readonly FLOAT_TITLE: string = 'manggo_float_title';
+  static readonly FLOAT_SOURCE: string = 'manggo_float_source';
+  static readonly FLOAT_BODY: string = 'manggo_float_body';
+  static readonly CLIPBOARD_PROMPT_VISIBLE: string = 'manggo_clipboard_prompt_visible';
+  static readonly IME_ZH_MODE: string = 'manggo_ime_zh_mode';
   static readonly SRC_LANG: string = 'manggo_src_lang';
   static readonly DST_LANG: string = 'manggo_dst_lang';
   static readonly DEFAULT_DST_LANG: string = 'manggo_default_dst_lang';

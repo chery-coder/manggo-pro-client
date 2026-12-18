@@ -4,16 +4,18 @@ import { PreferencesService, StoreContext, PrefValue } from '../platform/Prefere
 /**
  * 应用设置（单例）。
  *
- * 本类是 AppStorage 中 manggo_theme_dark / manggo_tts_enabled / manggo_src_lang /
- * manggo_dst_lang / manggo_default_dst_lang 五个键的唯一写入方。
- * 每次写：preferences 的 put + flush，再 AppStorage.setOrCreate 发布。
- * 语言相关字段一律存「语言码」，废弃旧 srcLang / dstLang（存显示名）的写法。
+ * 统一管理深色外观模式（system / light / dark）、语音播报、剪贴板翻译询问、
+ * 悬浮小窗自动翻译与默认语言对；每次变更同步写入 preferences 与 AppStorage。
  */
 export class AppSettings {
   private static readonly INSTANCE: AppSettings = new AppSettings();
 
+  private themeMode: string = 'system';
+  private systemDark: boolean = false;
   private dark: boolean = false;
   private tts: boolean = false;
+  private clipboardTranslate: boolean = true;
+  private floatAutoTranslate: boolean = false;
   private src: string = Constants.DEFAULT_SRC_LANG;
   private dst: string = Constants.DEFAULT_DST_LANG;
   private defaultDst: string = Constants.DEFAULT_DST_LANG;
@@ -27,15 +29,28 @@ export class AppSettings {
     const service: PreferencesService = PreferencesService.getInstance();
     this.persistent = await service.init(context);
     try {
-      const darkValue: PrefValue = await service.get(StoreKeys.THEME_DARK, false);
+      const modeValue: PrefValue = await service.get(StoreKeys.THEME_MODE, '');
+      const legacyDarkValue: PrefValue = await service.get(StoreKeys.THEME_DARK, false);
       const ttsValue: PrefValue = await service.get(StoreKeys.TTS_ENABLED, false);
+      const clipValue: PrefValue = await service.get(StoreKeys.CLIPBOARD_TRANSLATE, true);
+      const floatAutoValue: PrefValue = await service.get(StoreKeys.FLOAT_AUTO_TRANSLATE, false);
       const srcValue: PrefValue = await service.get(StoreKeys.SRC_LANG, Constants.DEFAULT_SRC_LANG);
       const dstValue: PrefValue = await service.get(StoreKeys.DST_LANG, Constants.DEFAULT_DST_LANG);
       const defValue: PrefValue = await service.get(StoreKeys.DEFAULT_DST_LANG,
         Constants.DEFAULT_DST_LANG);
 
-      this.dark = PreferencesService.asBoolean(darkValue, false);
+      const savedMode: string = PreferencesService.asString(modeValue, '');
+      if (savedMode === 'system' || savedMode === 'light' || savedMode === 'dark') {
+        this.themeMode = savedMode;
+      } else if (PreferencesService.asBoolean(legacyDarkValue, false)) {
+        this.themeMode = 'dark';
+      } else {
+        this.themeMode = 'system';
+      }
+      this.dark = this.resolveDark();
       this.tts = PreferencesService.asBoolean(ttsValue, false);
+      this.clipboardTranslate = PreferencesService.asBoolean(clipValue, true);
+      this.floatAutoTranslate = PreferencesService.asBoolean(floatAutoValue, false);
       this.src = PreferencesService.asString(srcValue, Constants.DEFAULT_SRC_LANG);
       this.dst = PreferencesService.asString(dstValue, Constants.DEFAULT_DST_LANG);
       this.defaultDst = PreferencesService.asString(defValue, Constants.DEFAULT_DST_LANG);
@@ -54,8 +69,20 @@ export class AppSettings {
     return this.dark;
   }
 
+  getThemeMode(): string {
+    return this.themeMode;
+  }
+
   isTtsEnabled(): boolean {
     return this.tts;
+  }
+
+  isClipboardTranslateEnabled(): boolean {
+    return this.clipboardTranslate;
+  }
+
+  isFloatAutoTranslate(): boolean {
+    return this.floatAutoTranslate;
   }
 
   srcLang(): string {
@@ -70,17 +97,48 @@ export class AppSettings {
     return this.defaultDst;
   }
 
+  setSystemDark(isDark: boolean): void {
+    this.systemDark = isDark;
+    const resolved: boolean = this.resolveDark();
+    if (resolved !== this.dark) {
+      this.dark = resolved;
+      AppStorage.setOrCreate(StoreKeys.THEME_DARK, this.dark);
+    }
+  }
+
+  async setThemeMode(mode: string): Promise<boolean> {
+    const normalized: string = (mode === 'light' || mode === 'dark') ? mode : 'system';
+    this.themeMode = normalized;
+    this.dark = this.resolveDark();
+    const savedMode: boolean = await this.write(StoreKeys.THEME_MODE, normalized);
+    const savedDark: boolean = await this.write(StoreKeys.THEME_DARK, this.dark);
+    AppStorage.setOrCreate(StoreKeys.THEME_MODE, normalized);
+    AppStorage.setOrCreate(StoreKeys.THEME_DARK, this.dark);
+    return savedMode && savedDark;
+  }
+
   async setDark(value: boolean): Promise<boolean> {
-    this.dark = value;
-    const saved: boolean = await this.write(StoreKeys.THEME_DARK, value);
-    AppStorage.setOrCreate(StoreKeys.THEME_DARK, value);
-    return saved;
+    return this.setThemeMode(value ? 'dark' : 'light');
   }
 
   async setTtsEnabled(value: boolean): Promise<boolean> {
     this.tts = value;
     const saved: boolean = await this.write(StoreKeys.TTS_ENABLED, value);
     AppStorage.setOrCreate(StoreKeys.TTS_ENABLED, value);
+    return saved;
+  }
+
+  async setClipboardTranslateEnabled(value: boolean): Promise<boolean> {
+    this.clipboardTranslate = value;
+    const saved: boolean = await this.write(StoreKeys.CLIPBOARD_TRANSLATE, value);
+    AppStorage.setOrCreate(StoreKeys.CLIPBOARD_TRANSLATE, value);
+    return saved;
+  }
+
+  async setFloatAutoTranslate(value: boolean): Promise<boolean> {
+    this.floatAutoTranslate = value;
+    const saved: boolean = await this.write(StoreKeys.FLOAT_AUTO_TRANSLATE, value);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_AUTO_TRANSLATE, value);
     return saved;
   }
 
@@ -99,13 +157,6 @@ export class AppSettings {
     return first && second;
   }
 
-  /**
-   * 设置默认目标语言：同时更新「当前目标语言」与「下次启动默认值」。
-   *
-   * 只写 DEFAULT_DST_LANG 会让设置页的这个开关变成空操作——init() 恢复的是
-   * StoreKeys.DST_LANG，从不拿 defaultDst 覆盖 dst。同步写两个键后，当前会话
-   * 立即生效，下次启动又由 preferences 里的 DST_LANG 恢复，语义才自洽。
-   */
   async setDefaultDstLang(code: string): Promise<boolean> {
     const value: string = code.trim();
     if (value.length === 0) {
@@ -120,6 +171,16 @@ export class AppSettings {
     return savedDefault && savedCurrent;
   }
 
+  private resolveDark(): boolean {
+    if (this.themeMode === 'dark') {
+      return true;
+    }
+    if (this.themeMode === 'light') {
+      return false;
+    }
+    return this.systemDark;
+  }
+
   private async write(key: string, value: PrefValue): Promise<boolean> {
     try {
       return await PreferencesService.getInstance().set(key, value);
@@ -129,8 +190,11 @@ export class AppSettings {
   }
 
   private publishAll(): void {
+    AppStorage.setOrCreate(StoreKeys.THEME_MODE, this.themeMode);
     AppStorage.setOrCreate(StoreKeys.THEME_DARK, this.dark);
     AppStorage.setOrCreate(StoreKeys.TTS_ENABLED, this.tts);
+    AppStorage.setOrCreate(StoreKeys.CLIPBOARD_TRANSLATE, this.clipboardTranslate);
+    AppStorage.setOrCreate(StoreKeys.FLOAT_AUTO_TRANSLATE, this.floatAutoTranslate);
     AppStorage.setOrCreate(StoreKeys.SRC_LANG, this.src);
     AppStorage.setOrCreate(StoreKeys.DST_LANG, this.dst);
     AppStorage.setOrCreate(StoreKeys.DEFAULT_DST_LANG, this.defaultDst);

@@ -193,8 +193,8 @@ jobs:
           echo "== toolchain =="
           java -version
           node -v
-          hvigorw -v
-          ohpm -v
+          hvigorw -v || echo "::warning::hvigorw -v returned non-zero outside project dir; continuing to assembleHap"
+          ohpm -v || echo "::warning::ohpm -v returned non-zero; continuing"
           echo "HDC_HOME=$HDC_HOME  HOS_SDK_HOME=$HOS_SDK_HOME"
           echo "== 磁盘 =="
           df -h
