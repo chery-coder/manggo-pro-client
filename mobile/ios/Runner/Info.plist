@@ -6,6 +6,20 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>zh_CN</string>
+		<string>zh_TW</string>
+		<string>en</string>
+		<string>ja</string>
+		<string>ko</string>
+		<string>fr</string>
+		<string>de</string>
+		<string>es</string>
+		<string>ru</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Manggo Pro</string>
 	<key>CFBundleExecutable</key>
@@ -26,6 +40,14 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍照识别图片中的文字并进行翻译</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于语音输入识别您的说话内容并进行翻译</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于从相册选择图片识别文字并进行翻译</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将您的语音实时转换为文字以便快速翻译</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

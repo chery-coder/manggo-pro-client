@@ -3,19 +3,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:manggo_pro/app_theme.dart';
 import 'package:manggo_pro/models/language.dart';
+import 'package:manggo_pro/screens/language_select_screen.dart';
 import 'package:manggo_pro/services/app_settings.dart';
+import 'package:manggo_pro/services/history_store.dart';
 import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/translation_service.dart';
 import 'package:manggo_pro/services/vocab_store.dart';
+import 'package:manggo_pro/widgets/ios_keyboard_guide_sheet.dart';
 import 'package:manggo_pro/widgets/language_chip.dart';
 import 'package:manggo_pro/widgets/translate_card.dart';
-import 'package:manggo_pro/screens/language_select_screen.dart';
 
 class TranslateScreen extends StatefulWidget {
   /// 点右上角相机时切到「拍照」Tab（由 main.dart 注入）
   final VoidCallback? onOpenCamera;
 
-  /// 从历史页点条目复用：把原文/译文送回翻译页（由 main.dart 注入）
+  /// 从历史页 / 拍照页点条目复用：把原文/译文送回翻译页（由 main.dart 注入）
   final ValueListenable<TranslateSeed?>? seed;
 
   const TranslateScreen({super.key, this.onOpenCamera, this.seed});
@@ -24,26 +26,34 @@ class TranslateScreen extends StatefulWidget {
   State<TranslateScreen> createState() => _TranslateScreenState();
 }
 
-/// 历史页回填用的一对文本
+/// 历史页 / 拍照页回填用的一对文本（可选带语言对）
 class TranslateSeed {
   final String src;
   final String dst;
-  const TranslateSeed(this.src, this.dst);
+  final String? fromCode;
+  final String? toCode;
+
+  const TranslateSeed(
+    this.src,
+    this.dst, {
+    this.fromCode,
+    this.toCode,
+  });
 }
 
 class _TranslateScreenState extends State<TranslateScreen> {
-  Language _src = Language.zh;
-  Language _dst = Language.en;
-  final _srcController = TextEditingController(text: '你好，世界');
-  String _dstText = 'Hello, world';
+  late Language _src = AppSettings.defaultFromLang.value;
+  late Language _dst = AppSettings.defaultToLang.value;
+  final _srcController = TextEditingController();
+  String _dstText = '';
   bool _translating = false;
+  bool _listening = false;
   bool _spaceGuard = false;
 
   /// 上次翻译的错误信息；非空时译文卡显示错误而不是空白
   String? _dstErr;
 
-  /// 星标状态直接从生词本推导，不再各自存一份 bool——
-  /// 否则「收藏」只改本地状态，生词本里永远看不到。
+  /// 星标状态直接从生词本推导，与生词本页面保持单一数据源
   bool get _favSrc => VocabStore.contains(_srcController.text);
 
   bool get _favDst => VocabStore.contains(_dstText);
@@ -55,15 +65,22 @@ class _TranslateScreenState extends State<TranslateScreen> {
   void initState() {
     super.initState();
     _srcController.addListener(_onInputChanged);
-    // 生词本在别处被删/被标记时，本页星标同步刷新
-    VocabStore.entries.addListener(_onVocabChanged);
+    VocabStore.entries.addListener(_onStoreChanged);
+    AppSettings.defaultFromLang.addListener(_onDefaultLangChanged);
+    AppSettings.defaultToLang.addListener(_onDefaultLangChanged);
     widget.seed?.addListener(_applySeed);
   }
 
   @override
   void dispose() {
+    if (_listening) {
+      PlatformService.stopSpeechRecognition();
+    }
+    PlatformService.clearSpeechCallbacks();
     widget.seed?.removeListener(_applySeed);
-    VocabStore.entries.removeListener(_onVocabChanged);
+    AppSettings.defaultFromLang.removeListener(_onDefaultLangChanged);
+    AppSettings.defaultToLang.removeListener(_onDefaultLangChanged);
+    VocabStore.entries.removeListener(_onStoreChanged);
     _srcController.removeListener(_onInputChanged);
     _srcController.dispose();
     super.dispose();
@@ -71,7 +88,15 @@ class _TranslateScreenState extends State<TranslateScreen> {
 
   TranslateSeed? _lastSeed;
 
-  /// 历史页点了某条记录：把原文/译文塞回输入框与译文卡
+  void _onDefaultLangChanged() {
+    if (!mounted) return;
+    setState(() {
+      _src = AppSettings.defaultFromLang.value;
+      _dst = AppSettings.defaultToLang.value;
+    });
+  }
+
+  /// 历史页 / 拍照页点了某条记录：把原文/译文与语言对塞回输入框与译文卡
   void _applySeed() {
     final seed = widget.seed?.value;
     if (seed == null || identical(seed, _lastSeed)) return;
@@ -82,11 +107,20 @@ class _TranslateScreenState extends State<TranslateScreen> {
       selection: TextSelection.collapsed(offset: seed.src.length),
     );
     _spaceGuard = false;
-    setState(() => _dstText = seed.dst);
-    _toast('已载入这条历史');
+    setState(() {
+      if (seed.fromCode != null) {
+        _src = Language.byCode(seed.fromCode!, fallback: _src);
+      }
+      if (seed.toCode != null) {
+        _dst = Language.byCode(seed.toCode!, fallback: _dst);
+      }
+      _dstText = seed.dst;
+      _dstErr = null;
+    });
+    _toast('已载入翻译内容');
   }
 
-  void _onVocabChanged() {
+  void _onStoreChanged() {
     if (mounted) setState(() {});
   }
 
@@ -112,15 +146,22 @@ class _TranslateScreenState extends State<TranslateScreen> {
       return;
     }
     if (_translating) return;
+    final dir = Language.resolveSmartDirection(src, _src, _dst);
     setState(() {
+      if (dir.switched) {
+        _src = dir.from;
+        _dst = dir.to;
+      }
       _translating = true;
       _dstErr = null;
     });
 
+    final fromCode = dir.from.code;
+    final toCode = dir.to.code;
     final r = await TranslationService.translate(
       text: src,
-      from: _src.code,
-      to: _dst.code,
+      from: fromCode,
+      to: toCode,
     );
     if (!mounted) return;
     setState(() {
@@ -133,7 +174,16 @@ class _TranslateScreenState extends State<TranslateScreen> {
         _dstErr = r.error;
       }
     });
-    if (!r.isOk) _toast(r.error ?? '翻译失败');
+    if (r.isOk) {
+      HistoryStore.add(
+        src: src,
+        dst: r.text!,
+        fromCode: fromCode,
+        toCode: toCode,
+      );
+    } else {
+      _toast(r.error ?? '翻译失败');
+    }
   }
 
   void _pick(bool isSource) async {
@@ -154,6 +204,92 @@ class _TranslateScreenState extends State<TranslateScreen> {
         _dst = t;
       });
 
+  // ---------------- 语音输入（系统语音识别） ----------------
+
+  Future<void> _toggleSpeechInput() async {
+    if (_listening) {
+      setState(() => _listening = false);
+      await PlatformService.stopSpeechRecognition();
+      if (mounted && _srcController.text.trim().isNotEmpty) {
+        await _translate();
+      }
+      return;
+    }
+
+    PlatformService.setSpeechCallbacks(
+      onResult: (text, isFinal) {
+        if (!mounted) return;
+        final trimmed = text.trim();
+        if (trimmed.isNotEmpty) {
+          _spaceGuard = true;
+          _srcController.value = TextEditingValue(
+            text: trimmed,
+            selection: TextSelection.collapsed(offset: trimmed.length),
+          );
+          _spaceGuard = false;
+          setState(() {});
+        }
+        if (isFinal) {
+          setState(() => _listening = false);
+          if (trimmed.isNotEmpty) {
+            _translate();
+          }
+        }
+      },
+      onState: (listening, error) {
+        if (!mounted) return;
+        setState(() => _listening = listening);
+        if (error != null && error.trim().isNotEmpty) {
+          _toast('语音识别中断：$error');
+        }
+      },
+    );
+
+    final start =
+        await PlatformService.startSpeechRecognition(lang: _src.code);
+    if (!mounted) return;
+    if (!start.ok) {
+      if (start.code == 'permission_denied') {
+        await _showPermissionDialog(
+          title: '需要语音识别与麦克风权限',
+          content: start.error ?? '请在系统设置中允许麦克风与语音识别权限后重试。',
+        );
+      } else {
+        _toast(start.error ?? '当前设备暂不支持系统语音识别');
+      }
+      return;
+    }
+
+    setState(() => _listening = true);
+    _toast('正在聆听（${_src.name}），说完后再次点击麦克风停止');
+  }
+
+  Future<void> _showPermissionDialog({
+    required String title,
+    required String content,
+  }) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              PlatformService.openAppSettings();
+            },
+            child: const Text('前往设置'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ---------------- 按钮实际行为 ----------------
 
   void _toast(String message) {
@@ -162,7 +298,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(SnackBar(
       content: Text(message),
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1600),
       behavior: SnackBarBehavior.floating,
     ));
   }
@@ -186,18 +322,18 @@ class _TranslateScreenState extends State<TranslateScreen> {
       return;
     }
     final ok = await PlatformService.speak(text, lang: lang.code);
-    if (!ok) _toast('当前设备不支持语音播报');
+    if (!ok && mounted) _toast('当前设备不支持语音播报');
   }
 
   void _toggleFav(bool isSource) {
     final word = isSource ? _srcController.text : _dstText;
     final meaning = isSource ? _dstText : _srcController.text;
+    final lang = (isSource ? _src : _dst).code;
     if (word.trim().isEmpty) {
       _toast(isSource ? '没有可收藏的内容' : '没有可收藏的译文');
       return;
     }
-    final added = VocabStore.toggle(word: word, meaning: meaning);
-    // 生词本变更会自己通知，这里兜底刷新一次本页星标
+    final added = VocabStore.toggle(word: word, meaning: meaning, lang: lang);
     setState(() {});
     _toast(added ? '已加入生词本' : '已从生词本移除');
   }
@@ -206,7 +342,18 @@ class _TranslateScreenState extends State<TranslateScreen> {
     final ok = await PlatformService.share(
       '${_srcController.text.trim()}\n$_dstText',
     );
-    if (!ok) _toast('当前设备不支持分享');
+    if (!ok && mounted) _toast('当前设备不支持分享');
+  }
+
+  Future<void> _openImeAction() async {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      await showIosKeyboardGuideSheet(context);
+      return;
+    }
+    final ok = await PlatformService.showImePicker();
+    if (!ok && mounted) {
+      await PlatformService.openImeSettings();
+    }
   }
 
   void _showMore() {
@@ -223,7 +370,10 @@ class _TranslateScreenState extends State<TranslateScreen> {
               onTap: () {
                 Navigator.pop(sheetContext);
                 _srcController.clear();
-                setState(() => _dstText = '');
+                setState(() {
+                  _dstText = '';
+                  _dstErr = null;
+                });
               },
             ),
             ListTile(
@@ -236,11 +386,11 @@ class _TranslateScreenState extends State<TranslateScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.keyboard_alt_outlined),
-              title: const Text('切换输入法'),
-              subtitle: const Text('启用 Manggo 翻译输入法后，任意 App 里连按三次空格即可翻译'),
+              title: const Text('Manggo 翻译输入法'),
+              subtitle: const Text('启用后，任意 App 里连按三次空格即可翻译'),
               onTap: () {
                 Navigator.pop(sheetContext);
-                PlatformService.showImePicker();
+                _openImeAction();
               },
             ),
           ],
@@ -271,8 +421,12 @@ class _TranslateScreenState extends State<TranslateScreen> {
                       height: 1.2)),
               Row(
                 children: [
-                  _topAction(Icons.mic_none_rounded,
-                      tooltip: '语音输入', onTap: () => _toast('语音输入待接入系统语音识别')),
+                  _topAction(
+                    _listening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                    tooltip: _listening ? '停止语音输入' : '语音输入',
+                    active: _listening,
+                    onTap: _toggleSpeechInput,
+                  ),
                   _topAction(Icons.camera_alt_outlined,
                       tooltip: '拍照取词',
                       onTap: () => widget.onOpenCamera?.call()),
@@ -312,6 +466,41 @@ class _TranslateScreenState extends State<TranslateScreen> {
               LanguageChip(label: _dst.name, onTap: () => _pick(false)),
             ],
           ),
+          if (_listening) ...[
+            const SizedBox(height: 12),
+            GestureDetector(
+              onTap: _toggleSpeechInput,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Manggo.accent.withValues(alpha: isDark ? 0.2 : 0.12),
+                  border: Border.all(
+                      color: Manggo.accent.withValues(alpha: 0.5)),
+                  borderRadius: BorderRadius.circular(Manggo.radiusSm),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.graphic_eq_rounded,
+                        size: 18, color: Manggo.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '正在聆听 · ${_src.name}… 点击停止并翻译',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Manggo.accent,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.stop_circle_outlined,
+                        size: 18, color: Manggo.accent),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           // 双卡片，翻译按钮骑在缝隙上
           Column(
@@ -326,8 +515,6 @@ class _TranslateScreenState extends State<TranslateScreen> {
                 onFavorite: () => _toggleFav(true),
                 favorited: _favSrc,
               ),
-              // 按钮放在固定 36 高的缝隙里居中，随源卡片高度自然下移；
-              // 原先用 Stack + Positioned(top: 78) 是写死的，源文一变长就压住正文。
               SizedBox(
                 height: 36,
                 child: Stack(
@@ -339,15 +526,13 @@ class _TranslateScreenState extends State<TranslateScreen> {
                       child: Container(
                         width: 48,
                         height: 48,
-                        // 不设 alignment 时子节点会被撑到 48×48，
-                        // 进度圈就跑到按钮边缘外、被绿底挡住只看得到半圈
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           gradient: Manggo.fabGradient,
                           shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black.withOpacity(.25),
+                              color: Colors.black.withValues(alpha: 0.25),
                               blurRadius: 12,
                               offset: const Offset(0, 6),
                             ),
@@ -400,7 +585,12 @@ class _TranslateScreenState extends State<TranslateScreen> {
     );
   }
 
-  Widget _topAction(IconData icon, {String? tooltip, VoidCallback? onTap}) =>
+  Widget _topAction(
+    IconData icon, {
+    String? tooltip,
+    VoidCallback? onTap,
+    bool active = false,
+  }) =>
       Tooltip(
         message: tooltip ?? '',
         child: InkResponse(
@@ -411,9 +601,15 @@ class _TranslateScreenState extends State<TranslateScreen> {
             height: 34,
             margin: const EdgeInsets.only(left: 6),
             alignment: Alignment.center,
-            decoration: const BoxDecoration(shape: BoxShape.circle),
-            child:
-                Icon(icon, size: 22, color: Theme.of(context).iconTheme.color),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: active ? Manggo.accent.withValues(alpha: 0.16) : null,
+            ),
+            child: Icon(
+              icon,
+              size: 22,
+              color: active ? Manggo.accent : Theme.of(context).iconTheme.color,
+            ),
           ),
         ),
       );

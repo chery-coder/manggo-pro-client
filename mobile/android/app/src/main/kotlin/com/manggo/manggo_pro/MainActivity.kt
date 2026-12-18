@@ -57,6 +57,18 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
             }
 
+            "openAppSettings" -> {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:$packageName"))
+                )
+                result.success(true)
+            }
+
+            "getStorageDir" -> {
+                result.success(filesDir.absolutePath)
+            }
+
             "showImePicker" -> {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.showInputMethodPicker()

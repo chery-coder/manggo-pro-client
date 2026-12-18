@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:manggo_pro/app_theme.dart';
 import 'package:manggo_pro/models/language.dart';
@@ -5,35 +6,37 @@ import 'package:manggo_pro/screens/language_select_screen.dart';
 import 'package:manggo_pro/services/app_settings.dart';
 import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/update_service.dart';
+import 'package:manggo_pro/widgets/ios_keyboard_guide_sheet.dart';
 import 'package:manggo_pro/widgets/update_dialog.dart';
 
 class SettingsScreen extends StatefulWidget {
-  final bool dark;
-  final ValueChanged<bool> onToggleDark;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
 
-  const SettingsScreen(
-      {super.key, required this.dark, required this.onToggleDark});
+  const SettingsScreen({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  /// 语音播报开关（真正决定播报按钮是否出声）
-  bool _speechOn = AppSettings.speechEnabled.value;
-
-  /// 默认翻译语言对
-  Language _from = Language.zh;
-  Language _to = Language.en;
-
   /// 当前安装包版本（从原生侧读取，避免和 pubspec 写死的数字不一致）
   int _verCode = 0;
   String _verName = '';
   bool _checkingUpdate = false;
+  bool? _iosKeyboardEnabled;
 
   @override
   void initState() {
     super.initState();
+    AppSettings.speechEnabled.addListener(_onSettingsChanged);
+    AppSettings.defaultFromLang.addListener(_onSettingsChanged);
+    AppSettings.defaultToLang.addListener(_onSettingsChanged);
+
     PlatformService.appVersion().then((v) {
       if (v == null || !mounted) return;
       setState(() {
@@ -41,6 +44,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _verName = v.name;
       });
     });
+
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      _refreshIosKeyboardStatus();
+    }
+  }
+
+  @override
+  void dispose() {
+    AppSettings.speechEnabled.removeListener(_onSettingsChanged);
+    AppSettings.defaultFromLang.removeListener(_onSettingsChanged);
+    AppSettings.defaultToLang.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshIosKeyboardStatus() async {
+    final enabled = await PlatformService.isKeyboardEnabled();
+    if (!mounted) return;
+    setState(() => _iosKeyboardEnabled = enabled);
   }
 
   /// 检查在线更新。国内网络下会并发尝试多个加速镜像，具体逻辑在 UpdateService。
@@ -52,8 +77,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _checkingUpdate = false);
 
     if (check.failed) {
-      // 检查失败必须留下可读的原因。之前用 toast，1.4 秒就消失，
-      // 用户（包括排查问题的自己）根本来不及看清是网络问题还是源挂了。
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -77,9 +100,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (_) => UpdateDialog(check: check),
     );
-    if (done == true) {
-      // 安装器已经拉起，用户确认后系统会覆盖安装
-      if (mounted) setState(() {});
+    if (done == true && mounted) {
+      setState(() {});
     }
   }
 
@@ -89,31 +111,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(SnackBar(
       content: Text(message),
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 1600),
       behavior: SnackBarBehavior.floating,
     ));
   }
 
-  /// 跳到系统输入法管理页，让用户启用并切到 Manggo 翻译输入法
+  /// 跳到系统输入法管理页，或在 iOS 上展示启用引导与现场测试面板
   Future<void> _openImeSettings() async {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      await showIosKeyboardGuideSheet(context);
+      await _refreshIosKeyboardStatus();
+      return;
+    }
     final ok = await PlatformService.openImeSettings();
-    if (!ok) _toast('当前平台暂不支持，请到系统设置里手动开启键盘');
+    if (!ok) _toast('请前往系统设置手动开启 Manggo 键盘');
+  }
+
+  Future<void> _onToggleSpeech(bool enabled) async {
+    AppSettings.setSpeechEnabled(enabled);
+    if (enabled) {
+      final ok = await PlatformService.speak('语音播报已开启', lang: 'zh');
+      if (!ok && mounted) {
+        _toast('当前设备暂不支持语音播报');
+      }
+    } else {
+      await PlatformService.stopSpeak();
+    }
   }
 
   /// 选择默认翻译语言：先选源语言再选目标语言
   Future<void> _pickDefaultLanguages() async {
     final from = await Navigator.of(context).push<Language>(
-      MaterialPageRoute(builder: (_) => const LanguageSelectScreen()),
+      MaterialPageRoute(
+        builder: (_) =>
+            LanguageSelectScreen(current: AppSettings.defaultFromLang.value.code),
+      ),
     );
     if (from == null || !mounted) return;
     final to = await Navigator.of(context).push<Language>(
-      MaterialPageRoute(builder: (_) => const LanguageSelectScreen()),
+      MaterialPageRoute(
+        builder: (_) =>
+            LanguageSelectScreen(current: AppSettings.defaultToLang.value.code),
+      ),
     );
     if (to == null || !mounted) return;
-    setState(() {
-      _from = from;
-      _to = to;
-    });
+    AppSettings.setDefaultLanguages(from, to);
     _toast('默认语言已改为 ${from.name} → ${to.name}');
   }
 
@@ -131,7 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             Text(version),
             const SizedBox(height: 8),
-            const Text('文本翻译 · 拍照取词 · 生词本 · 翻译输入法',
+            const Text('文本翻译 · 拍照取词 · 语音输入 · 生词本 · 翻译输入法',
                 style: TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
             const SizedBox(height: 8),
             const Text('连按三次空格即可在任意 App 内翻译并替换当前行',
@@ -148,18 +190,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  String _themeLabel(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.system:
+        return '跟随系统';
+      case ThemeMode.light:
+        return '浅色';
+      case ThemeMode.dark:
+        return '深色';
+    }
+  }
+
+  Widget _themeSelector(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const modes = <ThemeMode>[ThemeMode.system, ThemeMode.light, ThemeMode.dark];
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF262A2F) : const Color(0xFFF2F4F6),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: modes.map((mode) {
+          final selected = widget.themeMode == mode;
+          return Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => widget.onThemeModeChanged(mode),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? (isDark ? const Color(0xFF1C1E22) : Colors.white)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
+                  boxShadow: selected
+                      ? [
+                          BoxShadow(
+                            color: Colors.black
+                                .withValues(alpha: isDark ? 0.28 : 0.08),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Text(
+                  _themeLabel(mode),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                    color: selected
+                        ? Manggo.primary
+                        : (isDark ? Colors.white70 : const Color(0xFF5B626B)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(growable: false),
+      ),
+    );
+  }
+
   Widget _row({
     required String title,
     String? subtitle,
     Widget? trailing,
     VoidCallback? onTap,
+    bool showDivider = true,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: Color(0x0A000000))),
+        decoration: BoxDecoration(
+          border: showDivider
+              ? Border(
+                  bottom: BorderSide(
+                    color: isDark
+                        ? const Color(0x14FFFFFF)
+                        : const Color(0x0A000000),
+                  ),
+                )
+              : null,
         ),
         child: Row(
           children: [
@@ -188,6 +306,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final topInset = MediaQuery.of(context).padding.top;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final speechOn = AppSettings.speechEnabled.value;
+    final from = AppSettings.defaultFromLang.value;
+    final to = AppSettings.defaultToLang.value;
+
+    final imeSubtitle = defaultTargetPlatform == TargetPlatform.iOS
+        ? (_iosKeyboardEnabled == true
+            ? '已开启 · 任意 App 切到 Manggo 键盘连按三次空格翻译'
+            : '连按三次空格原地翻译 · 点击查看启用步骤并前往设置')
+        : '连按三次空格，任意 App 里翻译并替换整行';
+
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(16, 16 + topInset, 16, 16),
       child: Column(
@@ -204,41 +333,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             child: Column(
               children: [
-                _row(
-                  title: '深色外观',
-                  subtitle: '跟随系统或手动开启',
-                  trailing: Switch(
-                    value: widget.dark,
-                    activeColor: Manggo.primary,
-                    onChanged: widget.onToggleDark,
+                // 深色外观：跟随系统 / 浅色 / 深色 三选一
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isDark
+                            ? const Color(0x14FFFFFF)
+                            : const Color(0x0A000000),
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('深色外观', style: TextStyle(fontSize: 15.5)),
+                          Text(
+                            _themeLabel(widget.themeMode),
+                            style: const TextStyle(
+                                fontSize: 12.5, color: Color(0xFF8A9099)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      _themeSelector(context),
+                    ],
                   ),
                 ),
                 _row(
                   title: '语音播报',
-                  subtitle: _speechOn ? '点击译文旁的喇叭即可朗读' : '已关闭，播报按钮不可用',
+                  subtitle: speechOn ? '点击原文或译文旁的喇叭即可朗读' : '已关闭，播报按钮不可用',
                   trailing: Switch(
-                    value: _speechOn,
-                    activeColor: Manggo.primary,
-                    onChanged: (v) {
-                      setState(() => _speechOn = v);
-                      AppSettings.speechEnabled.value = v;
-                      if (v) {
-                        PlatformService.speak('Speech enabled', lang: 'en');
-                      } else {
-                        PlatformService.stopSpeak();
-                      }
-                    },
+                    value: speechOn,
+                    activeThumbColor: Manggo.primary,
+                    onChanged: _onToggleSpeech,
                   ),
                 ),
                 _row(
                   title: '默认翻译语言',
-                  subtitle: '${_from.name} → ${_to.name}',
+                  subtitle: '${from.name} → ${to.name}',
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _pickDefaultLanguages,
                 ),
                 _row(
                   title: 'Manggo 输入法',
-                  subtitle: '连按三次空格，任意 App 里翻译并替换整行',
+                  subtitle: imeSubtitle,
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _openImeSettings,
                 ),
@@ -263,6 +406,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: '关于 Manggo Pro',
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _showAbout,
+                  showDivider: false,
                 ),
               ],
             ),

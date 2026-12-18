@@ -1,14 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:manggo_pro/app_theme.dart';
-import 'package:manggo_pro/screens/translate_screen.dart';
 import 'package:manggo_pro/screens/history_screen.dart';
-import 'package:manggo_pro/screens/vocab_screen.dart';
-import 'package:manggo_pro/screens/settings_screen.dart';
 import 'package:manggo_pro/screens/ocr_screen.dart';
+import 'package:manggo_pro/screens/settings_screen.dart';
+import 'package:manggo_pro/screens/translate_screen.dart';
+import 'package:manggo_pro/screens/vocab_screen.dart';
+import 'package:manggo_pro/services/app_settings.dart';
+import 'package:manggo_pro/services/history_store.dart';
+import 'package:manggo_pro/services/vocab_store.dart';
 import 'package:manggo_pro/widgets/app_dock.dart';
 
-void main() => runApp(const ManggoApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Future.wait([
+    AppSettings.init(),
+    HistoryStore.init(),
+    VocabStore.init(),
+  ]);
+  runApp(const ManggoApp());
+}
 
 class ManggoApp extends StatefulWidget {
   const ManggoApp({super.key});
@@ -17,99 +29,167 @@ class ManggoApp extends StatefulWidget {
   State<ManggoApp> createState() => _ManggoAppState();
 }
 
-class _ManggoAppState extends State<ManggoApp> {
-  ThemeMode _themeMode = ThemeMode.system;
+class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
   int _tab = 0;
 
-  /// 历史页 → 翻译页的文本回填通道
+  /// 历史页 / 拍照页 → 翻译页的文本回填通道
   final ValueNotifier<TranslateSeed?> _seed = ValueNotifier(null);
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    AppSettings.themeMode.addListener(_onThemeSettingChanged);
+  }
+
+  @override
   void dispose() {
+    AppSettings.themeMode.removeListener(_onThemeSettingChanged);
+    WidgetsBinding.instance.removeObserver(this);
     _seed.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangePlatformBrightness() {
+    if (AppSettings.themeMode.value == ThemeMode.system && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onThemeSettingChanged() {
+    if (mounted) setState(() {});
+  }
+
   bool get _isDark {
+    final mode = AppSettings.themeMode.value;
     final platformDark =
         WidgetsBinding.instance.platformDispatcher.platformBrightness ==
             Brightness.dark;
-    return _themeMode == ThemeMode.dark ||
-        (_themeMode == ThemeMode.system && platformDark);
+    return mode == ThemeMode.dark || (mode == ThemeMode.system && platformDark);
   }
 
-  void _onThemeChanged(bool dark) =>
-      setState(() => _themeMode = dark ? ThemeMode.dark : ThemeMode.light);
+  void _openInTranslate(
+    String src,
+    String dst, {
+    String? fromCode,
+    String? toCode,
+  }) {
+    _seed.value = TranslateSeed(
+      src,
+      dst,
+      fromCode: fromCode,
+      toCode: toCode,
+    );
+    setState(() => _tab = 0);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final themeMode = AppSettings.themeMode.value;
     return MaterialApp(
       title: 'Manggo Pro',
       debugShowCheckedModeBanner: false,
       theme: Manggo.lightTheme,
       darkTheme: Manggo.darkTheme,
-      themeMode: _themeMode,
+      themeMode: themeMode,
+      // 接入 Flutter 官方多语言代理（含 Cupertino 文本长按菜单：拷贝/粘贴/全选等），
+      // 不写死 locale，运行时自动跟随系统语言动态切换。
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
+        Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        Locale('zh', 'CN'),
+        Locale('zh', 'TW'),
+        Locale('zh'),
+        Locale('en'),
+        Locale('ja'),
+        Locale('ko'),
+        Locale('fr'),
+        Locale('de'),
+        Locale('es'),
+        Locale('ru'),
+      ],
       home: AnnotatedRegion<SystemUiOverlayStyle>(
         // 状态栏图标明暗跟随主题，避免浅色底上白字看不清
         value: _isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
-        child: Scaffold(
-          // 安全区由各屏幕自己处理：浅色页用 SafeArea 避让状态栏，
-          // OCR 页需要深色背景全屏铺到状态栏之后，故不在此统一加。
-          body: Stack(
-            children: [
-              IndexedStack(
-                index: _tab,
+        child: Builder(
+          builder: (innerContext) {
+            final bg = Theme.of(innerContext).scaffoldBackgroundColor;
+            return Scaffold(
+              // 安全区由各屏幕自己处理：浅色页用 SafeArea 避让状态栏，
+              // OCR 页需要深色背景全屏铺到状态栏之后，故不在此统一加。
+              body: Stack(
                 children: [
-                  TranslateScreen(
-                    seed: _seed,
-                    onOpenCamera: () => setState(() => _tab = 4),
+                  IndexedStack(
+                    index: _tab,
+                    children: [
+                      TranslateScreen(
+                        seed: _seed,
+                        onOpenCamera: () => setState(() => _tab = 4),
+                      ),
+                      HistoryScreen(
+                        onOpen: (src, dst, fromCode, toCode) => _openInTranslate(
+                          src,
+                          dst,
+                          fromCode: fromCode,
+                          toCode: toCode,
+                        ),
+                      ),
+                      const VocabScreen(),
+                      SettingsScreen(
+                        themeMode: themeMode,
+                        onThemeModeChanged: AppSettings.setThemeMode,
+                      ),
+                      OcrScreen(
+                        active: _tab == 4,
+                        onOpenTranslate: (src, dst, fromCode, toCode) =>
+                            _openInTranslate(
+                          src,
+                          dst,
+                          fromCode: fromCode,
+                          toCode: toCode,
+                        ),
+                      ),
+                    ],
                   ),
-                  HistoryScreen(
-                    onOpen: (src, dst) {
-                      _seed.value = TranslateSeed(src, dst);
-                      setState(() => _tab = 0);
-                    },
-                  ),
-                  const VocabScreen(),
-                  SettingsScreen(dark: _isDark, onToggleDark: _onThemeChanged),
-                  const OcrScreen(),
-                ],
-              ),
-              // 顶部渐隐遮罩：列表从状态栏下方滚过时柔和淡出，
-              // 避免出现被硬裁掉的半行文字。OCR 页自带深色底，无需遮罩。
-              if (_tab != 4)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: MediaQuery.of(context).padding.top + 14,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Theme.of(context).scaffoldBackgroundColor,
-                            Theme.of(context)
-                                .scaffoldBackgroundColor
-                                .withOpacity(0.86),
-                            Theme.of(context)
-                                .scaffoldBackgroundColor
-                                .withOpacity(0),
-                          ],
-                          stops: const [0.0, 0.62, 1.0],
+                  // 顶部渐隐遮罩：列表从状态栏下方滚过时柔和淡出，
+                  // 避免出现被硬裁掉的半行文字。OCR 页自带深色底，无需遮罩。
+                  if (_tab != 4)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: MediaQuery.of(innerContext).padding.top + 14,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                bg,
+                                bg.withValues(alpha: 0.86),
+                                bg.withValues(alpha: 0),
+                              ],
+                              stops: const [0.0, 0.62, 1.0],
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-            ],
-          ),
-          bottomNavigationBar: AppDock(
-            currentIndex: _tab,
-            onTap: (i) => setState(() => _tab = i),
-          ),
+                ],
+              ),
+              bottomNavigationBar: AppDock(
+                currentIndex: _tab,
+                onTap: (i) => setState(() => _tab = i),
+              ),
+            );
+          },
         ),
       ),
     );

@@ -119,8 +119,12 @@ class TranslateCard extends StatelessWidget {
                       ],
                     )
                   : Text(
-                      text,
-                      style: const TextStyle(fontSize: 15.5, height: 1.6),
+                      text.isEmpty ? '译文将显示在这里' : text,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        height: 1.6,
+                        color: text.isEmpty ? const Color(0xFF8A9099) : null,
+                      ),
                     )),
         ],
       ),
