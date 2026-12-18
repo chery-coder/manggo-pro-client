@@ -6,9 +6,9 @@
 
 **A full-featured desktop translation & dictation workbench**
 
-[中文](README.md) | English | [Live intro page](https://programmerguohuajing.github.io/manggo-pro-client/)
+[中文](README.md) | English | [Live intro page](https://chery-coder.github.io/manggo-pro-client/)
 
-[![Tests](https://github.com/programmerguohuajing/manggo-pro-client/actions/workflows/test.yml/badge.svg)](https://github.com/programmerguohuajing/manggo-pro-client/actions/workflows/test.yml)
+[![Tests](https://github.com/chery-coder/manggo-pro-client/actions/workflows/test.yml/badge.svg)](https://github.com/chery-coder/manggo-pro-client/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/desktop-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 ![Python](https://img.shields.io/badge/python-3.12-3776ab)
@@ -71,7 +71,7 @@ Defaults below; all of them can be changed in Settings (each needs at least one 
 
 ## 🚀 Download & install
 
-Get the build for your platform from the [Releases](https://github.com/programmerguohuajing/manggo-pro-client/releases) page:
+Get the build for your platform from the [Releases](https://github.com/chery-coder/manggo-pro-client/releases) page:
 
 | Platform | File | Notes |
 | :--- | :--- | :--- |
@@ -128,7 +128,7 @@ The mobile clients live in [`mobile/`](mobile/README.md): **Flutter for Android 
 
 | Platform | Status |
 | :--- | :--- |
-| Android | All six screens done; the **triple-space translation keyboard** (`InputMethodService`) is implemented; CI publishes a rolling APK ([`android-latest`](https://github.com/programmerguohuajing/manggo-pro-client/releases/tag/android-latest)). |
+| Android | All six screens done; the **triple-space translation keyboard** (`InputMethodService`) is implemented; CI publishes a rolling APK ([`android-latest`](https://github.com/chery-coder/manggo-pro-client/releases/tag/android-latest)). |
 | iOS | All six screens done; CI produces an unsigned IPA (`ios-latest`, re-sign it yourself or install with Sideloadly); the keyboard extension is not implemented yet. |
 | HarmonyOS NEXT | Native ArkTS/ArkUI client with six screens and the input-method extension implemented; HAPs are built on three paths — **your own Linux host running [`tools/ci/build-hap-linux.sh`](tools/ci/build-hap-linux.sh) (recommended, the main path)**, Gitee Go in the cloud ([`.workflow/harmony-hap.yml`](.workflow/harmony-hap.yml), fallback), and DevEco Studio locally (first-compile checks); GitHub Actions ([harmony.yml](.github/workflows/harmony.yml)) is kept for when the account is restored. Signed when all signing variables are set, otherwise unsigned (not installable on a device). |
 

@@ -5,15 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Manggo Pro Client — 桌面全功能翻译与听写工作台</title>
 <meta name="description" content="Manggo Pro Client：划选翻译、截图 OCR、语音听写、输入框就地转译，常驻托盘的桌面翻译工作台，支持 Windows / macOS / Linux，并提供 Android / iOS / HarmonyOS 移动端。">
-<link rel="canonical" href="https://programmerguohuajing.github.io/manggo-pro-client/">
-<link rel="alternate" hreflang="zh-CN" href="https://programmerguohuajing.github.io/manggo-pro-client/">
-<link rel="alternate" hreflang="en" href="https://programmerguohuajing.github.io/manggo-pro-client/en.html">
+<link rel="canonical" href="https://chery-coder.github.io/manggo-pro-client/">
+<link rel="alternate" hreflang="zh-CN" href="https://chery-coder.github.io/manggo-pro-client/">
+<link rel="alternate" hreflang="en" href="https://chery-coder.github.io/manggo-pro-client/en.html">
 <link rel="icon" type="image/png" href="app.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Manggo Pro Client — 桌面全功能翻译与听写工作台">
 <meta property="og:description" content="Manggo Pro Client：划选翻译、截图 OCR、语音听写、输入框就地转译，常驻托盘的桌面翻译工作台，支持 Windows / macOS / Linux，并提供 Android / iOS / HarmonyOS 移动端。">
-<meta property="og:url" content="https://programmerguohuajing.github.io/manggo-pro-client/">
-<meta property="og:image" content="https://programmerguohuajing.github.io/manggo-pro-client/app.png">
+<meta property="og:url" content="https://chery-coder.github.io/manggo-pro-client/">
+<meta property="og:image" content="https://chery-coder.github.io/manggo-pro-client/app.png">
 <meta name="twitter:card" content="summary">
 <meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="style.css">
@@ -22,7 +22,7 @@
 <div class="wrap">
   <nav class="nav" aria-label="主导航">
     <a class="logo" href="#top"><img src="app.png" alt="" width="28" height="28"> Manggo <span>Pro</span> Client</a>
-    <div class="links"><a href="#features">功能</a><a href="#platforms">平台</a><a href="#hotkeys">快捷键</a><a href="#download">下载</a><a href="#mobile">移动端</a><a href="#privacy">隐私</a><a href="https://github.com/programmerguohuajing/manggo-pro-client">GitHub</a></div>
+    <div class="links"><a href="#features">功能</a><a href="#platforms">平台</a><a href="#hotkeys">快捷键</a><a href="#download">下载</a><a href="#mobile">移动端</a><a href="#privacy">隐私</a><a href="https://github.com/chery-coder/manggo-pro-client">GitHub</a></div>
     <a class="lang" href="en.html" hreflang="en">English</a>
   </nav>
 
@@ -31,8 +31,8 @@
     <h1>桌面全功能<span>翻译</span>与听写工作台</h1>
     <p>轻量、高性能、免侵入：划选翻译、截图 OCR、语音听写、输入框就地转译，一个托盘全部搞定。</p>
     <div class="btns">
-      <a class="btn btn-primary" href="https://github.com/programmerguohuajing/manggo-pro-client/releases/latest">下载桌面版</a>
-      <a class="btn btn-secondary" href="https://github.com/programmerguohuajing/manggo-pro-client">查看源码</a>
+      <a class="btn btn-primary" href="https://github.com/chery-coder/manggo-pro-client/releases/latest">下载桌面版</a>
+      <a class="btn btn-secondary" href="https://github.com/chery-coder/manggo-pro-client">查看源码</a>
     </div>
   </header>
 
@@ -66,7 +66,7 @@
     <h2>下载与安装</h2>
     <p class="sec-desc">在 Releases 页选择对应平台的安装包；Windows 安装版自带安装向导，装完即用。</p>
     <div class="grid"><div class="card"><h3>Windows</h3><p>安装版 <code>ManggoProClient-Setup.exe</code>，或便携版 <code>ManggoProClient-Windows-x64.zip</code>，解压双击即用。</p></div><div class="card"><h3>macOS</h3><p><code>ManggoProClient-macOS-Intel.dmg</code> / <code>ManggoProClient-macOS-AppleSilicon.dmg</code>。未经 Apple 公证，首次请右键 → 打开。</p></div><div class="card"><h3>Linux</h3><p><code>manggo-pro-client_&lt;版本&gt;_amd64.deb</code> 或 <code>ManggoProClient-Linux-x64.tar.gz</code>，解压直接运行。</p></div></div>
-    <p class="note"><a href="https://github.com/programmerguohuajing/manggo-pro-client/releases">查看全部版本 →</a></p>
+    <p class="note"><a href="https://github.com/chery-coder/manggo-pro-client/releases">查看全部版本 →</a></p>
     <p class="note">每个 Release 都附带 <code>SHA256SUMS</code>；程序内「检查更新」下载后会自动校验，不一致即拒绝安装。</p>
     <p class="lead-in">从源码运行（需要 Python 3.12）：</p>
     <pre><code>pip install -r requirements.txt
@@ -78,7 +78,7 @@ pythonw main.py    # Windows：后台静默运行，无黑框</code></pre>
     <h2>移动端</h2>
     <p class="sec-desc">Android / iOS 用 Flutter，HarmonyOS NEXT 用 ArkTS / ArkUI；目前处于开发阶段。鸿蒙端出包三条路径：自备 Linux 主机跑 build-hap-linux.sh（推荐）、Gitee Go 云端（备选）、本地 DevEco Studio 首编译核对。</p>
     <div class="grid"><div class="card"><h3>Android</h3><p>六屏界面已完成，三连空格翻译输入法已实现，CI 滚动发布 APK。</p></div><div class="card"><h3>iOS</h3><p>六屏界面已完成，CI 产出未签名 IPA（需自行重签或 Sideloadly 安装）；键盘扩展待实现。</p></div><div class="card"><h3>HarmonyOS NEXT</h3><p>ArkTS / ArkUI 原生客户端，六屏与输入法扩展已落地；出包靠 tools/ci/build-hap-linux.sh 在自备 Linux 主机上一条命令完成（Gitee Go 云端为备选；配齐签名变量为已签名包，否则为未签名 HAP，不可装真机）；本地 DevEco Studio 用于首编译核对。</p></div></div>
-    <p class="note"><a href="https://github.com/programmerguohuajing/manggo-pro-client/tree/master/mobile">移动端说明 →</a></p>
+    <p class="note"><a href="https://github.com/chery-coder/manggo-pro-client/tree/master/mobile">移动端说明 →</a></p>
   </section>
 
   <section id="privacy">
@@ -89,9 +89,9 @@ pythonw main.py    # Windows：后台静默运行，无黑框</code></pre>
   </main>
 
   <footer>
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client">GitHub 仓库</a> ·
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client/releases">全部版本</a> ·
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client/blob/master/LICENSE">MIT 许可证</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client">GitHub 仓库</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client/releases">全部版本</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client/blob/master/LICENSE">MIT 许可证</a> ·
     <a href="en.html" hreflang="en">English</a>
   </footer>
 </div>

@@ -71,7 +71,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
-REPO = "programmerguohuajing/manggo-pro-client"
+REPO = "chery-coder/manggo-pro-client"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 # 主更新源（2026-11-05 起因 GitHub 账号停用切过来）。Gitee 的 Release
 # 对象与 GitHub 同构：tag_name / body / assets[].browser_download_url，

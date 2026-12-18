@@ -28,10 +28,16 @@ export class StoreKeys {
 /** 内部唯一真值，避免同类名静态字段与顶层常量产生解析歧义。 */
 const VALUE_SPACE_WINDOW_MS: number = 1500;
 const VALUE_TAP_TRIGGER: number = 3;
-const VALUE_TIMEOUT_MS: number = 12000;
+const VALUE_TIMEOUT_MS: number = 5000;
+const VALUE_FALLBACK_TIMEOUT_MS: number = 4000;
+const VALUE_COOLDOWN_MS: number = 60000;
+const VALUE_CACHE_MAX: number = 200;
+const VALUE_CHUNK_CONCURRENCY: number = 4;
+const VALUE_MYMEMORY_MAX_CHARS: number = 450;
 const VALUE_CHUNK_LIMIT: number = 1800;
 const VALUE_CHUNK_MIN: number = 600;
 const VALUE_TRANSLATE_ENDPOINT: string = 'https://translate.googleapis.com/translate_a/single';
+const VALUE_FALLBACK_ENDPOINT: string = 'https://api.mymemory.translated.net/get';
 const VALUE_CHUNK_DELIMITERS: string = '。！？.!?\n';
 
 /** 顶层别名，便于只引用单个阈值。 */
@@ -49,9 +55,15 @@ export class Constants {
   static readonly SPACE_WINDOW_MS: number = VALUE_SPACE_WINDOW_MS;
   static readonly TAP_TRIGGER: number = VALUE_TAP_TRIGGER;
   static readonly TIMEOUT_MS: number = VALUE_TIMEOUT_MS;
+  static readonly FALLBACK_TIMEOUT_MS: number = VALUE_FALLBACK_TIMEOUT_MS;
+  static readonly COOLDOWN_MS: number = VALUE_COOLDOWN_MS;
+  static readonly CACHE_MAX: number = VALUE_CACHE_MAX;
+  static readonly CHUNK_CONCURRENCY: number = VALUE_CHUNK_CONCURRENCY;
+  static readonly MYMEMORY_MAX_CHARS: number = VALUE_MYMEMORY_MAX_CHARS;
   static readonly CHUNK_LIMIT: number = VALUE_CHUNK_LIMIT;
   static readonly CHUNK_MIN: number = VALUE_CHUNK_MIN;
   static readonly ENDPOINT: string = VALUE_TRANSLATE_ENDPOINT;
+  static readonly FALLBACK_ENDPOINT: string = VALUE_FALLBACK_ENDPOINT;
   static readonly CHUNK_DELIMITERS: string = VALUE_CHUNK_DELIMITERS;
 
   /** translateAuto：含 CJK 走 zh-CN → en，否则 en → zh-CN */

@@ -5,15 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Manggo Pro Client — Desktop translation &amp; dictation workbench</title>
 <meta name="description" content="Manggo Pro Client: selection translation, screenshot OCR, voice dictation and in-place input-box translation from a tray-resident desktop workbench. Windows / macOS / Linux, with Android / iOS / HarmonyOS mobile clients in development.">
-<link rel="canonical" href="https://programmerguohuajing.github.io/manggo-pro-client/en.html">
-<link rel="alternate" hreflang="en" href="https://programmerguohuajing.github.io/manggo-pro-client/en.html">
-<link rel="alternate" hreflang="zh-CN" href="https://programmerguohuajing.github.io/manggo-pro-client/">
+<link rel="canonical" href="https://chery-coder.github.io/manggo-pro-client/en.html">
+<link rel="alternate" hreflang="en" href="https://chery-coder.github.io/manggo-pro-client/en.html">
+<link rel="alternate" hreflang="zh-CN" href="https://chery-coder.github.io/manggo-pro-client/">
 <link rel="icon" type="image/png" href="app.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Manggo Pro Client — Desktop translation &amp; dictation workbench">
 <meta property="og:description" content="Manggo Pro Client: selection translation, screenshot OCR, voice dictation and in-place input-box translation from a tray-resident desktop workbench. Windows / macOS / Linux, with Android / iOS / HarmonyOS mobile clients in development.">
-<meta property="og:url" content="https://programmerguohuajing.github.io/manggo-pro-client/en.html">
-<meta property="og:image" content="https://programmerguohuajing.github.io/manggo-pro-client/app.png">
+<meta property="og:url" content="https://chery-coder.github.io/manggo-pro-client/en.html">
+<meta property="og:image" content="https://chery-coder.github.io/manggo-pro-client/app.png">
 <meta name="twitter:card" content="summary">
 <meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="style.css">
@@ -22,7 +22,7 @@
 <div class="wrap">
   <nav class="nav" aria-label="Main navigation">
     <a class="logo" href="#top"><img src="app.png" alt="" width="28" height="28"> Manggo <span>Pro</span> Client</a>
-    <div class="links"><a href="#features">Features</a><a href="#platforms">Platforms</a><a href="#hotkeys">Hotkeys</a><a href="#download">Download</a><a href="#mobile">Mobile</a><a href="#privacy">Privacy</a><a href="https://github.com/programmerguohuajing/manggo-pro-client">GitHub</a></div>
+    <div class="links"><a href="#features">Features</a><a href="#platforms">Platforms</a><a href="#hotkeys">Hotkeys</a><a href="#download">Download</a><a href="#mobile">Mobile</a><a href="#privacy">Privacy</a><a href="https://github.com/chery-coder/manggo-pro-client">GitHub</a></div>
     <a class="lang" href="index.html" hreflang="zh-CN">中文</a>
   </nav>
 
@@ -31,8 +31,8 @@
     <h1>Desktop <span>translation</span> &amp; dictation workbench</h1>
     <p>Lightweight, fast, non-intrusive: selection translation, screenshot OCR, voice dictation and in-place input-box translation, all from one tray icon.</p>
     <div class="btns">
-      <a class="btn btn-primary" href="https://github.com/programmerguohuajing/manggo-pro-client/releases/latest">Download for desktop</a>
-      <a class="btn btn-secondary" href="https://github.com/programmerguohuajing/manggo-pro-client">View source</a>
+      <a class="btn btn-primary" href="https://github.com/chery-coder/manggo-pro-client/releases/latest">Download for desktop</a>
+      <a class="btn btn-secondary" href="https://github.com/chery-coder/manggo-pro-client">View source</a>
     </div>
   </header>
 
@@ -66,7 +66,7 @@
     <h2>Download &amp; install</h2>
     <p class="sec-desc">Pick the build for your platform on the Releases page; the Windows installer comes with a setup wizard.</p>
     <div class="grid"><div class="card"><h3>Windows</h3><p>Installer <code>ManggoProClient-Setup.exe</code>, or portable <code>ManggoProClient-Windows-x64.zip</code>: unzip and double-click.</p></div><div class="card"><h3>macOS</h3><p><code>ManggoProClient-macOS-Intel.dmg</code> / <code>ManggoProClient-macOS-AppleSilicon.dmg</code>. Not notarized by Apple; right-click → Open on first launch.</p></div><div class="card"><h3>Linux</h3><p><code>manggo-pro-client_&lt;version&gt;_amd64.deb</code> or <code>ManggoProClient-Linux-x64.tar.gz</code>: unpack and run.</p></div></div>
-    <p class="note"><a href="https://github.com/programmerguohuajing/manggo-pro-client/releases">All releases →</a></p>
+    <p class="note"><a href="https://github.com/chery-coder/manggo-pro-client/releases">All releases →</a></p>
     <p class="note">Every Release ships a <code>SHA256SUMS</code> file; the in-app update check verifies downloads against it and refuses a mismatch.</p>
     <p class="lead-in">Run from source (Python 3.12 required):</p>
     <pre><code>pip install -r requirements.txt
@@ -78,7 +78,7 @@ pythonw main.py    # Windows: silent background run, no console</code></pre>
     <h2>Mobile</h2>
     <p class="sec-desc">Flutter for Android / iOS, ArkTS / ArkUI for HarmonyOS NEXT; under active development. HarmonyOS HAPs are built on three paths: your own Linux host running build-hap-linux.sh (recommended), Gitee Go in the cloud (fallback), and DevEco Studio locally for first-compile checks.</p>
     <div class="grid"><div class="card"><h3>Android</h3><p>All six screens done; the triple-space translation keyboard is implemented; CI publishes a rolling APK.</p></div><div class="card"><h3>iOS</h3><p>All six screens done; CI builds an unsigned IPA (re-sign it or use Sideloadly); keyboard extension pending.</p></div><div class="card"><h3>HarmonyOS NEXT</h3><p>Native ArkTS/ArkUI client with six screens and the input-method extension implemented; HAPs are produced by one command (tools/ci/build-hap-linux.sh) on your own Linux host, with Gitee Go in the cloud as a fallback (signed when all signing variables are set, otherwise unsigned and not installable on a device); DevEco Studio is used locally for first-compile checks.</p></div></div>
-    <p class="note"><a href="https://github.com/programmerguohuajing/manggo-pro-client/tree/master/mobile">Mobile docs (Chinese) →</a></p>
+    <p class="note"><a href="https://github.com/chery-coder/manggo-pro-client/tree/master/mobile">Mobile docs (Chinese) →</a></p>
   </section>
 
   <section id="privacy">
@@ -89,9 +89,9 @@ pythonw main.py    # Windows: silent background run, no console</code></pre>
   </main>
 
   <footer>
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client">GitHub repository</a> ·
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client/releases">All releases</a> ·
-    <a href="https://github.com/programmerguohuajing/manggo-pro-client/blob/master/LICENSE">MIT License</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client">GitHub repository</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client/releases">All releases</a> ·
+    <a href="https://github.com/chery-coder/manggo-pro-client/blob/master/LICENSE">MIT License</a> ·
     <a href="index.html" hreflang="zh-CN">中文</a>
   </footer>
 </div>
