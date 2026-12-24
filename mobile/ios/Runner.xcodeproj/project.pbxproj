@@ -20,6 +20,7 @@
 		AB0000000000000000000010 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* KeyboardViewController.swift */; };
 		AB0000000000000000000011 /* KeyboardTranslator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000002 /* KeyboardTranslator.swift */; };
 		AB0000000000000000000013 /* PinyinEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000005 /* PinyinEngine.swift */; };
+		AB0000000000000000000015 /* PinyinLexicon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000007 /* PinyinLexicon.swift */; };
 		AB0000000000000000000012 /* ManggoKeyboard.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000004 /* ManggoKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -86,6 +87,7 @@
 		AB0000000000000000000001 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
 		AB0000000000000000000002 /* KeyboardTranslator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardTranslator.swift; sourceTree = "<group>"; };
 		AB0000000000000000000005 /* PinyinEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinyinEngine.swift; sourceTree = "<group>"; };
+		AB0000000000000000000007 /* PinyinLexicon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinyinLexicon.swift; sourceTree = "<group>"; };
 		AB0000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AB0000000000000000000004 /* ManggoKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ManggoKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -173,6 +175,7 @@
 				AB0000000000000000000001 /* KeyboardViewController.swift */,
 				AB0000000000000000000002 /* KeyboardTranslator.swift */,
 				AB0000000000000000000005 /* PinyinEngine.swift */,
+				AB0000000000000000000007 /* PinyinLexicon.swift */,
 				AB0000000000000000000003 /* Info.plist */,
 			);
 			path = ManggoKeyboard;
@@ -375,6 +378,7 @@
 				AB0000000000000000000010 /* KeyboardViewController.swift in Sources */,
 				AB0000000000000000000011 /* KeyboardTranslator.swift in Sources */,
 				AB0000000000000000000013 /* PinyinEngine.swift in Sources */,
+				AB0000000000000000000015 /* PinyinLexicon.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

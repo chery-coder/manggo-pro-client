@@ -159,6 +159,8 @@ final class KeyboardViewController: UIInputViewController {
         applyTheme()
         refreshModeUI()
         observePasteboard()
+        // 后台预热拼音词库，避免首次切到中文输入时卡顿
+        PinyinEngine.shared.warmUp()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -771,14 +773,12 @@ final class KeyboardViewController: UIInputViewController {
                       self.composingPinyin == query,
                       let cloud = cloud,
                       !cloud.isEmpty else { return }
-                var merged: [PinyinCandidate] = []
-                var seen = Set<String>()
-                for item in cloud + offline {
-                    if seen.insert("\(item.text)#\(item.matchedLength)").inserted {
-                        merged.append(item)
-                    }
-                }
-                self.currentCandidates = Array(merged.prefix(24))
+                // 保守合并：本地精确候选始终排第一，云端只补充完整覆盖输入的正确候选
+                self.currentCandidates = PinyinEngine.shared.mergeCloudCandidates(
+                    cloud,
+                    with: offline,
+                    input: query
+                )
                 self.rebuildCandidateButtons()
             }
         }
@@ -813,9 +813,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func selectCandidate(_ candidate: PinyinCandidate) {
+        let consumed = min(candidate.matchedLength, composingPinyin.count)
+        // 记住用户这次的选择，下次同样拼音优先展示（不覆盖正确全拼，只做同一输入内的偏好）
+        if consumed > 0 {
+            let consumedPinyin = String(composingPinyin.prefix(consumed))
+            PinyinEngine.shared.noteUserSelection(input: consumedPinyin, text: candidate.text)
+        }
         textDocumentProxy.insertText(candidate.text)
         spaceTaps = 0
-        let consumed = min(candidate.matchedLength, composingPinyin.count)
         if consumed >= composingPinyin.count {
             clearComposing()
         } else {
