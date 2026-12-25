@@ -36,6 +36,8 @@ from core.tts import tts_player
 from core.hotkeys import (
     ACTION_NAMES,
     DEFAULT_HOTKEYS,
+    format_hotkey,
+    is_reserved_mac_hotkey,
     normalize_hotkeys,
     parse_hotkey,
     validate_hotkeys,
@@ -120,13 +122,13 @@ def _refresh_model_progress(win, status) -> None:
 
 
 def _display_hotkey(combo: str) -> str:
-    """K05：展示层把组合键的 ``+`` 换成稿面/托盘使用的空格排版。
+    """K05：展示层排版；macOS 按 Apple 规范显示 ⌃⌥⇧⌘ 符号，其他平台用空格版。
 
     数据层 ``DEFAULT_HOTKEYS`` / ``parse_hotkey`` / ``_hotkey_values`` 仍用
-    ``Alt+Q`` 这类带加号的原值，只有 QLabel 徽章与托盘菜单用空格版；
-    ``HotkeyEdit`` 输入框继续显示原值，保证 Enter 确认能正常解析。
+    ``Cmd+Shift+E`` / ``Alt+Q`` 这类带加号的原值，只有 QLabel 徽章与托盘菜单
+    做展示转换；``HotkeyEdit`` 输入框继续显示原值，保证 Enter 确认能正常解析。
     """
-    return combo.replace("+", " ")
+    return format_hotkey(combo, mac_style=IS_MAC)
 
 
 class _UpdateWorker(QThread):
@@ -886,7 +888,10 @@ class TranslationTestDialog(QDialog):
 
         # 4. 底部操作栏
         footer = QHBoxLayout()
-        lbl_foot_info = QLabel("通道就绪后，可在任意界面随时使用 3 次空格就地转译或 Alt+D 划词翻译。" if is_success else "请修改参数后再次测试。", self)
+        _selection_hk = _display_hotkey(DEFAULT_HOTKEYS["selection"])
+        lbl_foot_info = QLabel(
+            f"通道就绪后，可在任意界面随时使用 3 次空格就地转译或 {_selection_hk} 划词翻译。"
+            if is_success else "请修改参数后再次测试。", self)
         lbl_foot_info.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         footer.addWidget(lbl_foot_info)
 
@@ -975,21 +980,31 @@ class HotkeyEdit(QLineEdit):
             return
         mods = []
         m = event.modifiers()
-        if m & Qt.KeyboardModifier.AltModifier:
-            mods.append("Alt")
         if m & Qt.KeyboardModifier.ControlModifier:
             mods.append("Ctrl")
+        if m & Qt.KeyboardModifier.AltModifier:
+            mods.append("Alt")
         if m & Qt.KeyboardModifier.ShiftModifier:
             mods.append("Shift")
+        if IS_MAC and m & Qt.KeyboardModifier.MetaModifier:
+            mods.append("Cmd")
         main = _qt_key_name(key)
         if main is None:
             self.invalid.emit("该按键不支持作为热键主键，请用字母、数字、F1-F12 或 Space。")
             return
         if not mods:
-            self.invalid.emit("请带上 Alt / Ctrl / Shift 再按一次（单独按键不能做全局热键）。")
+            hint = (
+                "请带上 ⌘ Command / ⌥ Option / ⇧ Shift / ⌃ Control 再按一次（单独按键不能做全局热键）。"
+                if IS_MAC else
+                "请带上 Alt / Ctrl / Shift 再按一次（单独按键不能做全局热键）。"
+            )
+            self.invalid.emit(hint)
             return
         combo = "+".join(mods + [main])
-        parsed = parse_hotkey(combo)
+        if IS_MAC and is_reserved_mac_hotkey(combo):
+            self.invalid.emit(f"“{combo}”是 macOS 系统保留快捷键，会与系统冲突，请换一个。")
+            return
+        parsed = parse_hotkey(combo, allow_cmd=IS_MAC)
         if parsed is None:
             self.invalid.emit(f"组合键“{combo}”无效，请换一个。")
             return
@@ -1070,7 +1085,7 @@ _NAV_ITEMS: list[tuple[str, str, str, str]] = [
     ("keyboard", "快捷键管理", "3 连空格 · 全局热键", theme.WARM_ACCENT),
     ("sparkle", "AI 翻译通道", "DeepSeek · 通义 · 本地", theme.BRAND_GREEN),
     ("frame", "截图 & OCR", "RapidOCR 本地离线引擎", _NAV_BLUE),
-    ("mic", "语音听写输入", "Alt+Space 实时灵动收音", _NAV_PURPLE),
+    ("mic", "语音听写输入", f'{_display_hotkey(DEFAULT_HOTKEYS["voice"])} 实时灵动收音', _NAV_PURPLE),
     ("info", "关于与在线更新", "SHA256 安全校验 · 自动更新", _NAV_BLUE),
 ]
 
@@ -1732,7 +1747,10 @@ QLabel#AppName {{
         self._search.textChanged.connect(self._apply_search)
         top_row.addWidget(self._search, 1)
 
-        self.btn_go_main = QPushButton("打开主工作台 (Alt+M)", container)
+        _workbench_hk = normalize_hotkeys(self.config.get("hotkeys"))["workbench"]
+        self.btn_go_main = QPushButton(
+            f"打开主工作台 ({_display_hotkey(_workbench_hk)})", container
+        )
         self.btn_go_main.setProperty("class", "SecondaryBtn")
         self.btn_go_main.clicked.connect(self.open_main_requested.emit)
         top_row.addWidget(self.btn_go_main)
@@ -1867,11 +1885,9 @@ QLabel#AppName {{
         c_layout.setSpacing(6)
 
         # 待保存的组合键：点徽章改这里，点底部保存才写 config.json。
-        # 可改范围按平台后端能力：Windows 四项全可改；macOS/Linux 的钩子
-        # 只注册了划选与截图两个动作（工作台/语音未接入这两平台），所以
-        # 这两项可改、其余只作展示。主程序保存时对各平台钩子统一调
-        # update_hotkeys，改完即时生效（此前界面按“非 Windows 无钩子”
-        # 一律锁死，是钩子上线前的旧守卫，用户截图里能看到）。
+        # Windows / macOS 四项全可改（macOS 以 Command 为主修饰键、遵循 Apple
+        # 规范）；Linux 钩子首批只接划选与截图，其余两项只作展示。
+        # 主程序保存时对各平台钩子统一调 update_hotkeys，改完即时生效。
         self._hotkey_values = normalize_hotkeys(self.config.get("hotkeys"))
         self._hotkey_badges = {}
         self._hotkey_edits = {}
@@ -1879,18 +1895,26 @@ QLabel#AppName {{
         self._hotkey_hints = {}
         self._editing_action = None
 
-        # (动作 key, 徽章文字, 功能名, 说明)；4 行按设计稿逐字。
-        rows = [
-            ("selection", None, "划选文本翻译", "选中文字后按下，弹出悬浮翻译卡片"),
-            ("screenshot", None, "截图 OCR 翻译", "框选屏幕区域，本地识别后翻译 · Enter 确认，Esc 取消"),
-            ("workbench", None, "呼出翻译工作台", "仅 Windows；macOS / Linux 从托盘菜单打开"),
-            ("voice", None, "语音听写", "仅 Windows，调用系统听写（Win + H）"),
-        ]
+        # (动作 key, 徽章文字, 功能名, 说明)
+        if IS_MAC:
+            rows = [
+                ("selection", None, "划选文本翻译", "选中文字后按下，弹出悬浮翻译卡片（默认 ⇧⌘E）"),
+                ("screenshot", None, "截图 OCR 翻译", "框选屏幕区域，本地识别后翻译（默认 ⇧⌘X）"),
+                ("workbench", None, "呼出翻译工作台", "切回桌面翻译工作台（默认 ⇧⌘M）"),
+                ("voice", None, "语音听写", "启动语音输入与实时听写（默认 ⇧⌘L）"),
+            ]
+        else:
+            rows = [
+                ("selection", None, "划选文本翻译", "选中文字后按下，弹出悬浮翻译卡片"),
+                ("screenshot", None, "截图 OCR 翻译", "框选屏幕区域，本地识别后翻译 · Enter 确认，Esc 取消"),
+                ("workbench", None, "呼出翻译工作台", "仅 Windows；macOS / Linux 从托盘菜单打开"),
+                ("voice", None, "语音听写", "仅 Windows，调用系统听写（Win + H）"),
+            ]
 
         editable_actions = set()
-        if IS_WINDOWS:
+        if IS_WINDOWS or IS_MAC:
             editable_actions = {a for a, *_ in rows if a is not None}
-        elif IS_MAC or IS_LINUX:
+        elif IS_LINUX:
             editable_actions = {"selection", "screenshot"}
 
         for action, key_text, name, desc in rows:
@@ -1967,10 +1991,16 @@ QLabel#AppName {{
             c_layout.addWidget(row)
 
         # 修改方法说明 + 恢复默认：放在卡片底部，不随行循环重复。
-        if IS_WINDOWS:
+        if IS_MAC:
+            _hk_text = (
+                "修改方法：点组合键变成输入框后直接按下新组合键，Enter 确认，Esc 取消。"
+                "macOS 按 Apple 规范以 ⌘ Command 为主修饰键并搭配 ⇧ / ⌥ / ⌃；"
+                "裸 ⌘+字母、⌘Space 及 ⇧⌘3/4/5、⌥⌘D 等系统快捷键不可占用。"
+            )
+        elif IS_WINDOWS:
             _hk_text = "修改方法：点组合键变成输入框后直接按下组合键（需带 Alt / Ctrl / Shift，Win 键不支持）；Enter 确认，Esc 取消。"
-        elif IS_MAC or IS_LINUX:
-            _hk_text = "修改方法：点组合键变成输入框后直接按下组合键（需带 Alt / Ctrl / Shift）；Enter 确认，Esc 取消。工作台与语音输入暂仅 Windows 支持，其组合键在此只作展示。"
+        elif IS_LINUX:
+            _hk_text = "修改方法：点组合键变成输入框后直接按下组合键（需带 Alt / Ctrl / Shift）；Enter 确认，Esc 取消。工作台与语音输入暂仅 Windows / macOS 支持，其组合键在此只作展示。"
         else:
             _hk_text = "当前平台暂不支持全局热键；这里只展示默认组合键。"
         l.addWidget(card)
@@ -2333,11 +2363,17 @@ QLabel#AppName {{
         c_layout.setContentsMargins(20, 20, 20, 20)
         c_layout.setSpacing(10)
 
-        lbl_title = QLabel("Alt+Space 实时灵动收音", card)
+        lbl_title = QLabel(f"{_display_hotkey(DEFAULT_HOTKEYS['voice'])} 实时灵动收音", card)
         lbl_title.setObjectName("FieldTitle")
         c_layout.addWidget(lbl_title)
         self._inline_title_labels.append(lbl_title)
-        lbl_status = QLabel("仅 Windows，调用系统听写（Win + H）", card)
+        if IS_WINDOWS:
+            _voice_desc = "调用系统听写（Win + H）"
+        elif IS_MAC:
+            _voice_desc = "快捷键遵循 macOS 规范，可在「快捷键管理」中修改"
+        else:
+            _voice_desc = "仅 Windows / macOS 支持语音听写"
+        lbl_status = QLabel(_voice_desc, card)
         lbl_status.setObjectName("FieldDesc")
         lbl_status.setWordWrap(True)
         c_layout.addWidget(lbl_status)
@@ -2502,9 +2538,13 @@ QLabel#AppName {{
         if action is None:
             return
         combo = self._hotkey_edits[action].text().strip()
-        parsed = parse_hotkey(combo)
+        parsed = parse_hotkey(combo, allow_cmd=IS_MAC)
         if parsed is None:
-            self.lbl_hotkey_status.setText("组合键无效：需带 Alt / Ctrl / Shift，主键用字母、数字、F1-F12 或 Space。")
+            hint = (
+                "需带 ⌘ Command / ⌥ Option / ⇧ Shift / ⌃ Control"
+                if IS_MAC else "需带 Alt / Ctrl / Shift"
+            )
+            self.lbl_hotkey_status.setText(f"组合键无效：{hint}，主键用字母、数字、F1-F12 或 Space。")
             return
         combo = parsed[2]
         if combo == self._hotkey_values[action]:
@@ -2519,7 +2559,9 @@ QLabel#AppName {{
         self._hotkey_values[action] = combo
         self._hotkey_badges[action].setText(_display_hotkey(combo))
         self._end_hotkey_edit()
-        self.lbl_hotkey_status.setText(f"已修改【{ACTION_NAMES[action]}】：{combo}，点底部【保存并应用】后生效。")
+        self.lbl_hotkey_status.setText(
+            f"已修改【{ACTION_NAMES[action]}】：{_display_hotkey(combo)}，点底部【保存并应用】后生效。"
+        )
         self._mark_dirty()
 
     def _cancel_hotkey_edit(self):
@@ -2535,7 +2577,8 @@ QLabel#AppName {{
             self._cancel_hotkey_edit()
         self._hotkey_values = dict(DEFAULT_HOTKEYS)
         self._refresh_hotkey_rows()
-        self.lbl_hotkey_status.setText("已恢复默认组合键，点底部【保存并应用】后生效。")
+        label = "macOS 默认组合键" if IS_MAC else "默认组合键"
+        self.lbl_hotkey_status.setText(f"已恢复{label}，点底部【保存并应用】后生效。")
         self._mark_dirty()
 
     def _refresh_hotkey_rows(self):
@@ -2834,7 +2877,9 @@ QLabel#AppName {{
         if hasattr(self, "_hotkey_badges"):
             self._refresh_hotkey_rows()
         if hasattr(self, "btn_go_main"):
-            self.btn_go_main.setText(f"打开主工作台 ({self._hotkey_values['workbench']})")
+            self.btn_go_main.setText(
+                f"打开主工作台 ({_display_hotkey(self._hotkey_values['workbench'])})"
+            )
         self.chk_triple_space.setChecked(self.config.get("triple_space_enabled", True))
         inv = self.config.get("max_interval_ms", 750)
         self.spn_interval.setValue(inv)

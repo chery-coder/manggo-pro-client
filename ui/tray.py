@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 
 from ui import icons, theme
 from ui.icons import get_app_icon
-from core.hotkeys import normalize_hotkeys
+from core.hotkeys import format_hotkey, normalize_hotkeys
 from core.platform import IS_WINDOWS, IS_MAC, IS_LINUX
 
 # 兼容旧导入：main.py 之前从这里取图标，现图标住在 ui/icons.py。
@@ -56,11 +56,14 @@ _MAC_CLICK_MENU_DELAY_MS = 400
 # 的 tray.brand.name + tray.items[*].text 逐字比对（check_style_contract.py）。
 TRAY_BRAND_NAME = "Manggo Pro"
 def _display_hotkey(combo: str) -> str:
-    """K05：托盘按稿面用空格排版展示组合键（``Alt+M`` -> ``Alt M``）。
+    """K05：托盘组合键展示；macOS 用 Apple 符号（``Cmd+Shift+E`` -> ``⇧⌘E``），
+    其他平台按稿面用空格排版（``Alt+M`` -> ``Alt M``）。
 
     ``core.hotkeys.DEFAULT_HOTKEYS`` / ``parse_hotkey`` / ``normalize_hotkeys``
     的数据仍是带加号的原值，这里只改菜单项的显示文本。
     """
+    if IS_MAC:
+        return format_hotkey(combo, mac_style=True)
     return combo.replace("+", " ")
 
 

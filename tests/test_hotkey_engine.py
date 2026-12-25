@@ -93,6 +93,36 @@ class TripleSpaceTest(unittest.TestCase):
         e.handle_key_up("Space")
         self.assertEqual(e.space_count, 0)
 
+    def test_space_with_cmd_does_not_count(self):
+        """macOS ⇧⌘L/⌘Space 等组合不能被算作三次空格就地转译。"""
+        e = _engine()
+        e.handle_key_down("Space", frozenset({"Cmd"}), now=100.0)
+        e.handle_key_up("Space")
+        self.assertEqual(e.space_count, 0)
+        e.handle_key_down("Space", frozenset({"Cmd", "Alt"}), now=100.1)
+        e.handle_key_up("Space")
+        self.assertEqual(e.space_count, 0)
+
+    def test_mac_command_combos_match_exactly(self):
+        """按 Apple HIG 的 ⇧⌘E / ⇧⌘M 组合触发，修饰键严格相等。"""
+        e = HotkeyEngine([
+            ("selection", frozenset({"Cmd", "Alt"}), "D"),
+            ("workbench", frozenset({"Cmd", "Shift"}), "M"),
+        ])
+        self.assertEqual(
+            e.handle_key_down("D", frozenset({"Cmd", "Alt"}), now=100.0),
+            ("selection", True),
+        )
+        e.handle_key_up("D")
+        self.assertEqual(
+            e.handle_key_down("M", frozenset({"Cmd", "Shift"}), now=100.2),
+            ("workbench", True),
+        )
+        e.handle_key_up("M")
+        # 多/少修饰键均不触发
+        self.assertEqual(e.handle_key_down("D", frozenset({"Cmd"}), now=100.4), (None, False))
+        self.assertEqual(e.handle_key_down("D", frozenset({"Cmd", "Alt", "Shift"}), now=100.5), (None, False))
+
     def test_held_space_repeat_does_not_count(self):
         e = _engine()
         e.handle_key_down("Space", frozenset(), now=100.0)

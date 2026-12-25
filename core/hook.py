@@ -139,7 +139,7 @@ class GlobalKeyboardHook:
             "workbench": self.on_open_main,
             "voice": self.on_voice_input,
         }
-        normalized = normalize_hotkeys(hotkeys)
+        normalized = normalize_hotkeys(hotkeys, is_mac=False)
         table = []
         for action in ACTION_ORDER:
             parsed = parse_hotkey(normalized[action])

@@ -2,10 +2,10 @@
 Manggo Pro Client - 全功能桌面客户端入口 (100% 对标并升级原版 Manggo 全特性)
 功能矩阵：
 1. 连续 3 次空格输入框就地转译 (Manggo Pro 核心特性)
-2. 划词悬浮卡片翻译 (Alt+Q - 严格放行 Alt+D)
-3. 截图 OCR 离线文字提取与对照翻译 (Alt+W - 严格放行 Alt+X)
-4. 语音听写输入 / 实时语音转文字 (Alt+Space)
-5. 沉浸式双栏桌面翻译工作台 (Alt+M)
+2. 划词悬浮卡片翻译 (Windows/Linux Alt+Q；macOS ⇧⌘E，均可在设置页改键)
+3. 截图 OCR 离线文字提取与对照翻译 (Windows/Linux Alt+W；macOS ⇧⌘X)
+4. 语音听写输入 / 实时语音转文字 (Windows/Linux Alt+Space；macOS ⇧⌘L)
+5. 沉浸式双栏桌面翻译工作台 (Windows/Linux Alt+M；macOS ⇧⌘M)
 6. 离线语音合成朗读 (SAPI TTS)
 7. 历史记录与生词本 (无缝同步原版数据)
 8. 现代化侧栏卡片式偏好设置中心 (双击系统托盘)
@@ -256,21 +256,22 @@ class AppCoordinator(QObject):
                 config=self.config,
             )
 
-        # 5. 全局键盘热键监听：Windows 用低级钩子（4 个组合键），
-        # macOS 用 CGEventTap（首批范围：三次空格 + Alt+Q/W；workbench/
-        # voice 不接，对应组合键直接放行不吞键）。
+        # 5. 全局键盘热键监听：三平台均支持 4 个动作 + 三次空格；
+        # Windows 用低级钩子，macOS 用 CGEventTap（默认 ⌘ 主修饰键、
+        # 按 Apple HIG 避开系统快捷键，四项均可在设置页改键），
+        # Linux 用 X11 钩子（沿用 Alt+Q/W/M/Space 默认值）。
         if IS_MAC:
             self.hook = MacKeyboardHook(
                 on_triple_space=self.replacer.trigger_triple_space_replace,
                 on_selection_translate=self._on_hotkey_selection,
                 on_screenshot_translate=self.open_snipping_signal.emit,
-                on_voice_input=None,
-                on_open_main=None,
+                on_voice_input=self.open_voice_signal.emit,
+                on_open_main=self.open_main_signal.emit,
                 max_interval=self.config.get("max_interval_ms", 750) / 1000.0,
                 hotkeys=normalize_hotkeys(self.config.get("hotkeys")),
             )
         elif IS_LINUX:
-            # Linux 首批范围与 macOS 相同：三次空格 + Alt+Q/W。
+            # Linux 沿用历史默认 Alt+Q/W/M/Space，实际Hook先接划选与截图。
             self.hook = LinuxKeyboardHook(
                 on_triple_space=self.replacer.trigger_triple_space_replace,
                 on_selection_translate=self._on_hotkey_selection,

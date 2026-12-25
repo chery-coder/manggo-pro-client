@@ -160,12 +160,12 @@ class LinuxKeyboardHook:
         self.last_error = ""
 
     def _actions_from_hotkeys(self, hotkeys):
-        normalized = normalize_hotkeys(hotkeys)
+        normalized = normalize_hotkeys(hotkeys, is_mac=False)
         actions = []
         for action, text in normalized.items():
             if action not in self._callbacks:
                 continue  # 没回调的动作不进表，组合键直接放行（不吞键）
-            parsed = parse_hotkey(text)
+            parsed = parse_hotkey(text, allow_cmd=False)
             if parsed is None:
                 continue
             mods, _vk, normalized_text = parsed

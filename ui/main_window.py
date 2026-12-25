@@ -101,8 +101,10 @@ class MainWindow(QWidget):
 
         # 热键先在 __init__ 里归一化好存在 self._hotkeys，_init_ui 只读它：
         # _init_ui 没有 hotkeys 参数，直接引用会 NameError。
+        from core.hotkeys import format_hotkey as _format_hotkey
         from core.hotkeys import normalize_hotkeys as _normalize_hotkeys
         self._hotkeys = _normalize_hotkeys(hotkeys)
+        self._display_hotkey = lambda combo: _format_hotkey(combo, mac_style=IS_MAC)
 
         self._mode = theme.current_mode()
         self.title_bar = CustomTitleBar(
@@ -205,7 +207,9 @@ QLabel#StatusBarText {{
 
         # 旧顶部按钮行：实例与 clicked 接线全部保留，仅隐藏（Q11 默认
         # 入口由托盘承担）；set_hotkeys() 的 btn_snip.setText 仍安全。
-        self.btn_snip = QPushButton(f"截图翻译 · {self._hotkeys['screenshot']}", self)
+        self.btn_snip = QPushButton(
+            f"截图翻译 · {self._display_hotkey(self._hotkeys['screenshot'])}", self
+        )
         self.btn_snip.setProperty("class", "SecondaryBtn")
         self.btn_snip.clicked.connect(self.request_snipping.emit)
         self.btn_history = QPushButton("历史 & 生词本", self)
@@ -280,7 +284,9 @@ QLabel#StatusBarText {{
         self.btn_bar_snip.setIcon(create_line_icon("frame", theme.SECONDARY, 14))
         self.btn_bar_snip.setIconSize(QSize(14, 14))
         self.btn_bar_snip.setFixedSize(28, 28)
-        self.btn_bar_snip.setToolTip(f"截图翻译 ({self._hotkeys.get('screenshot', 'Alt+W')})")
+        self.btn_bar_snip.setToolTip(
+            f"截图翻译 ({self._display_hotkey(self._hotkeys.get('screenshot', 'Alt+W'))})"
+        )
         self.btn_bar_snip.setCursor(Qt.PointingHandCursor)
         self.btn_bar_snip.clicked.connect(self.request_snipping.emit)
         lang_bar.addWidget(self.btn_bar_snip)
@@ -650,11 +656,17 @@ QLabel#StatusBarText {{
 
     def set_hotkeys(self, hotkeys):
         """配置里的热键变了，刷新截图按钮文案。"""
+        from core.hotkeys import format_hotkey as _format_hotkey
         from core.hotkeys import normalize_hotkeys as _normalize_hotkeys
         self._hotkeys = _normalize_hotkeys(hotkeys)
-        self.btn_snip.setText(f"截图翻译 · {self._hotkeys['screenshot']}")
+        self._display_hotkey = lambda combo: _format_hotkey(combo, mac_style=IS_MAC)
+        self.btn_snip.setText(
+            f"截图翻译 · {self._display_hotkey(self._hotkeys['screenshot'])}"
+        )
         if hasattr(self, "btn_bar_snip"):
-            self.btn_bar_snip.setToolTip(f"截图翻译 ({self._hotkeys['screenshot']})")
+            self.btn_bar_snip.setToolTip(
+                f"截图翻译 ({self._display_hotkey(self._hotkeys['screenshot'])})"
+            )
 
     def _on_copy_target(self):
         text = self.txt_target.toPlainText().strip()

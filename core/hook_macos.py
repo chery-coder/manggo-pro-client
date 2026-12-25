@@ -4,17 +4,17 @@
 复用 core/hotkey_engine（平台无关），这里只做 macOS 的事件翻译：
 
 - 监听：CGEventTap（kCGHIDEventTap，KeyDown / KeyUp / FlagsChanged）。
-  修饰键映射：Option → 'Alt'（配置里的 Alt 在 Mac 上就是 Option），
-  Ctrl → 'Ctrl'，Shift → 'Shift'；Cmd 不进热键判定。
+  修饰键映射：Option → 'Alt'、Command → 'Cmd'、Ctrl → 'Ctrl'、Shift → 'Shift'。
+  macOS 默认组合键遵循 Apple HIG，以 Command 为主修饰键（⇧⌘E / ⇧⌘X /
+  ⇧⌘M / ⇧⌘L），用户可在设置页录制任意 ⌘/⌥/⇧/⌃ 组合。
 - 吞键：组合键命中时回调返回 NULL（事件被吞，不再落到目标程序）；
   其他事件原样返回。triple_space 的空格本身不吞（见引擎约定）。
 - 合成按键（供划选 Cmd+C、就地替换 Cmd+A/C/V、Shift+Cmd+Left 用）：
   CGEventCreateKeyboardEvent + CGEventPost，flags 由调用方显式指定，
-  与物理修饰键状态无关——所以合成 Cmd+C 时即使 Option 还按着，
-  目标程序收到的也是干净的 Cmd+C，不需要像 Windows 那样等修饰键松开。
-- 注入回环：合成事件是 Cmd 系（Cmd+C/A/V），触发条件是 Option 系
-  （Option+Q/W），修饰键集合永远对不上，不可能自触发，无需像
-  Windows 那样过滤 LLKHF_INJECTED。
+  与物理修饰键状态无关——所以合成 Cmd+C 时即使 Option/Command 还按着，
+  目标程序收到的也是干净的 Cmd+C，不需要像 Windows 那样注入掩码键。
+- 注入回环：合成事件走私有事件源且不进本抽头回调（CGEventPost 投递的
+  合成事件不会再次触发 kCGHIDEventTap 的监听），不会自触发。
 - 回调返回值约定（与 Windows 的 1.0.19 教训区分清楚）：
   CGEventTap 回调的返回值本身就是指针（CGEventRef），返回 NULL
   表示吞键是文档行为；这里 restype=c_void_p、返回 None 即 NULL
@@ -142,12 +142,12 @@ class MacKeyboardHook:
 
     # ---- 配置 → 引擎判定表（与 Windows 的 update_hotkeys 同款语义） ----
     def _actions_from_hotkeys(self, hotkeys):
-        normalized = normalize_hotkeys(hotkeys)
+        normalized = normalize_hotkeys(hotkeys, is_mac=True)
         actions = []
         for action, text in normalized.items():
             if action not in self._callbacks:
                 continue  # 没回调的动作不进表，组合键直接放行（不吞键）
-            parsed = parse_hotkey(text)
+            parsed = parse_hotkey(text, allow_cmd=True)
             if parsed is None:
                 continue
             mods, _vk, normalized_text = parsed
@@ -195,6 +195,21 @@ class MacKeyboardHook:
         if etype not in (kCGEventKeyDown, kCGEventKeyUp):
             return event
 
+        # 私有事件源是程序合成的按键（我们的 post_cmd_key / post_key 等）：
+        # Cmd 参与热键判定后，合成 Cmd+C/A/V 若正好被用户绑成热键，会被
+        # 自己的合成事件二次触发甚至递归。放行私有源，只判定物理按键。
+        # 注意：kCGEventSourceStatePrivate(-1) 只是创建参数，读回的
+        # sourceStateID 是唯一正整数；公开状态只有 0(CombinedSession)/1(HID)。
+        make_source = getattr(cg, "CGEventCreateSourceFromEvent", None)
+        get_state = getattr(cg, "CGEventSourceGetSourceStateID", None)
+        if make_source is not None and get_state is not None:
+            source = make_source(event)
+            if source:
+                state = get_state(source)
+                cg.CFRelease(source)
+                if state not in (0, 1):
+                    return event
+
         keycode = cg.CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
         flags = cg.CGEventGetFlags(event)
         mods = set()
@@ -204,6 +219,8 @@ class MacKeyboardHook:
             mods.add("Ctrl")
         if flags & kCGEventFlagMaskShift:
             mods.add("Shift")
+        if flags & kCGEventFlagMaskCommand:
+            mods.add("Cmd")
         name = _MAC_KEYCODE_TO_NAME.get(keycode)
         # 未知键码：按“其他主键”处理（清空格计数、放行），不触发组合键。
         main_key = name if name is not None else "__unknown__"
@@ -245,6 +262,10 @@ class MacKeyboardHook:
         cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_int]
         cg.CGEventGetFlags.restype = ctypes.c_uint64
         cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
+        cg.CGEventCreateSourceFromEvent.restype = ctypes.c_void_p
+        cg.CGEventCreateSourceFromEvent.argtypes = [ctypes.c_void_p]
+        cg.CGEventSourceGetSourceStateID.restype = ctypes.c_uint64
+        cg.CGEventSourceGetSourceStateID.argtypes = [ctypes.c_void_p]
         cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
         cg.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
         cg.CFMachPortCreateRunLoopSource.argtypes = [
@@ -590,11 +611,11 @@ def is_accessibility_trusted():
 
 
 def wait_until_modifiers_released(timeout: float = 1.2) -> float:
-    """等物理 Option/Ctrl 松开；返回实际等待秒数，超时返回 -1.0。
+    """等物理 Option/Ctrl/Shift/Command 松开；返回实际等待秒数，超时返回 -1.0。
 
-    Option+Q 触发划选时，回调触发后用户往往还按着 Option；立刻
-    合成 Cmd+C，部分应用会把它理解成 Option+Cmd+C（不复制）。
-    先等修饰键松开再投递，与 Windows 版等修饰键抬起的教训同理。
+    ⇧⌘E 触发划选时，回调触发后用户往往还按着修饰键；立刻合成
+    Cmd+C，部分应用会把它理解成 Option+Cmd+C（不复制）。
+    虽然 post_key 走私有事件源并显式写 flags，仍先等修饰键松开再投递更稳。
     签名纪律：CGEventSourceFlagsState 在本函数自己的句柄上声明
     （无指针参数，但 restype 是 64 位 flags，必须显式声明）。
     """
@@ -610,6 +631,7 @@ def wait_until_modifiers_released(timeout: float = 1.2) -> float:
         kCGEventFlagMaskAlternate
         | kCGEventFlagMaskControl
         | kCGEventFlagMaskShift
+        | kCGEventFlagMaskCommand
     )
     start = time.time()
     while True:

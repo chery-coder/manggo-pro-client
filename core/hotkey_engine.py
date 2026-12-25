@@ -5,9 +5,9 @@
 不依赖 Win32 / CGEvent / X11，三个平台的后端只负责把各自的按键
 事件翻译成 (主键名, 修饰键集合, 是否按下, 是否重复) 再喂进来。
 
-主键名用配置字符串里的名字（'Q'、'W'、'Space'、'F1'……），
-修饰键只用 'Alt'、'Ctrl'、'Shift'（配置只允许这三个；macOS 的
-Option 键在后端映射成 'Alt'，Cmd 不进热键判定）。
+主键名用配置字符串里的名字（'Q'、'D'、'Space'、'F1'……），
+修饰键用 'Alt'、'Ctrl'、'Shift'、'Cmd'（macOS 的 Option 键在后端映射成
+'Alt'，Command 映射成 'Cmd' 并参与热键判定；Windows/Linux 不用 Cmd）。
 
 引擎只做判定、不调回调：handle_key_down 返回 (动作名或 None,
 是否吞键)，调用方（各平台后端）按动作名找自己的回调另起线程触发
@@ -44,7 +44,7 @@ class HotkeyEngine:
         """actions：[(动作名, 修饰键集合, 主键名)]。
 
         调用方只把“有回调”的动作放进来（没回调的组合键直接放行，
-        不吞键；macOS 上 workbench/voice 不在首批范围就是这么处理的）。
+        不吞键；例如 Linux 上 workbench/voice 未接回调时即如此）。
         """
         self.max_interval = max_interval
         # Linux 双线程喂事件（XGrabKey 组合键 + XRecord 三次空格）：
@@ -108,7 +108,7 @@ class HotkeyEngine:
         if main_key in _MODIFIER_KEYS:
             return None, False
 
-        # 组合键：修饰键集合必须严格相等（Alt+Shift+Q 不能触发 Alt+Q）。
+        # 组合键：修饰键集合必须严格相等（Cmd+Shift+D 不能触发 Cmd+D）。
         for table_mods, table_key, action in self._table:
             if main_key == table_key and mods == table_mods:
                 held = (tuple(sorted(table_mods)), table_key)
@@ -117,8 +117,8 @@ class HotkeyEngine:
                 self._down.add(held)
                 return action, True
 
-        # 连续三次空格就地转译（无 Alt / Ctrl 干扰；空格本身不吞）。
-        if main_key == "Space" and "Alt" not in mods and "Ctrl" not in mods:
+        # 连续三次空格就地转译（无 Alt / Ctrl / Cmd 干扰；空格本身不吞）。
+        if main_key == "Space" and not ({"Alt", "Ctrl", "Cmd"} & mods):
             # 溢出空格吞掉：触发后的第四下空格是同一次手势的尾巴，
             # 它落进输入框时，替换流程的全选/行选正活着——一个空格
             # 敲下去就把选中的原文整段顶掉（用户实测“输四次空格，

@@ -19,7 +19,8 @@ import pyperclip
 
 from ui import theme
 from ui.icons import create_line_icon
-from core.platform import IS_WINDOWS
+from core.platform import IS_WINDOWS, IS_MAC
+from core.hotkeys import DEFAULT_HOTKEYS, format_hotkey
 
 # Windows 模拟按键
 VK_LWIN = 0x5B
@@ -137,7 +138,8 @@ class VoiceInputWindow(QWidget):
         self.lbl_title.setObjectName("VoiceTitle")
         v_info.addWidget(self.lbl_title)
 
-        self.lbl_hint = QLabel("说完后自动上屏 · 再按 Alt Space", self.card)
+        _voice_hk = format_hotkey(DEFAULT_HOTKEYS["voice"], mac_style=IS_MAC)
+        self.lbl_hint = QLabel(f"说完后自动上屏 · 再按 {_voice_hk}", self.card)
         self.lbl_hint.setObjectName("VoiceHint")
         self.lbl_hint.setWordWrap(True)
         v_info.addWidget(self.lbl_hint)
@@ -177,7 +179,10 @@ class VoiceInputWindow(QWidget):
         """唤出语音输入并唤起 Windows 系统原生高精度听写引擎"""
         if not IS_WINDOWS:
             # macOS / Linux 没有 Win+H 系统听写：只显示提示卡片，不启动听写线程。
-            self.lbl_hint.setText("语音听写仅支持 Windows（Win+H）")
+            self.lbl_hint.setText(
+                f"语音听写暂未接入本机系统听写 · 当前热键 {_voice_hk}（可在设置中修改）"
+                if IS_MAC else "语音听写仅支持 Windows（Win+H）"
+            )
             self.show()
             self.raise_()
             # 不 activate：Win+H 是往当前焦点应用里听写，抢了焦点就
