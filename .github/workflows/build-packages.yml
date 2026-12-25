@@ -162,6 +162,8 @@ jobs:
             exit 1
           fi
           echo "冒烟通过：事件循环已进入，OCR / numpy 就绪（仅缺 TCC 授权）"
+      - name: Strip runtime residue before signing
+        run: find dist/ManggoProClient.app \( -name ".app.pid" -o -name "debug_app.log" -o -name "manggo-bridge.json" \) -delete
       # 自签签名（用户 2026-10-29 选定）：固定签名身份让 macOS TCC
       # 授权（辅助功能 / 输入监控 / 屏幕录制）跨版本保留——此前是
       # 临时签名，每次打包身份都变，用户每次更新都要把三项授权
@@ -315,6 +317,8 @@ jobs:
             exit 1
           fi
           echo "冒烟通过：事件循环已进入，OCR / numpy 就绪（仅缺 TCC 授权）"
+      - name: Strip runtime residue before signing
+        run: find dist/ManggoProClient.app \( -name ".app.pid" -o -name "debug_app.log" -o -name "manggo-bridge.json" \) -delete
       # 自签签名（用户 2026-10-29 选定）：固定签名身份让 macOS TCC
       # 授权（辅助功能 / 输入监控 / 屏幕录制）跨版本保留——此前是
       # 临时签名，每次打包身份都变，用户每次更新都要把三项授权

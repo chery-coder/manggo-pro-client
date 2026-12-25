@@ -340,10 +340,14 @@ INFO_PLIST="dist/ManggoProClient.app/Contents/Info.plist"
 note "LSMinimumSystemVersion：$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST" 2>/dev/null || echo '(未设置)')"
 note "主程序 minos：$(otool -l "$APP_BIN" 2>/dev/null | awk '/minos /{print $2; exit}' || true)"
 
+# 冒烟运行会在包内生成运行态文件（.app.pid / debug_app.log / manggo-bridge.json），
+# 必须在签名前清掉：否则被封印进 .app，把构建机的 PID/日志带给用户，运行时再写
+# 还会让签名完整性失真。
+find dist/ManggoProClient.app \( -name ".app.pid" -o -name "debug_app.log" -o -name "manggo-bridge.json" \) -delete 2>/dev/null || true
+
 SIGN_B64="${MACOS_SIGN_P12_BASE64_B64:-${MACOS_SIGN_P12_BASE64:-}}"
 if [ -n "$SIGN_B64" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
-    KEYCHAIN="$RUNNER_TEMP/manggo-sign.keychain-db"
-    [ -n "${RUNNER_TEMP:-}" ] || KEYCHAIN="${TMPDIR:-/tmp}/manggo-sign.keychain-db"
+    KEYCHAIN="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/manggo-sign.keychain-db"
     KC_PW="$(uuidgen)"
     security create-keychain -p "$KC_PW" "$KEYCHAIN"
     security set-keychain-settings -lut 3600 "$KEYCHAIN"
