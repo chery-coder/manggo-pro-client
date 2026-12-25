@@ -180,8 +180,16 @@ class FreeChannelLanguageTest(unittest.TestCase):
                 )
                 mm_urls = [url for url in seen if "mymemory" in url]
                 self.assertEqual(len(mm_urls), 1)
+                src_code = languages.channel_code(source_lang, "mymemory")
+                if source_lang == "auto":
+                    # MyMemory 不认 auto 源语言（403 错误串）：auto 时发送
+                    # 本地检测出的具体语言码，不再原样把 auto 发过去。
+                    from core.lang_detect import detect_language
+
+                    detected = detect_language("你好")
+                    src_code = languages.channel_code(detected, "mymemory")
                 expected = "{}|{}".format(
-                    languages.channel_code(source_lang, "mymemory"),
+                    src_code,
                     languages.channel_code(target_lang, "mymemory"),
                 )
                 self.assertIn("langpair=" + expected, mm_urls[0])

@@ -27,6 +27,7 @@ NSTextView 最稳，Electron/Chromium 看版本）。所以本模块只做
 import ctypes
 import ctypes.util
 import os
+import sys
 import time
 from typing import Callable, Optional
 
@@ -58,10 +59,46 @@ RESULT_ABORT = "abort"
 _KIND_CACHE = {}
 
 
+_PROC_LIB = None
+_PROC_LOADED = False
+
+
+def _proc_pidpath(pid) -> str:
+    """libproc.proc_pidpath 直取可执行文件全路径，避免 fork /bin/ps（~20ms/次）。
+
+    AX 三次空格路径每次会查两次进程名（_app_name + detect_app_kind），
+    用原生调用把这两次固定开销压到 <0.01ms；失败时回退 subprocess。
+    """
+    global _PROC_LIB, _PROC_LOADED
+    if not pid or sys.platform != "darwin":
+        return ""
+    if not _PROC_LOADED:
+        _PROC_LOADED = True
+        try:
+            path = ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib"
+            lib = ctypes.CDLL(path)
+            lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            lib.proc_pidpath.restype = ctypes.c_int
+            _PROC_LIB = lib
+        except Exception:
+            _PROC_LIB = None
+    if _PROC_LIB is not None:
+        try:
+            buf = ctypes.create_string_buffer(4096)
+            if _PROC_LIB.proc_pidpath(int(pid), buf, len(buf)) > 0:
+                return buf.value.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+    return ""
+
+
 def _ps_comm(pid) -> str:
-    """pid -> 可执行文件全路径（ps comm）；失败返回空串。"""
+    """pid -> 可执行文件全路径；优先 libproc，失败回退 ps comm；再失败返回空串。"""
     if not pid:
         return ""
+    path = _proc_pidpath(pid)
+    if path:
+        return path
     try:
         import subprocess
         out = subprocess.run(

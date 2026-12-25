@@ -29,6 +29,13 @@
    det_box_thresh 改动会直接改变检测框数量，进而改变 recognize_boxes() 的行框契约；
    rec_batch_num 的第 2 条实测已说明调大反而更慢。这两项连同上面 4 条一起逐字冻结，
    供 tests/test_ocr_tuning.py 与 tests/test_guards.py 做源码守卫。
+
+6) use_cls 才是 RapidOCR 的真参数名（2026-12-25 复核）
+   旧代码传 use_angle_cls=False 会被 UpdateParameters 塞进 Global 段后忽略，实测
+   Global.use_cls 仍为 True、每帧白跑分类器 35~40ms；现同时传 use_cls（新）与
+   use_angle_cls（老版本兼容），实测 cls=0ms 且行数不变。另：overlay 模式本就先跑
+   recognize_boxes()，main.py 直接 text_from_rows(rows) 复用行文本，省掉第二次完整
+   OCR（900x620 实测 810ms -> 复用 0ms，输出逐字一致）。
 """
 import json
 import os
@@ -178,9 +185,12 @@ class OCREngine:
                 self._active_model_key = None
                 self._engine = None
 
-        # use_angle_cls 属于 Global 段，不需要 *_model_path，总是能生效；
-        # det_* 那几个依赖模型绝对路径，取不到就只保留这一项。
-        kwargs = {"use_angle_cls": USE_ANGLE_CLS}
+        # RapidOCR 的 Global 段实际读取 use_cls；旧名 use_angle_cls 会被
+        # UpdateParameters 静默塞进 Global 后忽略（实测 use_cls 仍为 True、
+        # 分类器每帧白跑 35~40ms）。两个键同时给：新版本认 use_cls，
+        # 老版本认 use_angle_cls；都属 Global 段，不需要 *_model_path。
+        kwargs = {"use_cls": USE_ANGLE_CLS, "use_angle_cls": USE_ANGLE_CLS}
+        # det_* 那几个依赖模型绝对路径，取不到就只保留上面两项。
         try:
             from pathlib import Path
             import rapidocr_onnxruntime
@@ -399,11 +409,19 @@ class OCREngine:
             rows.append([box, text, score])
         return rows
 
-    def recognize_image(self, pil_image: Image.Image) -> str:
-        """从 PIL Image 中提取文字（在 ``recognize_boxes()`` 上拼接，输出逐字不变）。"""
-        rows = self.recognize_boxes(pil_image)
+    @staticmethod
+    def text_from_rows(rows: list[list]) -> str:
+        """从 ``recognize_boxes()`` 的行框结果拼接文本，输出与改造前逐字一致。
+
+        overlay 模式下调用方已经跑过一次 ``recognize_boxes()``，直接复用
+        它的 rows 拼文本，省掉第二次完整 OCR（1920x1080 实测 ~1.5s）。
+        """
         lines = [row[1].strip() for row in rows if row and len(row) >= 2 and row[1].strip()]
         return "\n".join(lines)
+
+    def recognize_image(self, pil_image: Image.Image) -> str:
+        """从 PIL Image 中提取文字（在 ``recognize_boxes()`` 上拼接，输出逐字不变）。"""
+        return self.text_from_rows(self.recognize_boxes(pil_image))
 
     # ------------------------------------------------------------------ 日志
     @staticmethod

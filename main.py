@@ -231,6 +231,9 @@ class AppCoordinator(QObject):
         def _warm_ocr_later():
             time.sleep(3)
             ocr_engine.preload_async()
+            # 同步预热翻译 Keep-Alive 连接池：首个截图 / 三次空格翻译
+            # 不必再付 DNS + TCP + TLS 握手，并提前把失效通道放进冷却。
+            self.trans_mgr.free_translator.warm_up()
 
         threading.Thread(target=_warm_ocr_later, daemon=True).start()
 
@@ -492,6 +495,9 @@ class AppCoordinator(QObject):
         self.selection_translate_signal.emit(self._clip_last_text)
 
     def _on_snipping_requested(self):
+        # 遮罩弹起时就触发 OCR 预热（幂等）：利用用户按下热键到拖完框
+        # 的反应时间提前付掉模型加载，别等松手后才开始冷启动。
+        ocr_engine.preload_async()
         # 与划选翻译同理：等用户真正松开修饰键再开始截图，不注入
         # Alt 抬起（会触发目标程序的菜单模式）。
         if not _wait_modifiers_released(timeout=0.6):
@@ -833,7 +839,9 @@ class AppCoordinator(QObject):
                 _log_error("OCR", f"覆盖层段落合并失败，退回卡片：{e}")
                 self._ocr_segments = []
         try:
-            text = ocr_engine.recognize_image(pil_img)
+            # overlay 路径已有 recognize_boxes 的行框结果，直接复用拼文本，
+            # 避免 recognize_image 内部再跑一整遍 det/rec（实测翻倍耗时）。
+            text = ocr_engine.text_from_rows(rows) if rows else ocr_engine.recognize_image(pil_img)
         except Exception as e:
             # OCR 引擎异常以前没接住，“正在识别”常驻提示永远不消失；
             # 现在走 failed 终态，提示正常消失（2026-10-28 review 小问题）。

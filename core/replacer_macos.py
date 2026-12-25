@@ -111,7 +111,7 @@ class MacReplacer:
             text = self._paste()
             if text:
                 return text
-            time.sleep(0.02)
+            time.sleep(0.01)
         return ""
 
     def _do_replace_flow(self):
@@ -261,7 +261,7 @@ class MacReplacer:
             last = self._paste()
             if last.strip() == core:
                 return True, last
-            time.sleep(0.02)
+            time.sleep(0.01)
         last = self._paste()
         return last.strip() == core, last
 

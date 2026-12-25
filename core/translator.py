@@ -19,6 +19,7 @@ import io
 import ipaddress
 import json
 import os
+import queue
 import re
 import ssl
 import threading
@@ -536,6 +537,11 @@ class FreeTranslator(BaseTranslator):
     _MAX_CHUNK_WORKERS = 4
     _COOLDOWN_NET_S = 60.0
     _COOLDOWN_AUTH_S = 120.0
+    # 首选通道独占宽限窗口：快通道通常 100~300ms 回包，窗口内直接返回
+    # 只发 1 个请求；首选卡住或失败就立即并发其余通道，避免「A 超时 3.5s
+    # 才轮到 B 等 1.8s」的串行耗时叠加（实测 5.4s -> 1.8s）。
+    _PRIMARY_GRACE_S = 0.35
+    _RACE_MAX_WAIT_S = 6.0
 
     def __init__(self):
         self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -545,6 +551,23 @@ class FreeTranslator(BaseTranslator):
         self._health_lock = threading.Lock()
         self._channel_cooldown: dict[str, float] = {}
         self._channel_latency: dict[str, float] = {}
+        self._warm_started = False
+
+    def warm_up(self) -> None:
+        """后台预热 Keep-Alive 连接池并提前识别失效通道（幂等）。
+
+        首个翻译请求若赶上冷连接，要多付 DNS + TCP + TLS 握手（实测
+        300~1200ms）；这里在启动后发两次极小探测把连接先建好，同时让
+        鉴权失效的有道提前进冷却。探测不写缓存、不进历史、不影响界面。
+        """
+        if self._warm_started:
+            return
+        self._warm_started = True
+        for fn in (
+            lambda: self._try_youdao("hi", "zh-CN", True, False),
+            lambda: self._try_google("hi", "en", "zh-CN", "zh-CN"),
+        ):
+            threading.Thread(target=fn, daemon=True).start()
 
     def _record_ok(self, name: str, elapsed_s: float) -> None:
         with self._health_lock:
@@ -624,7 +647,7 @@ class FreeTranslator(BaseTranslator):
                     "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                 },
             )
-            with _urlopen(req, timeout=2.2) as resp:
+            with _urlopen(req, timeout=1.8) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 trans_arr = res.get("translation", [])
                 candidate = ""
@@ -677,7 +700,7 @@ class FreeTranslator(BaseTranslator):
                     "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                 },
             )
-            with _urlopen(req, timeout=3.5) as resp:
+            with _urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 result = "".join([segment[0] for segment in data[0] if segment[0]])
                 if result:
@@ -704,7 +727,8 @@ class FreeTranslator(BaseTranslator):
                 res = json.loads(resp.read().decode("utf-8"))
                 trans = res.get("responseData", {}).get("translatedText", "")
                 if trans and not trans.strip().upper().startswith("MYMEMORY") \
-                        and "QUERY LENGTH LIMIT" not in trans.upper():
+                        and "QUERY LENGTH LIMIT" not in trans.upper() \
+                        and "INVALID" not in trans.upper():
                     candidate = trans.strip()
                     if candidate and not _is_source_echo(clean_text, candidate) \
                             and not _is_partial_echo(clean_text, candidate) \
@@ -719,15 +743,36 @@ class FreeTranslator(BaseTranslator):
             self._record_fail("mymemory", self._COOLDOWN_NET_S)
             return None, False
 
+    def _call_channel(
+        self,
+        channel: str,
+        clean_text: str,
+        target_lang: str,
+        *,
+        is_zh_target: bool,
+        is_en_target: bool,
+        google_sl: str,
+        google_tl: str,
+        mm_sl: str,
+        mm_tl: str,
+    ):
+        if channel == "youdao":
+            return self._try_youdao(clean_text, target_lang, is_zh_target, is_en_target)
+        if channel == "google":
+            return self._try_google(clean_text, google_sl, google_tl, target_lang)
+        return self._try_mymemory(clean_text, mm_sl, mm_tl, target_lang)
+
     def _translate_once(self, clean_text: str, source_lang: str, target_lang: str) -> str:
-        """单次（<= FREE_CHUNK_LIMIT 字）翻译：按健康度与速度顺序试免费通道。
+        """单次（<= FREE_CHUNK_LIMIT 字）翻译：首选短窗口 + 其余并发竞速。
 
-        任一家拿到「原文回显」都不算成功，记日志后继续试下一家；
-        三家全回显 / 全失败都抛 ``TranslationError``，绝不返回原文（NFR-6）。
+        首选按健康度与速度排序；给它一小段独占窗口（常规快通道 100~300ms
+        即可回包），窗口内成功就只发 1 个请求。首选超时 / 鉴权失败 / 回显时
+        立刻把剩余通道一起发出去，哪个先给出有效译文就用哪个，主线程立即
+        返回、不等待落败的线程（它们仍会正常记录健康度与冷却）。
+
+        任一家拿到「原文回显」都不算成功；全部回显 / 全部失败都抛
+        ``TranslationError``，绝不返回原文（NFR-6）。
         """
-        attempted = 0
-        echoed = 0
-
         is_zh_target = target_lang in ("zh-CN", "zh", "zh-CHS") or (target_lang == "auto" and not is_predominantly_chinese(clean_text))
         is_en_target = target_lang == "en" and is_predominantly_chinese(clean_text)
         can_use_youdao = (source_lang, target_lang) in _YOUDAO_DIRECTIONS or is_zh_target or is_en_target
@@ -735,6 +780,16 @@ class FreeTranslator(BaseTranslator):
         google_tl = languages.channel_code(target_lang, "google")
         mm_sl = languages.channel_code(source_lang, "mymemory")
         mm_tl = languages.channel_code(target_lang, "mymemory")
+        # MyMemory 不认 langpair 的 auto 源语言（返回 403 错误串，过去被当成
+        # 无效译文丢掉，导致自动检测语种时备选通道永远不可用）；auto 时用
+        # 本地脚本检测给出具体源语言码（日/韩/俄/法/德/西也能识别）。
+        if source_lang == "auto" and (not mm_sl or mm_sl == "auto"):
+            from core.lang_detect import detect_language
+
+            detected = detect_language(clean_text)
+            mm_sl = languages.channel_code(
+                detected if detected and detected != "und" else "en", "mymemory"
+            )
 
         candidates: list[str] = []
         if can_use_youdao:
@@ -744,22 +799,73 @@ class FreeTranslator(BaseTranslator):
         if mm_sl and mm_tl:
             candidates.append("mymemory")
 
-        for channel in self._order_channels(candidates):
+        ordered = self._order_channels(candidates)
+        if not ordered:
+            # 三家全部被跳过：显式提示，不静默返回错误语言的结果（A7 / D-5）。
+            raise TranslationError("免费通道不支持该目标语言，请切换大模型通道")
+
+        ctx = dict(
+            is_zh_target=is_zh_target, is_en_target=is_en_target,
+            google_sl=google_sl, google_tl=google_tl, mm_sl=mm_sl, mm_tl=mm_tl,
+        )
+        results: queue.Queue = queue.Queue()
+
+        def _run(channel: str):
+            try:
+                out, was_echo = self._call_channel(channel, clean_text, target_lang, **ctx)
+            except Exception as exc:  # 通道内部已捕获，这里只防意外，绝不静默返回原文
+                _log_debug("TRANSLATOR", f"free channel {channel} raised: {exc}")
+                out, was_echo = None, False
+                self._record_fail(channel, self._COOLDOWN_NET_S)
+            results.put((channel, out, was_echo))
+
+        def _start(channel: str):
+            threading.Thread(target=_run, args=(channel,), daemon=True).start()
+
+        primary = ordered[0]
+        with self._health_lock:
+            primary_lat = self._channel_latency.get(primary)
+        # 历史慢通道缩短独占窗口，让备选更早介入；快通道维持足额窗口。
+        grace = (
+            min(self._PRIMARY_GRACE_S, max(0.12, primary_lat * 1.5))
+            if primary_lat is not None else self._PRIMARY_GRACE_S
+        )
+        _start(primary)
+
+        attempted = 0
+        echoed = 0
+        deadline = time.monotonic() + self._RACE_MAX_WAIT_S
+        try:
+            ch, out, was_echo = results.get(timeout=grace)
             attempted += 1
-            if channel == "youdao":
-                out, was_echo = self._try_youdao(clean_text, target_lang, is_zh_target, is_en_target)
-            elif channel == "google":
-                out, was_echo = self._try_google(clean_text, google_sl, google_tl, target_lang)
-            else:
-                out, was_echo = self._try_mymemory(clean_text, mm_sl, mm_tl, target_lang)
+            if out:
+                return out
+            if was_echo:
+                echoed += 1
+            # 首选已经明确失败 / 回显，立即并发剩余通道（首选线程已结束）
+            pending = len(ordered) - 1
+        except queue.Empty:
+            # 首选仍在飞：剩余通道与它同场竞速，首选结果随后也进同一队列
+            pending = len(ordered)
+
+        for channel in ordered[1:]:
+            _start(channel)
+
+        while pending > 0:
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                break
+            try:
+                _ch, out, was_echo = results.get(timeout=remain)
+            except queue.Empty:
+                break
+            pending -= 1
+            attempted += 1
             if out:
                 return out
             if was_echo:
                 echoed += 1
 
-        if attempted == 0:
-            # 三家全部被跳过：显式提示，不静默返回错误语言的结果（A7 / D-5）。
-            raise TranslationError("免费通道不支持该目标语言，请切换大模型通道")
         if echoed:
             # 有接口响应、但都只是把原文送回来：明确告诉用户换选区 / 换通道，
             # 绝不把原文当译文交给界面（NFR-6）。
