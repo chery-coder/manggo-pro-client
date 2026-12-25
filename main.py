@@ -231,9 +231,12 @@ class AppCoordinator(QObject):
         def _warm_ocr_later():
             time.sleep(3)
             ocr_engine.preload_async()
-            # 同步预热翻译 Keep-Alive 连接池：首个截图 / 三次空格翻译
-            # 不必再付 DNS + TCP + TLS 握手，并提前把失效通道放进冷却。
+            # 同步预热翻译连接（含系统代理 CONNECT 隧道）：首个截图 / 三次
+            # 空格翻译不必再付 DNS + TCP + TLS 握手（本机代理下约 2.3s），
+            # 并提前把失效通道放进冷却；随后后台每 30s 心跳保活，空闲后
+            # 隧道被回收也能在后台静默重连。
             self.trans_mgr.free_translator.warm_up()
+            self.trans_mgr.free_translator.start_keepwarm()
 
         threading.Thread(target=_warm_ocr_later, daemon=True).start()
 

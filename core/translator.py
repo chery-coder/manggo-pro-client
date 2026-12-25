@@ -12,6 +12,7 @@ P5 流式中断不留半截译文、不写缓存；缓存命中标记「来自�
 from __future__ import annotations
 
 from core.logging import error as _log_error, debug as _log_debug
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import http.client
@@ -136,14 +137,22 @@ class _KeepAlivePool:
     """
 
     _MAX_IDLE_PER_HOST = 4
-    _IDLE_TTL = 45.0
+    _IDLE_TTL = 180.0
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._idle: dict[tuple[str, str, int], list[tuple[http.client.HTTPConnection, float]]] = {}
+        self._idle: dict[
+            tuple[str, str, int, tuple[str, int] | None],
+            list[tuple[http.client.HTTPConnection, float]],
+        ] = {}
 
     def _acquire(
-        self, key: tuple[str, str, int], timeout: float
+        self,
+        key: tuple[str, str, int, tuple[str, int] | None],
+        timeout: float,
+        *,
+        target: tuple[str, int],
+        proxy: tuple[str, int, dict[str, str]] | None = None,
     ) -> tuple[http.client.HTTPConnection, bool]:
         now = time.monotonic()
         with self._lock:
@@ -165,14 +174,29 @@ class _KeepAlivePool:
                     conn.close()
                 except Exception:
                     pass
-        scheme, host, port = key
+        scheme, host, port, _proxy_key = key
+        if proxy is not None:
+            # 经 HTTP 代理访问 HTTPS：CONNECT 隧道 + 隧道内 TLS 整条复用。
+            # 本机系统代理环境下实测新建隧道+TLS 约 2.3s、复用后单次仅约
+            # 0.4s；旧实现把代理请求交回 urllib 每次重建握手，是本机翻译慢的
+            # 主因。
+            p_host, p_port, p_headers = proxy
+            conn = http.client.HTTPSConnection(
+                p_host, port=p_port, timeout=timeout, context=_SHARED_SSL_CTX
+            )
+            conn.set_tunnel(target[0], target[1], headers=p_headers or None)
+            return conn, False
         if scheme == "https":
             return http.client.HTTPSConnection(
                 host, port=port, timeout=timeout, context=_SHARED_SSL_CTX
             ), False
         return http.client.HTTPConnection(host, port=port, timeout=timeout), False
 
-    def _release(self, key: tuple[str, str, int], conn: http.client.HTTPConnection) -> None:
+    def _release(
+        self,
+        key: tuple[str, str, int, tuple[str, int] | None],
+        conn: http.client.HTTPConnection,
+    ) -> None:
         now = time.monotonic()
         with self._lock:
             bucket = self._idle.setdefault(key, [])
@@ -215,11 +239,16 @@ class _KeepAlivePool:
         headers.setdefault("Connection", "keep-alive")
         if not stream:
             headers.setdefault("Accept-Encoding", "gzip")
-        key = (scheme, host, port)
+        proxy, legacy_proxy = _proxy_for(req.full_url)
+        if legacy_proxy:
+            return _PROXY_OPENER.open(req, timeout=timeout)
+        key = (scheme, host, port, (proxy[0], proxy[1]) if proxy else None)
 
         last_exc: Exception | None = None
         for attempt in (0, 1):
-            conn, reused = self._acquire(key, timeout)
+            conn, reused = self._acquire(
+                key, timeout, target=(host, port), proxy=proxy
+            )
             try:
                 conn.request(method, path, body=body, headers=headers)
                 resp = conn.getresponse()
@@ -290,29 +319,53 @@ class _KeepAlivePool:
 _HTTP_POOL = _KeepAlivePool()
 
 
-def _should_use_proxy(url: str) -> bool:
-    """系统配置了代理且目标非本地地址时，交回 urllib 代理栈处理。"""
+def _proxy_for(
+    url: str,
+) -> tuple[tuple[str, int, dict[str, str]] | None, bool]:
+    """解析系统/环境代理，返回 ``(proxy, legacy)``。
+
+    ``proxy = (host, port, headers)``：目标为 HTTPS 且代理是普通 HTTP 代理时，
+    由连接池自建 CONNECT 隧道并整条复用（避免每次重付 TLS 握手）。
+    ``legacy=True``：连接池不支持的代理形态（socks / https 代理、或 http 明文
+    走代理），交回 urllib 自己的代理栈兜底，保证功能可用。
+    """
     try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if _is_local_url(url):
+            return None, False
         proxies = urllib.request.getproxies()
+        if not proxies:
+            return None, False
+        scheme = (parsed.scheme or "https").lower()
+        raw = proxies.get(scheme) or proxies.get("all")
+        if not raw:
+            return None, False
+        try:
+            if host and urllib.request.proxy_bypass(host):
+                return None, False
+        except Exception:
+            pass
+        if scheme != "https":
+            return None, True
+        pp = urllib.parse.urlsplit(raw if "://" in raw else f"http://{raw}")
+        if (pp.scheme or "http").lower() != "http" or not pp.hostname:
+            return None, True
+        headers: dict[str, str] = {}
+        if pp.username:
+            cred = f"{urllib.parse.unquote(pp.username)}:{urllib.parse.unquote(pp.password or '')}"
+            headers["Proxy-Authorization"] = "Basic " + base64.b64encode(
+                cred.encode("utf-8")
+            ).decode("ascii")
+        return (pp.hostname, pp.port or 80, headers), False
     except Exception:
-        return False
-    if not proxies:
-        return False
-    parsed = urllib.parse.urlsplit(url)
-    scheme = (parsed.scheme or "https").lower()
-    if not (proxies.get(scheme) or proxies.get("all")):
-        return False
-    if _is_local_url(url) or urllib.request.proxy_bypass(parsed.hostname or ""):
-        return False
-    return True
+        return None, False
 
 
 def _urlopen(req: urllib.request.Request, timeout: float = 5.0, *, stream: bool = False):
-    """统一 HTTP 入口：单测 mock urlopen 时透传，生产直连走 Keep-Alive 池。"""
+    """统一 HTTP 入口：单测 mock urlopen 时透传，生产走 Keep-Alive 池（含代理隧道）。"""
     if urllib.request.urlopen is not _ORIG_URLOPEN:
         return urllib.request.urlopen(req, timeout=timeout)
-    if _should_use_proxy(req.full_url):
-        return _PROXY_OPENER.open(req, timeout=timeout)
     return _HTTP_POOL.open(req, timeout=timeout, stream=stream)
 
 
@@ -537,11 +590,12 @@ class FreeTranslator(BaseTranslator):
     _MAX_CHUNK_WORKERS = 4
     _COOLDOWN_NET_S = 60.0
     _COOLDOWN_AUTH_S = 120.0
-    # 首选通道独占宽限窗口：快通道通常 100~300ms 回包，窗口内直接返回
-    # 只发 1 个请求；首选卡住或失败就立即并发其余通道，避免「A 超时 3.5s
-    # 才轮到 B 等 1.8s」的串行耗时叠加（实测 5.4s -> 1.8s）。
-    _PRIMARY_GRACE_S = 0.35
+    # 首选通道独占宽限窗口：快通道通常 100~300ms 回包（经系统代理复用隧道
+    # 后约 400ms），窗口内直接返回只发 1 个请求；首选卡住或失败就立即并发
+    # 其余通道，避免「A 超时 3.5s 才轮到 B 等 1.8s」的串行耗时叠加。
+    _PRIMARY_GRACE_S = 0.6
     _RACE_MAX_WAIT_S = 6.0
+    _KEEPWARM_INTERVAL_S = 30.0
 
     def __init__(self):
         self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -552,22 +606,73 @@ class FreeTranslator(BaseTranslator):
         self._channel_cooldown: dict[str, float] = {}
         self._channel_latency: dict[str, float] = {}
         self._warm_started = False
+        self._keepwarm_started = False
 
     def warm_up(self) -> None:
         """后台预热 Keep-Alive 连接池并提前识别失效通道（幂等）。
 
-        首个翻译请求若赶上冷连接，要多付 DNS + TCP + TLS 握手（实测
-        300~1200ms）；这里在启动后发两次极小探测把连接先建好，同时让
-        鉴权失效的有道提前进冷却。探测不写缓存、不进历史、不影响界面。
+        首个翻译请求若赶上冷连接，要付 DNS + TCP + TLS 握手（本机走系统
+        代理时实测新建隧道 + TLS 约 2.3s，复用后单次仅 0.4s）；这里在启动后
+        并发探测三个通道，把隧道 / 连接先建好，同时让鉴权失效的有道提前进
+        冷却。探测不写缓存、不进历史、不影响界面。
         """
         if self._warm_started:
             return
         self._warm_started = True
-        for fn in (
-            lambda: self._try_youdao("hi", "zh-CN", True, False),
-            lambda: self._try_google("hi", "en", "zh-CN", "zh-CN"),
-        ):
-            threading.Thread(target=fn, daemon=True).start()
+
+        def _probe(name: str, fn) -> None:
+            try:
+                fn()
+            except Exception:
+                pass
+            finally:
+                # 预热耗时含握手/隧道建立（2s+），不代表真实单次延迟，清掉避免
+                # EWMA 被抬高后把首选当成慢通道、提早放备选通道进场。
+                with self._health_lock:
+                    self._channel_latency.pop(name, None)
+
+        probes = (
+            ("youdao", lambda: self._try_youdao("hi", "zh-CN", True, False)),
+            ("google", lambda: self._try_google("hi", "en", "zh-CN", "zh-CN")),
+            ("mymemory", lambda: self._try_mymemory("hi", "en", "zh-CN", "zh-CN")),
+        )
+        for name, fn in probes:
+            threading.Thread(target=_probe, args=(name, fn), daemon=True).start()
+
+    def start_keepwarm(self, interval: float | None = None) -> None:
+        """后台心跳保活：定期极小请求，防止空闲后代理隧道 / 长连接被断开。
+
+        本机系统代理下空闲一段时间后隧道会被回收，下次翻译又要重付 ~2.3s
+        握手；这里每 30s 发一次极小请求，既维持隧道存活，也能在连接其实
+        已断时于后台静默重连，用户按三次空格时始终命中热连接。
+        """
+        if self._keepwarm_started:
+            return
+        self._keepwarm_started = True
+        gap = self._KEEPWARM_INTERVAL_S if interval is None else interval
+
+        def _loop():
+            while True:
+                time.sleep(gap)
+                try:
+                    self._keepalive_google()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_loop, daemon=True, name="translate-keepwarm").start()
+
+    def _keepalive_google(self) -> bool:
+        """一次不计入健康度的极小请求，用来保活/预热 Google 通道的连接。"""
+        url = "https://translate.googleapis.com/translate_a/single?" + urllib.parse.urlencode(
+            {"client": "gtx", "sl": "en", "tl": "zh-CN", "dt": "t", "q": "ok"}
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+        try:
+            with _urlopen(req, timeout=2.5) as resp:
+                resp.read()
+            return True
+        except Exception:
+            return False
 
     def _record_ok(self, name: str, elapsed_s: float) -> None:
         with self._health_lock:
@@ -723,7 +828,7 @@ class FreeTranslator(BaseTranslator):
         try:
             url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_text)}&langpair={mm_sl}|{mm_tl}"
             req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
-            with _urlopen(req, timeout=2.5) as resp:
+            with _urlopen(req, timeout=4.0) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
                 trans = res.get("responseData", {}).get("translatedText", "")
                 if trans and not trans.strip().upper().startswith("MYMEMORY") \
@@ -823,48 +928,73 @@ class FreeTranslator(BaseTranslator):
             threading.Thread(target=_run, args=(channel,), daemon=True).start()
 
         primary = ordered[0]
+        now = time.monotonic()
         with self._health_lock:
             primary_lat = self._channel_latency.get(primary)
+            cooling = {
+                name for name in ordered[1:]
+                if self._channel_cooldown.get(name, 0.0) > now
+            }
         # 历史慢通道缩短独占窗口，让备选更早介入；快通道维持足额窗口。
         grace = (
             min(self._PRIMARY_GRACE_S, max(0.12, primary_lat * 1.5))
             if primary_lat is not None else self._PRIMARY_GRACE_S
         )
-        _start(primary)
-
-        attempted = 0
         echoed = 0
+        pending = 0
         deadline = time.monotonic() + self._RACE_MAX_WAIT_S
+
+        def _drain() -> str | None:
+            nonlocal pending, echoed
+            while pending > 0:
+                remain = deadline - time.monotonic()
+                if remain <= 0:
+                    break
+                try:
+                    _ch, out, was_echo = results.get(timeout=remain)
+                except queue.Empty:
+                    break
+                pending -= 1
+                if out:
+                    return out
+                if was_echo:
+                    echoed += 1
+            return None
+
+        # 阶段 1：首选独占短窗口；成功直接返回，只发 1 个请求。
+        _start(primary)
+        pending = 1
         try:
-            ch, out, was_echo = results.get(timeout=grace)
-            attempted += 1
-            if out:
-                return out
-            if was_echo:
-                echoed += 1
-            # 首选已经明确失败 / 回显，立即并发剩余通道（首选线程已结束）
-            pending = len(ordered) - 1
-        except queue.Empty:
-            # 首选仍在飞：剩余通道与它同场竞速，首选结果随后也进同一队列
-            pending = len(ordered)
-
-        for channel in ordered[1:]:
-            _start(channel)
-
-        while pending > 0:
-            remain = deadline - time.monotonic()
-            if remain <= 0:
-                break
-            try:
-                _ch, out, was_echo = results.get(timeout=remain)
-            except queue.Empty:
-                break
+            _ch, out, was_echo = results.get(timeout=grace)
             pending -= 1
-            attempted += 1
             if out:
                 return out
             if was_echo:
                 echoed += 1
+            # 首选已明确失败 / 回显（线程已结束），立即进入阶段 2 并发备选
+        except queue.Empty:
+            pass  # 首选仍在飞：阶段 2 与它同场竞速，结果随后也进同一队列
+
+        # 阶段 2：只并发健康备选。冷却中的通道（如已鉴权失效的有道）先不发，
+        # 免得每次白发无效请求，留到阶段 3 兜底。
+        for channel in ordered[1:]:
+            if channel in cooling:
+                continue
+            _start(channel)
+            pending += 1
+        found = _drain()
+        if found is not None:
+            return found
+
+        # 阶段 3：健康通道全失败后，才尝试冷却中的通道（例如网络刚恢复）。
+        for channel in ordered[1:]:
+            if channel not in cooling:
+                continue
+            _start(channel)
+            pending += 1
+        found = _drain()
+        if found is not None:
+            return found
 
         if echoed:
             # 有接口响应、但都只是把原文送回来：明确告诉用户换选区 / 换通道，
