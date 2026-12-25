@@ -258,8 +258,11 @@ PySide6 6.9.3 的 macOS 轮子是 universal2，x86_64 进程读它的 x86_64 切
 所以产物里的 Qt 库仍是 universal2——在 Intel 上正常，不要 `lipo -thin`
 （thin 会破坏后面 codesign 的封印）。
 
-若配了 `MACOS_SIGN_P12_BASE64_B64` + `MACOS_SIGN_P12_PASSWORD`（自签 p12），签名身份固定，
-用户的辅助功能/输入监控/屏幕录制授权能跨版本保留；没配则退化为 ad-hoc 签名，每次更新都要重授权。
+macOS 正式安装包统一由 GitHub Actions「Build packages」构建：仓库 Secrets 里的
+`MACOS_SIGN_P12_BASE64` + `MACOS_SIGN_P12_PASSWORD`（固定自签 p12）签名，签名身份
+固定，用户的辅助功能/输入监控/屏幕录制授权能跨版本保留；缺 Secrets 或身份与
+`packaging/SIGNING.md` 指纹不一致时构建直接失败。本地 `build-macos.sh` 仅作调试，
+不再默认出 ad-hoc 包（需显式 `ALLOW_ADHOC_SIGN=1`）。
 
 ## 体积：为什么 100+ MB，以及瘦了多少
 

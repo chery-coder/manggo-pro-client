@@ -128,6 +128,40 @@ jobs:
         run: pyinstaller manggo-pro-client.spec
       - name: Prune dead weight
         run: python packaging/prune.py dist/ManggoProClient.app
+      # 冒烟：offscreen 跑 20 秒，必须进入事件循环且无不可豁免 ERROR。
+      # CI 上拿不到 TCC 授权，HOOK 权限类 ERROR 属环境限制（能打印
+      # accessibility_trusted=False 反而证明 pyobjc/Quartz 已加载）。
+      - name: Smoke test (offscreen, strong assertion)
+        run: |
+          set -uo pipefail
+          APP_BIN="dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
+          test -x "$APP_BIN"
+          QT_QPA_PLATFORM=offscreen "$APP_BIN" > "$RUNNER_TEMP/mac-smoke.log" 2>&1 &
+          PID=$!
+          sleep 20
+          ALIVE=0
+          if kill -0 "$PID" 2>/dev/null; then
+            ALIVE=1
+            kill "$PID" 2>/dev/null || true
+            wait "$PID" 2>/dev/null || true
+          fi
+          FAILED=0
+          [ "$ALIVE" = "1" ] || { echo "!! 进程提前退出"; FAILED=1; }
+          grep -qF 'entering event loop' "$RUNNER_TEMP/mac-smoke.log" || { echo "!! 未进入事件循环"; FAILED=1; }
+          for pat in 'Importing the numpy C-extensions failed' 'incompatible shiboken' 'No module named' 'warm-up failed'; do
+            if grep -qF "$pat" "$RUNNER_TEMP/mac-smoke.log"; then echo "!! 命中致命特征: $pat"; FAILED=1; fi
+          done
+          ERRS=$(grep -F '[ERROR]' "$RUNNER_TEMP/mac-smoke.log" | grep -vcE '\[HOOK\] mac (CGEventTapCreate failed|hook NOT started)' || true)
+          if [ "${ERRS:-0}" -gt 0 ]; then
+            echo "!! 存在 $ERRS 条不可豁免 [ERROR]"
+            grep -F '[ERROR]' "$RUNNER_TEMP/mac-smoke.log" | head -8
+            FAILED=1
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+            tail -25 "$RUNNER_TEMP/mac-smoke.log"
+            exit 1
+          fi
+          echo "冒烟通过：事件循环已进入，OCR / numpy 就绪（仅缺 TCC 授权）"
       # 自签签名（用户 2026-10-29 选定）：固定签名身份让 macOS TCC
       # 授权（辅助功能 / 输入监控 / 屏幕录制）跨版本保留——此前是
       # 临时签名，每次打包身份都变，用户每次更新都要把三项授权
@@ -141,6 +175,11 @@ jobs:
           MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
         run: |
           set -euo pipefail
+          EXPECTED_SHA1="FAC0986E8F34C599E626996D6A443255DC3A14E6"
+          if [ -z "${MACOS_SIGN_P12_BASE64:-}" ] || [ -z "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
+            echo "::error::缺少 MACOS_SIGN_P12_* Secrets，拒绝做 ad-hoc 签名"
+            exit 1
+          fi
           KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"
           KC_PW="$(uuidgen)"
           security create-keychain -p "$KC_PW" "$KEYCHAIN"
@@ -153,6 +192,10 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | grep -oE '[0-9A-F]{40}' | head -1)"
           echo "Signing identity (SHA-1): $IDENTITY"
+          if [ "$IDENTITY" != "$EXPECTED_SHA1" ]; then
+            echo "::error::签名身份 $IDENTITY 与固定自签身份 $EXPECTED_SHA1 不一致，拒绝出包"
+            exit 1
+          fi
           codesign --force --deep --timestamp=none --sign "$IDENTITY" dist/ManggoProClient.app
           codesign --verify --deep --verbose=2 dist/ManggoProClient.app
           codesign -dv --verbose=4 dist/ManggoProClient.app
@@ -238,6 +281,40 @@ jobs:
         run: pyinstaller manggo-pro-client.spec
       - name: Prune dead weight
         run: python packaging/prune.py dist/ManggoProClient.app
+      # 冒烟：offscreen 跑 20 秒，必须进入事件循环且无不可豁免 ERROR。
+      # CI 上拿不到 TCC 授权，HOOK 权限类 ERROR 属环境限制（能打印
+      # accessibility_trusted=False 反而证明 pyobjc/Quartz 已加载）。
+      - name: Smoke test (offscreen, strong assertion)
+        run: |
+          set -uo pipefail
+          APP_BIN="dist/ManggoProClient.app/Contents/MacOS/ManggoProClient"
+          test -x "$APP_BIN"
+          QT_QPA_PLATFORM=offscreen "$APP_BIN" > "$RUNNER_TEMP/mac-smoke.log" 2>&1 &
+          PID=$!
+          sleep 20
+          ALIVE=0
+          if kill -0 "$PID" 2>/dev/null; then
+            ALIVE=1
+            kill "$PID" 2>/dev/null || true
+            wait "$PID" 2>/dev/null || true
+          fi
+          FAILED=0
+          [ "$ALIVE" = "1" ] || { echo "!! 进程提前退出"; FAILED=1; }
+          grep -qF 'entering event loop' "$RUNNER_TEMP/mac-smoke.log" || { echo "!! 未进入事件循环"; FAILED=1; }
+          for pat in 'Importing the numpy C-extensions failed' 'incompatible shiboken' 'No module named' 'warm-up failed'; do
+            if grep -qF "$pat" "$RUNNER_TEMP/mac-smoke.log"; then echo "!! 命中致命特征: $pat"; FAILED=1; fi
+          done
+          ERRS=$(grep -F '[ERROR]' "$RUNNER_TEMP/mac-smoke.log" | grep -vcE '\[HOOK\] mac (CGEventTapCreate failed|hook NOT started)' || true)
+          if [ "${ERRS:-0}" -gt 0 ]; then
+            echo "!! 存在 $ERRS 条不可豁免 [ERROR]"
+            grep -F '[ERROR]' "$RUNNER_TEMP/mac-smoke.log" | head -8
+            FAILED=1
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+            tail -25 "$RUNNER_TEMP/mac-smoke.log"
+            exit 1
+          fi
+          echo "冒烟通过：事件循环已进入，OCR / numpy 就绪（仅缺 TCC 授权）"
       # 自签签名（用户 2026-10-29 选定）：固定签名身份让 macOS TCC
       # 授权（辅助功能 / 输入监控 / 屏幕录制）跨版本保留——此前是
       # 临时签名，每次打包身份都变，用户每次更新都要把三项授权
@@ -251,6 +328,11 @@ jobs:
           MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
         run: |
           set -euo pipefail
+          EXPECTED_SHA1="FAC0986E8F34C599E626996D6A443255DC3A14E6"
+          if [ -z "${MACOS_SIGN_P12_BASE64:-}" ] || [ -z "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
+            echo "::error::缺少 MACOS_SIGN_P12_* Secrets，拒绝做 ad-hoc 签名"
+            exit 1
+          fi
           KEYCHAIN="$RUNNER_TEMP/sign.keychain-db"
           KC_PW="$(uuidgen)"
           security create-keychain -p "$KC_PW" "$KEYCHAIN"
@@ -263,6 +345,10 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | grep -oE '[0-9A-F]{40}' | head -1)"
           echo "Signing identity (SHA-1): $IDENTITY"
+          if [ "$IDENTITY" != "$EXPECTED_SHA1" ]; then
+            echo "::error::签名身份 $IDENTITY 与固定自签身份 $EXPECTED_SHA1 不一致，拒绝出包"
+            exit 1
+          fi
           codesign --force --deep --timestamp=none --sign "$IDENTITY" dist/ManggoProClient.app
           codesign --verify --deep --verbose=2 dist/ManggoProClient.app
           codesign -dv --verbose=4 dist/ManggoProClient.app

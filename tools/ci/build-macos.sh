@@ -28,8 +28,9 @@
 #   OUT_DIR=release-assets/macos
 #   SKIP_PINS=1                    跳过 macOS 12 兼容钉版（只在明确要放弃 12 时用）
 #   SMOKE_SECONDS=20               offscreen 冒烟时长，0 表示跳过（不建议）
-#   MACOS_SIGN_P12_BASE64_B64      自签证书 p12（base64），不设则退化为 ad-hoc 签名
+#   MACOS_SIGN_P12_BASE64          自签证书 p12（base64）；正式包一律走 GitHub Actions
 #   MACOS_SIGN_P12_PASSWORD        上面那份 p12 的密码
+#   ALLOW_ADHOC_SIGN=1             仅本机调试：允许无固定证书时退化为 ad-hoc 签名
 # =============================================================================
 
 set -euo pipefail
@@ -339,14 +340,15 @@ INFO_PLIST="dist/ManggoProClient.app/Contents/Info.plist"
 note "LSMinimumSystemVersion：$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST" 2>/dev/null || echo '(未设置)')"
 note "主程序 minos：$(otool -l "$APP_BIN" 2>/dev/null | awk '/minos /{print $2; exit}' || true)"
 
-if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
+SIGN_B64="${MACOS_SIGN_P12_BASE64_B64:-${MACOS_SIGN_P12_BASE64:-}}"
+if [ -n "$SIGN_B64" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
     KEYCHAIN="$RUNNER_TEMP/manggo-sign.keychain-db"
     [ -n "${RUNNER_TEMP:-}" ] || KEYCHAIN="${TMPDIR:-/tmp}/manggo-sign.keychain-db"
     KC_PW="$(uuidgen)"
     security create-keychain -p "$KC_PW" "$KEYCHAIN"
     security set-keychain-settings -lut 3600 "$KEYCHAIN"
     security unlock-keychain -p "$KC_PW" "$KEYCHAIN"
-    printf '%s' "$MACOS_SIGN_P12_BASE64_B64" | base64 --decode > "${TMPDIR:-/tmp}/manggo-sign.p12"
+    printf '%s' "$SIGN_B64" | base64 --decode > "${TMPDIR:-/tmp}/manggo-sign.p12"
     security import "${TMPDIR:-/tmp}/manggo-sign.p12" -k "$KEYCHAIN" -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign
     rm -f "${TMPDIR:-/tmp}/manggo-sign.p12"
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KEYCHAIN" >/dev/null
@@ -357,9 +359,11 @@ if [ -n "${MACOS_SIGN_P12_BASE64_B64:-}" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}
     codesign --force --deep --timestamp=none --sign "$IDENTITY" dist/ManggoProClient.app
     security delete-keychain "$KEYCHAIN" || true
 else
-    # 没有仓库密钥时退化为 ad-hoc：能过本机校验，但**每次构建身份都变**，
-    # 用户的辅助功能/输入监控/屏幕录制授权每次更新都要重新授权。
-    note "未提供 MACOS_SIGN_P12_*，退化为 ad-hoc 签名（TCC 授权每次更新会失效）"
+    # 正式包统一由 GitHub Actions「Build packages」用仓库 Secrets 的固定自签
+    # 证书构建（见 packaging/SIGNING.md）。本地不再默认出 ad-hoc 包：它虽能
+    # 过本机校验，但**每次构建身份都变**，用户三项 TCC 授权每次更新都失效。
+    [ "${ALLOW_ADHOC_SIGN:-0}" = "1" ] || die "未提供 MACOS_SIGN_P12_BASE64 / MACOS_SIGN_P12_PASSWORD：正式安装包请触发 GitHub Actions Build packages（固定自签身份）；仅本机调试确需 ad-hoc 请设 ALLOW_ADHOC_SIGN=1"
+    note "ALLOW_ADHOC_SIGN=1：退化为 ad-hoc 签名（仅供调试，TCC 授权每次更新会失效）"
     codesign --force --deep --timestamp=none --sign - dist/ManggoProClient.app
 fi
 codesign --verify --deep --strict --verbose=2 dist/ManggoProClient.app
