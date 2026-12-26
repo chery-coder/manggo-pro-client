@@ -252,10 +252,12 @@ final class ManggoCameraPreviewFactory: NSObject, FlutterPlatformViewFactory {
 final class ManggoPlatformBridge: NSObject {
   private let channel: FlutterMethodChannel
   private let legacyChannel: FlutterMethodChannel
-  private let synthesizer = AVSpeechSynthesizer()
+  private var synthesizer: AVSpeechSynthesizer?
   private let cameraManager = ManggoCameraManager()
   private let pipTranslator = FloatingPipTranslator()
   private let ioQueue = DispatchQueue(label: "com.manggo.io", qos: .userInitiated)
+  private var appActiveObserver: NSObjectProtocol?
+  private var pasteboardObserver: NSObjectProtocol?
 
   // 语音识别状态
   private let audioEngine = AVAudioEngine()
@@ -297,6 +299,42 @@ final class ManggoPlatformBridge: NSObject {
         "to": toCode,
       ])
     }
+
+    // 原生侧监听回到前台与剪贴板变化（只查 changeCount / hasStrings，绝不触发 iOS 16+ 粘贴弹窗）
+    let notifyClipboard: () -> Void = { [weak self] in
+      guard let self = self else { return }
+      let pb = UIPasteboard.general
+      self.channel.invokeMethod("onClipboardChanged", arguments: [
+        "changeCount": pb.changeCount,
+        "hasStrings": pb.hasStrings,
+      ])
+    }
+    appActiveObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      notifyClipboard()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        notifyClipboard()
+      }
+    }
+    pasteboardObserver = NotificationCenter.default.addObserver(
+      forName: UIPasteboard.changedNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      notifyClipboard()
+    }
+  }
+
+  deinit {
+    if let obs = appActiveObserver {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    if let obs = pasteboardObserver {
+      NotificationCenter.default.removeObserver(obs)
+    }
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -309,7 +347,7 @@ final class ManggoPlatformBridge: NSObject {
       result(speak(text: text, lang: lang))
 
     case "stopSpeak":
-      synthesizer.stopSpeaking(at: .immediate)
+      synthesizer?.stopSpeaking(at: .immediate)
       result(true)
 
     case "share":
@@ -378,7 +416,19 @@ final class ManggoPlatformBridge: NSObject {
 
     case "cameraCaptureAndOcr":
       let lang = (args["lang"] as? String) ?? "zh"
-      captureAndOcr(lang: lang, result: result)
+      var parsedRoi: [String: Double]? = nil
+      if let rawRoi = args["roi"] as? [String: Any] {
+        var dict: [String: Double] = [:]
+        for (k, v) in rawRoi {
+          if let num = v as? NSNumber {
+            dict[k] = num.doubleValue
+          }
+        }
+        if !dict.isEmpty {
+          parsedRoi = dict
+        }
+      }
+      captureAndOcr(lang: lang, roi: parsedRoi, result: result)
 
     case "pickImageAndOcr":
       let lang = (args["lang"] as? String) ?? "zh"
@@ -438,25 +488,42 @@ final class ManggoPlatformBridge: NSObject {
       stopSpeechRecognition(notifyFlutter: true)
     }
 
-    // 显式切到 .playback，避免 iPhone 侧边静音键把 TTS 静默吞掉
+    // 使用 .playback + [.mixWithOthers, .duckOthers]：
+    // 1. 绕过 iPhone 侧边静音键，确保播报有声；
+    // 2. 保留 .mixWithOthers，与画中画悬浮窗音频会话和平共存，不互相打断。
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers, .duckOthers])
       try session.setActive(true)
     } catch {
       // 某些音频路由下 setActive 可能失败，仍尝试继续播报
     }
 
-    if synthesizer.isSpeaking {
-      synthesizer.stopSpeaking(at: .immediate)
-    }
+    // iOS 16–18 上复用同一 AVSpeechSynthesizer 在 stopSpeaking 后立即 speak 易静默丢播，
+    // 每次播报释放旧实例并创建新实例，确保稳定发声。
+    synthesizer?.stopSpeaking(at: .immediate)
+    let freshSynth = AVSpeechSynthesizer()
+    synthesizer = freshSynth
 
-    let locale = mappedLocaleIdentifier(for: lang)
+    let effectiveLang = lang.isEmpty ? (containsCJK(trimmed) ? "zh" : "en") : lang
+    let locale = mappedLocaleIdentifier(for: effectiveLang)
     let utterance = AVSpeechUtterance(string: trimmed)
-    utterance.voice = resolveVoice(for: locale, fallbackCode: lang)
+    utterance.voice = resolveVoice(for: locale, fallbackCode: effectiveLang)
+    utterance.volume = 1.0
+    utterance.pitchMultiplier = 1.0
     utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-    synthesizer.speak(utterance)
+    freshSynth.speak(utterance)
     return true
+  }
+
+  private func containsCJK(_ text: String) -> Bool {
+    for scalar in text.unicodeScalars {
+      let v = scalar.value
+      if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+        return true
+      }
+    }
+    return false
   }
 
   private func resolveVoice(for locale: String, fallbackCode: String) -> AVSpeechSynthesisVoice? {
@@ -480,8 +547,8 @@ final class ManggoPlatformBridge: NSObject {
     if isListening {
       stopSpeechRecognition(notifyFlutter: false)
     }
-    if synthesizer.isSpeaking {
-      synthesizer.stopSpeaking(at: .immediate)
+    if synthesizer?.isSpeaking == true {
+      synthesizer?.stopSpeaking(at: .immediate)
     }
 
     SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
@@ -662,13 +729,13 @@ final class ManggoPlatformBridge: NSObject {
 
   // MARK: - 拍照与相册 OCR（Vision VNRecognizeTextRequest）
 
-  private func captureAndOcr(lang: String, result: @escaping FlutterResult) {
+  private func captureAndOcr(lang: String, roi: [String: Double]?, result: @escaping FlutterResult) {
     if cameraManager.isRunning {
       cameraManager.capturePhoto { [weak self] captureResult in
         guard let self = self else { return }
         switch captureResult {
         case .success(let image):
-          self.recognizeText(in: image, preferredLang: lang, result: result)
+          self.recognizeText(in: image, preferredLang: lang, roi: roi, result: result)
         case .failure(let error):
           result([
             "ok": false,
@@ -724,57 +791,177 @@ final class ManggoPlatformBridge: NSObject {
     presenter.present(picker, animated: true)
   }
 
+  /// 将相机拍摄的 UIImage 规范化为 `.up` 方向（且限制最长边 <= 2400px 控制内存），
+  /// 保证后续按绿色取景框 ROI 裁剪时像素坐标与屏幕方向完全一致。
+  private static func normalizedUpCGImage(from image: UIImage, maxDimension: CGFloat = 2400) -> CGImage? {
+    guard let srcCg = image.cgImage else { return nil }
+    let orientedSize = image.size
+    guard orientedSize.width > 0, orientedSize.height > 0 else { return srcCg }
+
+    let longest = max(orientedSize.width, orientedSize.height)
+    let downscale = longest > maxDimension ? (maxDimension / longest) : 1.0
+    if image.imageOrientation == .up && downscale >= 0.999 {
+      return srcCg
+    }
+
+    let targetSize = CGSize(
+      width: max(1, floor(orientedSize.width * downscale)),
+      height: max(1, floor(orientedSize.height * downscale))
+    )
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = true
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+    let rendered = renderer.image { _ in
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+    return rendered.cgImage ?? srcCg
+  }
+
+  /// 按 `AVCaptureVideoPreviewLayer.videoGravity = .resizeAspectFill` 的真实缩放裁切关系，
+  /// 把 Flutter 预览区内绿色取景框的归一化坐标精准映射到已转正图片的像素矩形。
+  static func computeAspectFillCropRect(
+    imageWidth: CGFloat,
+    imageHeight: CGFloat,
+    roi: [String: Double]
+  ) -> CGRect? {
+    guard imageWidth >= 16, imageHeight >= 16 else { return nil }
+    guard let rx = roi["x"], let ry = roi["y"],
+          let rw = roi["w"], let rh = roi["h"],
+          rx.isFinite, ry.isFinite, rw.isFinite, rh.isFinite,
+          rw > 0.02, rh > 0.02 else { return nil }
+
+    let previewW = CGFloat(roi["previewW"] ?? 0)
+    let previewH = CGFloat(roi["previewH"] ?? 0)
+
+    let visX: CGFloat
+    let visY: CGFloat
+    let visW: CGFloat
+    let visH: CGFloat
+    if previewW > 1, previewH > 1 {
+      let scale = max(previewW / imageWidth, previewH / imageHeight)
+      visW = previewW / scale
+      visH = previewH / scale
+      visX = (imageWidth - visW) * 0.5
+      visY = (imageHeight - visH) * 0.5
+    } else {
+      visX = 0
+      visY = 0
+      visW = imageWidth
+      visH = imageHeight
+    }
+
+    let rawX = visX + CGFloat(rx) * visW
+    let rawY = visY + CGFloat(ry) * visH
+    let rawW = CGFloat(rw) * visW
+    let rawH = CGFloat(rh) * visH
+
+    let clampedX = max(0, min(imageWidth - 1, floor(rawX)))
+    let clampedY = max(0, min(imageHeight - 1, floor(rawY)))
+    let maxW = imageWidth - clampedX
+    let maxH = imageHeight - clampedY
+    let clampedW = max(0, min(maxW, ceil(rawW)))
+    let clampedH = max(0, min(maxH, ceil(rawH)))
+    guard clampedW >= 16, clampedH >= 16 else { return nil }
+    return CGRect(x: clampedX, y: clampedY, width: clampedW, height: clampedH)
+  }
+
+  private static func runVisionOcr(
+    cgImage: CGImage,
+    languages: [String]
+  ) throws -> String {
+    var extractedLines: [String] = []
+    var ocrError: Error?
+
+    let request = VNRecognizeTextRequest { req, err in
+      if let err = err {
+        ocrError = err
+        return
+      }
+      let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
+      // 按视觉从上到下、同行从左到右排序，过滤低置信度噪点
+      let sorted = observations.sorted { a, b in
+        let dy = a.boundingBox.midY - b.boundingBox.midY
+        if abs(dy) > 0.02 {
+          return a.boundingBox.midY > b.boundingBox.midY
+        }
+        return a.boundingBox.minX < b.boundingBox.minX
+      }
+      for obs in sorted {
+        guard let candidate = obs.topCandidates(1).first else { continue }
+        let line = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !line.isEmpty && candidate.confidence >= 0.35 {
+          extractedLines.append(line)
+        }
+      }
+    }
+
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    request.minimumTextHeight = 0.015
+
+    if let supported = try? request.supportedRecognitionLanguages() {
+      var filtered: [String] = []
+      for lang in languages where supported.contains(lang) && !filtered.contains(lang) {
+        filtered.append(lang)
+      }
+      if !filtered.isEmpty {
+        request.recognitionLanguages = filtered
+      }
+    }
+
+    let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+    try handler.perform([request])
+    if let err = ocrError {
+      throw err
+    }
+    return extractedLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private func recognizeText(
     in image: UIImage,
     preferredLang: String,
+    roi: [String: Double]? = nil,
     result: @escaping FlutterResult
   ) {
-    guard let cgImage = image.cgImage else {
-      DispatchQueue.main.async {
-        result(["ok": false, "error": "无法读取图片像素"])
-      }
-      return
-    }
-    let orientation = CGImagePropertyOrientation(image.imageOrientation)
     let preferredLocale = mappedVisionLanguage(for: preferredLang)
 
     ioQueue.async {
-      let request = VNRecognizeTextRequest { req, err in
-        if let err = err {
-          DispatchQueue.main.async {
-            result(["ok": false, "error": "文字识别失败：\(err.localizedDescription)"])
-          }
-          return
+      guard let uprightCg = Self.normalizedUpCGImage(from: image) else {
+        DispatchQueue.main.async {
+          result(["ok": false, "error": "无法读取图片像素"])
         }
-        let observations = (req.results as? [VNRecognizedTextObservation]) ?? []
-        let lines = observations.compactMap { $0.topCandidates(1).first?.string }
-        let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return
+      }
+
+      var targetCg = uprightCg
+      if let roi = roi,
+         let cropRect = Self.computeAspectFillCropRect(
+           imageWidth: CGFloat(uprightCg.width),
+           imageHeight: CGFloat(uprightCg.height),
+           roi: roi
+         ),
+         let cropped = uprightCg.cropping(to: cropRect) {
+        targetCg = cropped
+      }
+
+      do {
+        // 先严格按当前源语言识别，避免框内混入无关双语误识别；
+        // 若为空（例如当前设了中文→英文但用户拍的是纯英文标牌），再自动回退多语兜底。
+        var text = try Self.runVisionOcr(cgImage: targetCg, languages: [preferredLocale])
+        if text.isEmpty {
+          text = try Self.runVisionOcr(
+            cgImage: targetCg,
+            languages: [preferredLocale, "zh-Hans", "en-US"]
+          )
+        }
         DispatchQueue.main.async {
           if text.isEmpty {
-            result(["ok": false, "error": "未在图片中识别到文字，请对准文字后重试"])
+            result(["ok": false, "error": "未在取景框内识别到文字，请将文字对准绿框后重试"])
           } else {
             result(["ok": true, "text": text])
           }
         }
-      }
-
-      request.recognitionLevel = .accurate
-      request.usesLanguageCorrection = true
-
-      let candidates = [preferredLocale, "zh-Hans", "en-US"]
-      if let supported = try? request.supportedRecognitionLanguages() {
-        var filtered: [String] = []
-        for lang in candidates where supported.contains(lang) && !filtered.contains(lang) {
-          filtered.append(lang)
-        }
-        if !filtered.isEmpty {
-          request.recognitionLanguages = filtered
-        }
-      }
-
-      let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
-      do {
-        try handler.perform([request])
       } catch {
         DispatchQueue.main.async {
           result(["ok": false, "error": "文字识别异常：\(error.localizedDescription)"])

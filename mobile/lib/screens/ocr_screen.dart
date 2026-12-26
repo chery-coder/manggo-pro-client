@@ -38,6 +38,9 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
   late Language _src = AppSettings.defaultFromLang.value;
   late Language _dst = AppSettings.defaultToLang.value;
 
+  final GlobalKey _previewKey = GlobalKey();
+  final GlobalKey _scanBoxKey = GlobalKey();
+
   /// 'idle' | 'loading' | 'ready' | 'denied' | 'unavailable' | 'unsupported'
   String _cameraStatus = 'idle';
   bool _torchOn = false;
@@ -152,17 +155,52 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
     });
   }
 
+  Map<String, double>? _computeScanRoi() {
+    final previewObj = _previewKey.currentContext?.findRenderObject();
+    final scanObj = _scanBoxKey.currentContext?.findRenderObject();
+    if (previewObj is! RenderBox || scanObj is! RenderBox) return null;
+    if (!previewObj.hasSize || !scanObj.hasSize) return null;
+    final previewSize = previewObj.size;
+    final scanSize = scanObj.size;
+    if (previewSize.width <= 0 ||
+        previewSize.height <= 0 ||
+        scanSize.width <= 0 ||
+        scanSize.height <= 0) {
+      return null;
+    }
+    final previewOrigin = previewObj.localToGlobal(Offset.zero);
+    final scanOrigin = scanObj.localToGlobal(Offset.zero);
+    final rx =
+        ((scanOrigin.dx - previewOrigin.dx) / previewSize.width).clamp(0.0, 1.0);
+    final ry = ((scanOrigin.dy - previewOrigin.dy) / previewSize.height)
+        .clamp(0.0, 1.0);
+    final rw = (scanSize.width / previewSize.width).clamp(0.05, 1.0 - rx);
+    final rh = (scanSize.height / previewSize.height).clamp(0.05, 1.0 - ry);
+    return {
+      'x': rx,
+      'y': ry,
+      'w': rw,
+      'h': rh,
+      'previewW': previewSize.width,
+      'previewH': previewSize.height,
+    };
+  }
+
   Future<void> _captureAndTranslate() async {
     if (_busy) return;
     if (_cameraStatus == 'denied') {
       await PlatformService.openAppSettings();
       return;
     }
+    final roi = _computeScanRoi();
     setState(() {
       _busy = true;
-      _busyText = '正在拍照并识别文字…';
+      _busyText = '正在识别框内文字…';
     });
-    final ocr = await PlatformService.cameraCaptureAndOcr(lang: _src.code);
+    final ocr = await PlatformService.cameraCaptureAndOcr(
+      lang: _src.code,
+      roi: roi,
+    );
     await _handleOcrResult(ocr);
   }
 
@@ -236,6 +274,7 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
     required Language fromLang,
     required Language toLang,
   }) async {
+    var showOriginal = translated == null;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -253,33 +292,16 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '拍照识别结果 · ${fromLang.name} → ${toLang.name}',
+                        '${fromLang.name} → ${toLang.name}',
                         style: const TextStyle(
                             fontSize: 16, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 12),
-                      const Text('识别原文',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF8A9099))),
-                      const SizedBox(height: 4),
-                      SelectableText(
-                        recognized,
-                        style: const TextStyle(fontSize: 15, height: 1.55),
-                      ),
-                      const SizedBox(height: 14),
-                      const Text('译文',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF8A9099))),
-                      const SizedBox(height: 4),
                       if (translated != null)
                         SelectableText(
                           translated,
                           style: const TextStyle(
-                            fontSize: 16,
+                            fontSize: 17,
                             fontWeight: FontWeight.w600,
                             height: 1.55,
                           ),
@@ -292,7 +314,48 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
                             color: Theme.of(sheetContext).colorScheme.error,
                           ),
                         ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 12),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            setSheetState(() => showOriginal = !showOriginal),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                showOriginal ? '收起识别原文' : '查看识别原文',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: Color(0xFF8A9099),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                showOriginal
+                                    ? Icons.keyboard_arrow_up_rounded
+                                    : Icons.keyboard_arrow_down_rounded,
+                                size: 16,
+                                color: const Color(0xFF8A9099),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (showOriginal) ...[
+                        const SizedBox(height: 6),
+                        SelectableText(
+                          recognized,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            height: 1.5,
+                            color: Color(0xFF8A9099),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
                       Row(
                         children: [
                           if (translated != null) ...[
@@ -317,6 +380,12 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
                               onTap: () async {
                                 await Clipboard.setData(
                                     ClipboardData(text: translated));
+                                final peek =
+                                    await PlatformService.peekClipboard();
+                                if (peek != null) {
+                                  AppSettings.setLastHandledClipboardCount(
+                                      peek.changeCount);
+                                }
                                 _toast('已复制译文');
                               },
                             ),
@@ -448,18 +517,34 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
         children: [
           // 底层：实时相机预览（iOS）或深色降级底
           Positioned.fill(
-            child: showLivePreview
-                ? const UiKitView(viewType: 'manggo/camera_preview')
-                : Container(
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0xFF0E140D), Color(0xFF0A0D09)],
+            child: SizedBox.expand(
+              key: _previewKey,
+              child: showLivePreview
+                  ? const UiKitView(viewType: 'manggo/camera_preview')
+                  : Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0xFF0E140D), Color(0xFF0A0D09)],
+                        ),
                       ),
                     ),
-                  ),
+            ),
           ),
+
+          // 取景框外部半透明遮罩，聚焦用户视线到框内识别区
+          if (_cameraStatus != 'denied')
+            const Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _ScanMaskPainter(
+                    cutoutSize: Size(270, 240),
+                    borderRadius: 16,
+                  ),
+                ),
+              ),
+            ),
 
           // 中央取景框 / 状态提示
           Center(
@@ -519,55 +604,73 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
                       ],
                     ),
                   )
-                : Container(
-                    width: 270,
-                    height: 240,
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: showLivePreview
-                            ? Manggo.primary.withValues(alpha: 0.85)
-                            : Colors.white54,
-                        width: 2,
+                : Stack(
+                    alignment: Alignment.center,
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        key: _scanBoxKey,
+                        width: 270,
+                        height: 240,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: showLivePreview
+                                ? Manggo.primary.withValues(alpha: 0.92)
+                                : Colors.white54,
+                            width: 2,
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: _cameraStatus == 'loading'
+                                ? const Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      SizedBox(height: 10),
+                                      Text('正在调起相机…',
+                                          style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 13)),
+                                    ],
+                                  )
+                                : (showLivePreview
+                                    ? const SizedBox.shrink()
+                                    : Text(
+                                        _cameraStatus == 'unavailable' ||
+                                                _cameraStatus == 'unsupported'
+                                            ? '未检测到可用相机\n点击左下角「相册」选图识别'
+                                            : '将文本放入框内',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 13.5,
+                                          height: 1.5,
+                                        ),
+                                      )),
+                          ),
+                        ),
                       ),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: _cameraStatus == 'loading'
-                            ? const Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  SizedBox(height: 10),
-                                  Text('正在调起相机…',
-                                      style: TextStyle(
-                                          color: Colors.white70, fontSize: 13)),
-                                ],
-                              )
-                            : Text(
-                                showLivePreview
-                                    ? '对准文字，点击下方快门拍照翻译'
-                                    : (_cameraStatus == 'unavailable' ||
-                                            _cameraStatus == 'unsupported'
-                                        ? '未检测到可用相机\n点击左下角「相册」选图识别'
-                                        : '将文本放入框内'),
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13.5,
-                                  height: 1.5,
-                                ),
-                              ),
+                      Positioned(
+                        top: 252,
+                        child: Text(
+                          showLivePreview ? '仅识别绿框内文字 · 点击下方快门翻译' : '支持从相册选图识别',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12.5,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
           ),
 
@@ -727,4 +830,38 @@ class _OcrScreenState extends State<OcrScreen> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+/// 在全屏相机预览上绘制中心镂空半透明遮罩，明确标出 OCR 裁剪识别区域。
+class _ScanMaskPainter extends CustomPainter {
+  final Size cutoutSize;
+  final double borderRadius;
+
+  const _ScanMaskPainter({
+    required this.cutoutSize,
+    required this.borderRadius,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fullRect = Offset.zero & size;
+    final cutoutRect = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: cutoutSize.width,
+      height: cutoutSize.height,
+    );
+    final path = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(fullRect)
+      ..addRRect(
+        RRect.fromRectAndRadius(cutoutRect, Radius.circular(borderRadius)),
+      );
+    final paint = Paint()..color = Colors.black.withValues(alpha: 0.54);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScanMaskPainter oldDelegate) =>
+      oldDelegate.cutoutSize != cutoutSize ||
+      oldDelegate.borderRadius != borderRadius;
 }

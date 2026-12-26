@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 拍照 / 相册 OCR 的返回结果。
@@ -56,12 +57,16 @@ class PipStartResult {
 class PlatformService {
   static const MethodChannel _channel = MethodChannel('manggo/platform');
 
+  /// 全局同步的画中画悬浮窗激活状态，供翻译页与设置页共享单一数据源。
+  static final ValueNotifier<bool> pipActive = ValueNotifier<bool>(false);
+
   static bool _handlerInstalled = false;
   static void Function(String text, bool isFinal)? _onSpeechResult;
   static void Function(bool listening, String? error)? _onSpeechState;
   static void Function(bool active)? _onPipState;
   static void Function(String src, String dst, String fromCode, String toCode)?
       _onPipTranslated;
+  static void Function(ClipboardPeek peek)? _onClipboardChanged;
 
   static void _ensureCallHandler() {
     if (_handlerInstalled) return;
@@ -83,6 +88,7 @@ class PlatformService {
           break;
         case 'onPipState':
           final active = args['active'] as bool? ?? false;
+          pipActive.value = active;
           _onPipState?.call(active);
           break;
         case 'onPipTranslated':
@@ -93,6 +99,13 @@ class PlatformService {
           if (src.isNotEmpty && dst.isNotEmpty) {
             _onPipTranslated?.call(src, dst, fromCode, toCode);
           }
+          break;
+        case 'onClipboardChanged':
+          final count = (args['changeCount'] as num?)?.toInt() ?? 0;
+          final hasStrings = args['hasStrings'] as bool? ?? false;
+          _onClipboardChanged?.call(
+            ClipboardPeek(changeCount: count, hasStrings: hasStrings),
+          );
           break;
       }
       return null;
@@ -113,6 +126,18 @@ class PlatformService {
   static void clearPipCallbacks() {
     _onPipState = null;
     _onPipTranslated = null;
+  }
+
+  /// 注册剪贴板变化主动推送回调（原生侧监听 didBecomeActive / pasteboardChanged）。
+  static void setClipboardCallback(
+    void Function(ClipboardPeek peek)? onChanged,
+  ) {
+    _ensureCallHandler();
+    _onClipboardChanged = onChanged;
+  }
+
+  static void clearClipboardCallback() {
+    _onClipboardChanged = null;
   }
 
   /// 注册语音识别实时回调。
@@ -249,10 +274,16 @@ class PlatformService {
       _invoke('cameraToggleTorch', const {});
 
   /// 从当前相机拍照并执行原生 OCR 识别。
+  /// [roi] 可选，提供相对预览区的归一化裁剪框（x/y/w/h 与 previewW/previewH），
+  /// 仅识别绿色取景框内部的文字。
   static Future<OcrCaptureResult> cameraCaptureAndOcr({
     required String lang,
+    Map<String, double>? roi,
   }) =>
-      _invokeOcr('cameraCaptureAndOcr', {'lang': lang});
+      _invokeOcr('cameraCaptureAndOcr', {
+        'lang': lang,
+        if (roi != null) 'roi': roi,
+      });
 
   /// 从系统相册选图并执行原生 OCR 识别。
   static Future<OcrCaptureResult> pickImageAndOcr({
@@ -318,7 +349,11 @@ class PlatformService {
 
   static Future<bool> pipIsSupported() => _invoke('pipIsSupported', const {});
 
-  static Future<bool> pipIsActive() => _invoke('pipIsActive', const {});
+  static Future<bool> pipIsActive() async {
+    final active = await _invoke('pipIsActive', const {});
+    pipActive.value = active;
+    return active;
+  }
 
   static Future<PipStartResult> pipStart({
     required bool isDark,
@@ -331,15 +366,21 @@ class PlatformService {
         {'isDark': isDark, 'autoTranslate': autoTranslate},
       );
       if (map == null) {
+        pipActive.value = false;
         return const PipStartResult(ok: false, error: '当前平台暂不支持画中画悬浮窗');
       }
+      final ok = map['ok'] as bool? ?? false;
+      final active = (map['active'] as bool?) ?? ok;
+      pipActive.value = ok && active;
       return PipStartResult(
-        ok: map['ok'] as bool? ?? false,
+        ok: ok,
         error: map['error'] as String?,
       );
     } on MissingPluginException {
+      pipActive.value = false;
       return const PipStartResult(ok: false, error: '当前平台暂不支持画中画悬浮窗');
     } on PlatformException catch (e) {
+      pipActive.value = false;
       return PipStartResult(
         ok: false,
         error: e.message ?? '无法启动画中画悬浮窗',
@@ -347,7 +388,11 @@ class PlatformService {
     }
   }
 
-  static Future<bool> pipStop() => _invoke('pipStop', const {});
+  static Future<bool> pipStop() async {
+    final ok = await _invoke('pipStop', const {});
+    pipActive.value = false;
+    return ok;
+  }
 
   static Future<bool> pipUpdateText({
     required String src,

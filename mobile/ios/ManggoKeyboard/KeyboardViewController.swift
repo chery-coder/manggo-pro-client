@@ -1,20 +1,29 @@
 import UIKit
 
+/// 支持原生键盘点击音效反馈的根视图。
+private final class ManggoKeyboardRootView: UIView, UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
+}
+
 /// Manggo 中英文翻译键盘（iOS Keyboard Extension）。
 ///
 /// 核心能力：
-/// 1. 内置中英文双语输入（默认中文拼音，一键 `中/英` 切换）与 `123` 数字/标点面板，
-///    打字时无需来回切系统输入法。
+/// 1. 内置中英文双语输入（默认中文拼音，一键 `中/英` 切换）与 `123` 数字/标点面板；
+///    - 中文：446 音节 / 3,755 常用字 + 361 词组 + 模糊音/QWERTY 邻键纠错 + 云端整句增强 + 提交后语义联想推荐；
+///    - 英文：接入苹果原生 `UITextChecker`，实时提供拼写纠错与词尾补全；
+///    - 交互：按键放大气泡预览 + 点击音效 + 独立双行顶部栏（上行实时显示已敲字母记录，下行全宽滑动选词）。
 /// 2. 任意 App 输入框内连按三次空格即原地翻译当前行（支持中→英与英→中双向自动识别）。
-/// 3. 任意 App 复制文本后，在键盘顶部栏弹出「翻译剪贴板」询问条（仅查 changeCount/hasStrings，
-///    不触发 iOS 16+ 无端粘贴弹窗），用户可选择点击翻译（一键填入或复制结果）或点 × 忽略。
+/// 3. 任意 App 复制文本后，顶部弹出「翻译剪贴板」询问条（仅查 changeCount/hasStrings，不触发无端粘贴弹窗），
+///    点击翻译后以**多行可滚动译文面板**完整展示全部译文（不再截断成单行），支持一键「填入 / 复制 / ×」。
 /// 4. 全部按键与键盘背景严格跟随宿主输入框 / 系统深浅色外观，功能键与字母键保持统一中性键帽配色。
 final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 尺寸与配色
 
     private enum Metrics {
-        static let topBarHeight: CGFloat = 38
+        static let topPadding: CGFloat = 4
+        static let bottomPadding: CGFloat = 6
+        static let topBarHeight: CGFloat = 58
         static let keyHeight: CGFloat = 44
         static let rowSpacing: CGFloat = 6
         static let sidePadding: CGFloat = 4
@@ -23,7 +32,7 @@ final class KeyboardViewController: UIInputViewController {
         static let globeKeyWidth: CGFloat = 40
         static let enterKeyWidth: CGFloat = 52
         static var totalHeight: CGFloat {
-            topBarHeight + 4 + keyHeight * 4 + rowSpacing * 3 + sidePadding * 2 + 4
+            topPadding + topBarHeight + rowSpacing + (keyHeight * 3 + rowSpacing * 2) + rowSpacing + keyHeight + bottomPadding
         }
     }
 
@@ -33,7 +42,9 @@ final class KeyboardViewController: UIInputViewController {
         let keyPressed: UIColor
         let label: UIColor
         let secondaryLabel: UIColor
+        let accentLabel: UIColor
         let pillBackground: UIColor
+        let panelBackground: UIColor
         let divider: UIColor
         let shiftActiveKey: UIColor
         let shiftActiveLabel: UIColor
@@ -41,10 +52,12 @@ final class KeyboardViewController: UIInputViewController {
         static let light = ThemeColors(
             background: UIColor(red: 0.847, green: 0.859, blue: 0.882, alpha: 1), // #D8DBE1
             key: .white,
-            keyPressed: UIColor(red: 0.902, green: 0.910, blue: 0.925, alpha: 1),
+            keyPressed: UIColor(red: 0.890, green: 0.900, blue: 0.918, alpha: 1),
             label: UIColor(red: 0.110, green: 0.122, blue: 0.141, alpha: 1), // #1C1F24
             secondaryLabel: UIColor(red: 0.365, green: 0.392, blue: 0.435, alpha: 1),
-            pillBackground: UIColor(red: 1, green: 1, blue: 1, alpha: 0.92),
+            accentLabel: UIColor(red: 0.086, green: 0.565, blue: 0.310, alpha: 1),
+            pillBackground: UIColor(red: 1, green: 1, blue: 1, alpha: 0.95),
+            panelBackground: UIColor(red: 0.965, green: 0.970, blue: 0.980, alpha: 0.98),
             divider: UIColor(red: 0, green: 0, blue: 0, alpha: 0.10),
             shiftActiveKey: UIColor(red: 0.110, green: 0.122, blue: 0.141, alpha: 1),
             shiftActiveLabel: .white
@@ -53,10 +66,12 @@ final class KeyboardViewController: UIInputViewController {
         static let dark = ThemeColors(
             background: UIColor(red: 0.106, green: 0.110, blue: 0.118, alpha: 0.96), // #1B1C1E
             key: UIColor(red: 0.227, green: 0.231, blue: 0.247, alpha: 1), // #3A3B3F
-            keyPressed: UIColor(red: 0.310, green: 0.314, blue: 0.333, alpha: 1),
+            keyPressed: UIColor(red: 0.330, green: 0.338, blue: 0.360, alpha: 1),
             label: UIColor(red: 0.949, green: 0.957, blue: 0.969, alpha: 1), // #F2F4F7
             secondaryLabel: UIColor(red: 0.650, green: 0.675, blue: 0.714, alpha: 1),
+            accentLabel: UIColor(red: 0.180, green: 0.800, blue: 0.443, alpha: 1),
             pillBackground: UIColor(red: 0.227, green: 0.231, blue: 0.247, alpha: 1),
+            panelBackground: UIColor(red: 0.135, green: 0.141, blue: 0.155, alpha: 0.98),
             divider: UIColor(red: 1, green: 1, blue: 1, alpha: 0.12),
             shiftActiveKey: UIColor(red: 0.920, green: 0.930, blue: 0.950, alpha: 1),
             shiftActiveLabel: UIColor(red: 0.067, green: 0.071, blue: 0.082, alpha: 1)
@@ -71,6 +86,8 @@ final class KeyboardViewController: UIInputViewController {
     private enum TopBarState {
         case idle
         case composing
+        case predicting([String])
+        case enSuggestions(word: String, items: [String])
         case clipboardPrompt
         case clipboardTranslating
         case clipboardResult(String)
@@ -105,11 +122,12 @@ final class KeyboardViewController: UIInputViewController {
     private var isTranslating = false
     private var translateToken = 0
 
-    // 中文拼音组合态
+    // 中文拼音组合态 & 英文拼写检查
     private var composingPinyin = ""
     private var currentCandidates: [PinyinCandidate] = []
     private var pinyinQueryToken = 0
     private var cloudPinyinWorkItem: DispatchWorkItem?
+    private let textChecker = UITextChecker()
 
     // 剪贴板翻译状态
     private var topBarState: TopBarState = .idle
@@ -121,19 +139,35 @@ final class KeyboardViewController: UIInputViewController {
 
     private var topBarContainer: UIView!
     private var topBarDivider: UIView!
+    private var idleRowView: UIStackView!
     private var idleStatusLabel: UILabel!
     private var quickPunctButtons: [UIButton] = []
 
-    private var composingStack: UIStackView!
-    private var pinyinPreviewLabel: UILabel!
+    // 双行候选区：上行=输入字母记录/清空，下行=全宽滑动候选条
+    private var candidatePanelView: UIStackView!
+    private var inputTrailRow: UIStackView!
+    private var inputTrailLabel: UILabel!
+    private var inputTrailClearBtn: UIButton!
     private var candidateScrollView: UIScrollView!
     private var candidateStackView: UIStackView!
 
+    // 剪贴板单行询问条
     private var clipboardBarView: UIStackView!
     private var clipboardPromptLabel: UILabel!
     private var clipboardPrimaryBtn: UIButton!
-    private var clipboardSecondaryBtn: UIButton!
     private var clipboardCloseBtn: UIButton!
+
+    // 剪贴板多行可滚动译文面板（覆盖键盘上方区域，完整显示长译文）
+    private var clipboardResultOverlay: UIView!
+    private var clipboardResultTitleLabel: UILabel!
+    private var clipboardResultTextView: UITextView!
+    private var clipboardInsertBtn: UIButton!
+    private var clipboardCopyBtn: UIButton!
+    private var clipboardDismissBtn: UIButton!
+
+    // 按键放大预览气泡（iOS 系统键盘风格）
+    private var keyPopupView: UIView!
+    private var keyPopupLabel: UILabel!
 
     private var letterRowsContainer: UIStackView!
     private var symbolRowsContainer: UIStackView!
@@ -148,6 +182,10 @@ final class KeyboardViewController: UIInputViewController {
     private var resetTapsWorkItem: DispatchWorkItem?
 
     // MARK: - 生命周期
+
+    override func loadView() {
+        view = ManggoKeyboardRootView()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -171,7 +209,19 @@ final class KeyboardViewController: UIInputViewController {
         setStatus(Self.statusIdle)
         applyTheme()
         refreshModeUI()
+        disableScrollEdgeEffects(on: candidateScrollView)
+        disableScrollEdgeEffects(on: clipboardResultTextView)
         checkPasteboardForNewContent()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        disableScrollEdgeEffects(on: candidateScrollView)
+        disableScrollEdgeEffects(on: clipboardResultTextView)
+        checkPasteboardForNewContent()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.checkPasteboardForNewContent()
+        }
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
@@ -210,7 +260,7 @@ final class KeyboardViewController: UIInputViewController {
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Metrics.sidePadding),
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Metrics.sidePadding),
-            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
+            root.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Metrics.topPadding),
         ])
 
         let height = view.heightAnchor.constraint(equalToConstant: Metrics.totalHeight)
@@ -237,9 +287,12 @@ final class KeyboardViewController: UIInputViewController {
         root.addArrangedSubview(symbolRowsContainer)
 
         addFunctionRow(root)
+
+        buildClipboardResultOverlay()
+        buildKeyPopupView()
     }
 
-    // MARK: - 顶部功能栏（候选词 / 剪贴板翻译询问 / 状态与常用标点）
+    // MARK: - 顶部功能栏（双行拼音与候选区 / 英文纠错补全 / 剪贴板询问 / 状态与快捷标点）
 
     private func buildTopBar(into parent: UIStackView) {
         topBarContainer = UIView()
@@ -257,73 +310,96 @@ final class KeyboardViewController: UIInputViewController {
         ])
 
         // 1. 空闲态栏：左侧状态提示 + 右侧快捷标点
-        let idleRow = UIStackView()
-        idleRow.axis = .horizontal
-        idleRow.alignment = .center
-        idleRow.spacing = 6
-        idleRow.translatesAutoresizingMaskIntoConstraints = false
-        idleRow.tag = 1001
-        topBarContainer.addSubview(idleRow)
+        idleRowView = UIStackView()
+        idleRowView.axis = .horizontal
+        idleRowView.alignment = .center
+        idleRowView.spacing = 6
+        idleRowView.translatesAutoresizingMaskIntoConstraints = false
+        topBarContainer.addSubview(idleRowView)
         NSLayoutConstraint.activate([
-            idleRow.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor, constant: 6),
-            idleRow.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor, constant: -4),
-            idleRow.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
-            idleRow.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor, constant: -1),
+            idleRowView.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor, constant: 6),
+            idleRowView.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor, constant: -4),
+            idleRowView.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            idleRowView.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor, constant: -1),
         ])
 
         idleStatusLabel = UILabel()
-        idleStatusLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        idleStatusLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
         idleStatusLabel.text = Self.statusIdle
         idleStatusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         idleStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        idleRow.addArrangedSubview(idleStatusLabel)
+        idleRowView.addArrangedSubview(idleStatusLabel)
 
-        for idx in 0..<3 {
+        for idx in 0..<4 {
             let btn = UIButton(type: .system)
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .medium)
             btn.layer.cornerRadius = 6
             btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.widthAnchor.constraint(equalToConstant: 32).isActive = true
-            btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            btn.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
             btn.addAction(UIAction { [weak self] _ in
                 self?.onQuickPunctuation(index: idx)
             }, for: .touchUpInside)
             quickPunctButtons.append(btn)
-            idleRow.addArrangedSubview(btn)
+            idleRowView.addArrangedSubview(btn)
         }
 
-        // 2. 拼音组合态栏：左侧分节拼音 + 右侧滚动候选条
-        composingStack = UIStackView()
-        composingStack.axis = .horizontal
-        composingStack.alignment = .center
-        composingStack.spacing = 6
-        composingStack.translatesAutoresizingMaskIntoConstraints = false
-        composingStack.isHidden = true
-        topBarContainer.addSubview(composingStack)
+        // 2. 双行候选面板：上行展示已输入字母记录 / 语义联想提示 + 清空键；下行全宽候选滑动条
+        candidatePanelView = UIStackView()
+        candidatePanelView.axis = .vertical
+        candidatePanelView.spacing = 2
+        candidatePanelView.translatesAutoresizingMaskIntoConstraints = false
+        candidatePanelView.isHidden = true
+        topBarContainer.addSubview(candidatePanelView)
         NSLayoutConstraint.activate([
-            composingStack.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor, constant: 4),
-            composingStack.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor, constant: -4),
-            composingStack.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
-            composingStack.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor, constant: -1),
+            candidatePanelView.leadingAnchor.constraint(equalTo: topBarContainer.leadingAnchor, constant: 4),
+            candidatePanelView.trailingAnchor.constraint(equalTo: topBarContainer.trailingAnchor, constant: -4),
+            candidatePanelView.topAnchor.constraint(equalTo: topBarContainer.topAnchor, constant: 2),
+            candidatePanelView.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor, constant: -2),
         ])
 
-        pinyinPreviewLabel = UILabel()
-        pinyinPreviewLabel.font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
-        pinyinPreviewLabel.setContentHuggingPriority(.required, for: .horizontal)
-        pinyinPreviewLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        composingStack.addArrangedSubview(pinyinPreviewLabel)
+        inputTrailRow = UIStackView()
+        inputTrailRow.axis = .horizontal
+        inputTrailRow.alignment = .center
+        inputTrailRow.spacing = 6
+        inputTrailRow.translatesAutoresizingMaskIntoConstraints = false
+        inputTrailRow.heightAnchor.constraint(equalToConstant: 18).isActive = true
+
+        inputTrailLabel = UILabel()
+        inputTrailLabel.font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+        inputTrailLabel.lineBreakMode = .byTruncatingHead
+        inputTrailLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        inputTrailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        inputTrailRow.addArrangedSubview(inputTrailLabel)
+
+        inputTrailClearBtn = UIButton(type: .system)
+        inputTrailClearBtn.setTitle("清空", for: .normal)
+        inputTrailClearBtn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        inputTrailClearBtn.translatesAutoresizingMaskIntoConstraints = false
+        inputTrailClearBtn.setContentHuggingPriority(.required, for: .horizontal)
+        inputTrailClearBtn.addAction(UIAction { [weak self] _ in
+            self?.clearComposingAndPredictions()
+        }, for: .touchUpInside)
+        inputTrailRow.addArrangedSubview(inputTrailClearBtn)
+        candidatePanelView.addArrangedSubview(inputTrailRow)
 
         candidateScrollView = UIScrollView()
         candidateScrollView.showsHorizontalScrollIndicator = false
+        candidateScrollView.showsVerticalScrollIndicator = false
+        candidateScrollView.alwaysBounceVertical = false
+        candidateScrollView.alwaysBounceHorizontal = true
+        candidateScrollView.isDirectionalLockEnabled = true
+        candidateScrollView.backgroundColor = .clear
+        candidateScrollView.clipsToBounds = true
         candidateScrollView.translatesAutoresizingMaskIntoConstraints = false
-        candidateScrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        composingStack.addArrangedSubview(candidateScrollView)
         candidateScrollView.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        disableScrollEdgeEffects(on: candidateScrollView)
+        candidatePanelView.addArrangedSubview(candidateScrollView)
 
         candidateStackView = UIStackView()
         candidateStackView.axis = .horizontal
         candidateStackView.alignment = .center
-        candidateStackView.spacing = 4
+        candidateStackView.spacing = 6
         candidateStackView.translatesAutoresizingMaskIntoConstraints = false
         candidateScrollView.addSubview(candidateStackView)
         NSLayoutConstraint.activate([
@@ -334,7 +410,7 @@ final class KeyboardViewController: UIInputViewController {
             candidateStackView.heightAnchor.constraint(equalTo: candidateScrollView.frameLayoutGuide.heightAnchor),
         ])
 
-        // 3. 剪贴板翻译询问 / 结果栏
+        // 3. 剪贴板单行询问 / 翻译中栏
         clipboardBarView = UIStackView()
         clipboardBarView.axis = .horizontal
         clipboardBarView.alignment = .center
@@ -350,30 +426,168 @@ final class KeyboardViewController: UIInputViewController {
         ])
 
         clipboardPromptLabel = UILabel()
-        clipboardPromptLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        clipboardPromptLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
         clipboardPromptLabel.lineBreakMode = .byTruncatingTail
         clipboardPromptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         clipboardPromptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         clipboardBarView.addArrangedSubview(clipboardPromptLabel)
 
         clipboardPrimaryBtn = makeTopBarButton(title: "翻译") { [weak self] in
-            self?.onClipboardPrimaryAction()
+            self?.translateClipboardContent()
         }
         clipboardBarView.addArrangedSubview(clipboardPrimaryBtn)
-
-        clipboardSecondaryBtn = makeTopBarButton(title: "复制") { [weak self] in
-            self?.onClipboardSecondaryAction()
-        }
-        clipboardSecondaryBtn.isHidden = true
-        clipboardBarView.addArrangedSubview(clipboardSecondaryBtn)
 
         clipboardCloseBtn = makeTopBarButton(title: "×") { [weak self] in
             self?.dismissClipboardBar()
         }
-        clipboardCloseBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        clipboardCloseBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
         clipboardBarView.addArrangedSubview(clipboardCloseBtn)
 
         parent.addArrangedSubview(topBarContainer)
+    }
+
+    /// 剪贴板翻译多行可滚动译文面板：点击「翻译」后展开，完整展示长段译文不截断。
+    private func buildClipboardResultOverlay() {
+        clipboardResultOverlay = UIView()
+        clipboardResultOverlay.translatesAutoresizingMaskIntoConstraints = false
+        clipboardResultOverlay.layer.cornerRadius = 12
+        clipboardResultOverlay.layer.borderWidth = 1
+        clipboardResultOverlay.clipsToBounds = true
+        clipboardResultOverlay.isHidden = true
+        view.addSubview(clipboardResultOverlay)
+
+        NSLayoutConstraint.activate([
+            clipboardResultOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
+            clipboardResultOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+            clipboardResultOverlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            clipboardResultOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -54),
+        ])
+
+        let header = UIStackView()
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 6
+        header.translatesAutoresizingMaskIntoConstraints = false
+        clipboardResultOverlay.addSubview(header)
+
+        clipboardResultTitleLabel = UILabel()
+        clipboardResultTitleLabel.text = "剪贴板译文（上下滑动查看全部）"
+        clipboardResultTitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        clipboardResultTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        header.addArrangedSubview(clipboardResultTitleLabel)
+
+        clipboardInsertBtn = makeTopBarButton(title: "填入") { [weak self] in
+            self?.onInsertClipboardTranslation()
+        }
+        header.addArrangedSubview(clipboardInsertBtn)
+
+        clipboardCopyBtn = makeTopBarButton(title: "复制") { [weak self] in
+            self?.onCopyClipboardTranslation()
+        }
+        header.addArrangedSubview(clipboardCopyBtn)
+
+        clipboardDismissBtn = makeTopBarButton(title: "×") { [weak self] in
+            self?.dismissClipboardBar()
+        }
+        clipboardDismissBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        header.addArrangedSubview(clipboardDismissBtn)
+
+        clipboardResultTextView = UITextView()
+        clipboardResultTextView.translatesAutoresizingMaskIntoConstraints = false
+        clipboardResultTextView.isEditable = false
+        clipboardResultTextView.isSelectable = true
+        clipboardResultTextView.isScrollEnabled = true
+        clipboardResultTextView.alwaysBounceVertical = true
+        clipboardResultTextView.backgroundColor = .clear
+        clipboardResultTextView.font = UIFont.systemFont(ofSize: 15.5, weight: .regular)
+        clipboardResultTextView.textContainerInset = UIEdgeInsets(top: 6, left: 6, bottom: 10, right: 6)
+        disableScrollEdgeEffects(on: clipboardResultTextView)
+        clipboardResultOverlay.addSubview(clipboardResultTextView)
+
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: clipboardResultOverlay.leadingAnchor, constant: 10),
+            header.trailingAnchor.constraint(equalTo: clipboardResultOverlay.trailingAnchor, constant: -8),
+            header.topAnchor.constraint(equalTo: clipboardResultOverlay.topAnchor, constant: 8),
+            header.heightAnchor.constraint(equalToConstant: 30),
+
+            clipboardResultTextView.leadingAnchor.constraint(equalTo: clipboardResultOverlay.leadingAnchor, constant: 6),
+            clipboardResultTextView.trailingAnchor.constraint(equalTo: clipboardResultOverlay.trailingAnchor, constant: -6),
+            clipboardResultTextView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            clipboardResultTextView.bottomAnchor.constraint(equalTo: clipboardResultOverlay.bottomAnchor, constant: -6),
+        ])
+    }
+
+    /// 苹果风格按键放大预览气泡：按下字母/符号键时在手指正上方显示清晰放大字母。
+    private func buildKeyPopupView() {
+        keyPopupView = UIView(frame: CGRect(x: 0, y: 0, width: 46, height: 54))
+        keyPopupView.layer.cornerRadius = 10
+        keyPopupView.layer.shadowColor = UIColor.black.cgColor
+        keyPopupView.layer.shadowOpacity = 0.22
+        keyPopupView.layer.shadowRadius = 6
+        keyPopupView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        keyPopupView.isUserInteractionEnabled = false
+        keyPopupView.isHidden = true
+
+        keyPopupLabel = UILabel(frame: keyPopupView.bounds)
+        keyPopupLabel.textAlignment = .center
+        keyPopupLabel.font = UIFont.systemFont(ofSize: 27, weight: .medium)
+        keyPopupLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        keyPopupView.addSubview(keyPopupLabel)
+
+        view.addSubview(keyPopupView)
+    }
+
+    private func showKeyPopup(for button: UIButton) {
+        guard let title = button.title(for: .normal), !title.isEmpty else { return }
+        let frameInView = button.convert(button.bounds, to: view)
+        let popupW: CGFloat = max(46, frameInView.width + 12)
+        let popupH: CGFloat = 54
+        let rawX = frameInView.midX - popupW / 2
+        let clampedX = min(max(4, rawX), max(4, view.bounds.width - popupW - 4))
+        let popupY = max(2, frameInView.minY - popupH - 4)
+
+        keyPopupView.frame = CGRect(x: clampedX, y: popupY, width: popupW, height: popupH)
+        keyPopupView.backgroundColor = activeTheme.key
+        keyPopupLabel.textColor = activeTheme.label
+        keyPopupLabel.text = title
+        view.bringSubviewToFront(keyPopupView)
+        keyPopupView.isHidden = false
+    }
+
+    private func hideKeyPopup() {
+        keyPopupView?.isHidden = true
+    }
+
+    /// 关闭 UIScrollView 在 iOS 26 Liquid Glass 下自动附加的边缘渐隐模糊（topEdgeEffect 等），
+    /// 避免候选词栏上半部分被系统模糊层遮挡；同时兼容 Xcode 16 SDK 编译后运行在 iOS 26 真机。
+    private func disableScrollEdgeEffects(on scrollView: UIScrollView?) {
+        guard let scrollView = scrollView else { return }
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            scrollView.topEdgeEffect.isHidden = true
+            scrollView.bottomEdgeEffect.isHidden = true
+            scrollView.leftEdgeEffect.isHidden = true
+            scrollView.rightEdgeEffect.isHidden = true
+            return
+        }
+        #endif
+        let edgeGetters = ["topEdgeEffect", "bottomEdgeEffect", "leftEdgeEffect", "rightEdgeEffect"]
+        let setHiddenSel = NSSelectorFromString("setHidden:")
+        let setIsHiddenSel = NSSelectorFromString("setIsHidden:")
+        for getterName in edgeGetters {
+            let getter = NSSelectorFromString(getterName)
+            guard scrollView.responds(to: getter),
+                  let effect = scrollView.perform(getter)?.takeUnretainedValue() as? NSObject else {
+                continue
+            }
+            if effect.responds(to: setHiddenSel) {
+                effect.setValue(true, forKey: "hidden")
+            } else if effect.responds(to: setIsHiddenSel) {
+                effect.setValue(true, forKey: "isHidden")
+            }
+        }
     }
 
     private func makeTopBarButton(title: String, action: @escaping () -> Void) -> UIButton {
@@ -390,9 +604,9 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    // MARK: - 按键构建（全部使用统一中性键帽色，无绿色底色）
+    // MARK: - 按键构建（统一中性键帽色 + 放大预览气泡 + 点击音效）
 
-    private func makeKeyButton(title: String, fontSize: CGFloat) -> UIButton {
+    private func makeKeyButton(title: String, fontSize: CGFloat, showPopup: Bool = false) -> UIButton {
         let theme = activeTheme
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
@@ -404,14 +618,23 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.cornerRadius = Metrics.corner
         button.translatesAutoresizingMaskIntoConstraints = false
         button.heightAnchor.constraint(equalToConstant: Metrics.keyHeight).isActive = true
+
         button.addAction(UIAction { [weak self, weak button] _ in
             guard let self = self, let btn = button else { return }
+            UIDevice.current.playInputClick()
             if btn !== self.shiftButton || !self.isShiftOn {
                 btn.backgroundColor = self.activeTheme.keyPressed
             }
+            if showPopup {
+                self.showKeyPopup(for: btn)
+            }
         }, for: .touchDown)
+
         let restore: (UIAction) -> Void = { [weak self, weak button] _ in
             guard let self = self, let btn = button else { return }
+            if showPopup {
+                self.hideKeyPopup()
+            }
             if btn === self.shiftButton {
                 self.updateShiftAppearance()
             } else {
@@ -436,7 +659,7 @@ final class KeyboardViewController: UIInputViewController {
             row.layoutMargins = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
         }
         for letter in letters {
-            let button = makeKeyButton(title: letter, fontSize: 20)
+            let button = makeKeyButton(title: letter, fontSize: 20, showPopup: true)
             letterButtons.append((button, letter))
             button.addAction(UIAction { [weak self] _ in
                 self?.onLetter(letter)
@@ -461,7 +684,7 @@ final class KeyboardViewController: UIInputViewController {
         row.addArrangedSubview(shift)
 
         for letter in letters {
-            let button = makeKeyButton(title: letter, fontSize: 20)
+            let button = makeKeyButton(title: letter, fontSize: 20, showPopup: true)
             letterButtons.append((button, letter))
             button.addAction(UIAction { [weak self] _ in
                 self?.onLetter(letter)
@@ -485,7 +708,7 @@ final class KeyboardViewController: UIInputViewController {
         row.distribution = .fillEqually
         row.translatesAutoresizingMaskIntoConstraints = false
         for (zhSym, enSym) in pairs {
-            let btn = makeKeyButton(title: zhSym, fontSize: 18)
+            let btn = makeKeyButton(title: zhSym, fontSize: 18, showPopup: true)
             symbolButtons.append((btn, zhSym, enSym))
             btn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -503,7 +726,7 @@ final class KeyboardViewController: UIInputViewController {
         row.distribution = .fillEqually
         row.translatesAutoresizingMaskIntoConstraints = false
         for (zhSym, enSym) in pairs {
-            let btn = makeKeyButton(title: zhSym, fontSize: 18)
+            let btn = makeKeyButton(title: zhSym, fontSize: 18, showPopup: true)
             symbolButtons.append((btn, zhSym, enSym))
             btn.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
@@ -541,7 +764,7 @@ final class KeyboardViewController: UIInputViewController {
         }, for: .touchUpInside)
         row.addArrangedSubview(globe)
 
-        let langBtn = makeKeyButton(title: "中/英", fontSize: 13.5)
+        let langBtn = makeKeyButton(title: "中", fontSize: 14)
         langBtn.widthAnchor.constraint(equalToConstant: Metrics.modeKeyWidth).isActive = true
         langBtn.addAction(UIAction { [weak self] _ in
             self?.toggleInputMode()
@@ -583,14 +806,20 @@ final class KeyboardViewController: UIInputViewController {
         updateShiftAppearance()
 
         idleStatusLabel?.textColor = theme.secondaryLabel
-        pinyinPreviewLabel?.textColor = theme.secondaryLabel
+        inputTrailLabel?.textColor = theme.accentLabel
+        inputTrailClearBtn?.setTitleColor(theme.secondaryLabel, for: .normal)
         clipboardPromptLabel?.textColor = theme.label
+
+        clipboardResultOverlay?.backgroundColor = theme.panelBackground
+        clipboardResultOverlay?.layer.borderColor = theme.divider.cgColor
+        clipboardResultTitleLabel?.textColor = theme.accentLabel
+        clipboardResultTextView?.textColor = theme.label
 
         for btn in quickPunctButtons {
             btn.backgroundColor = theme.pillBackground
             btn.setTitleColor(theme.label, for: .normal)
         }
-        for btn in [clipboardPrimaryBtn, clipboardSecondaryBtn, clipboardCloseBtn].compactMap({ $0 }) {
+        for btn in [clipboardPrimaryBtn, clipboardCloseBtn, clipboardInsertBtn, clipboardCopyBtn, clipboardDismissBtn].compactMap({ $0 }) {
             btn.backgroundColor = theme.pillBackground
             btn.setTitleColor(theme.label, for: .normal)
         }
@@ -610,7 +839,7 @@ final class KeyboardViewController: UIInputViewController {
         langToggleButton?.setTitle(inputMode == .zh ? "中" : "英", for: .normal)
         spaceButton?.setTitle(inputMode == .zh ? "空格" : "space", for: .normal)
 
-        let puncts = inputMode == .zh ? ["，", "。", "？"] : [",", ".", "?"]
+        let puncts = inputMode == .zh ? ["，", "。", "？", "！"] : [",", ".", "?", "!"]
         for (idx, btn) in quickPunctButtons.enumerated() where idx < puncts.count {
             btn.setTitle(puncts[idx], for: .normal)
         }
@@ -621,36 +850,48 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateTopBarVisibility() {
-        let idleRow = topBarContainer.viewWithTag(1001)
-        idleRow?.isHidden = true
-        composingStack.isHidden = true
+        idleRowView.isHidden = true
+        candidatePanelView.isHidden = true
         clipboardBarView.isHidden = true
+        clipboardResultOverlay.isHidden = true
 
         switch topBarState {
         case .idle:
-            idleRow?.isHidden = false
+            idleRowView.isHidden = false
             idleStatusLabel.text = statusMessage
         case .composing:
-            composingStack.isHidden = false
+            candidatePanelView.isHidden = false
+            disableScrollEdgeEffects(on: candidateScrollView)
+            inputTrailLabel.text = "拼音: " + PinyinEngine.shared.segmentedPreview(composingPinyin)
+            inputTrailClearBtn.isHidden = false
+        case .predicting:
+            candidatePanelView.isHidden = false
+            disableScrollEdgeEffects(on: candidateScrollView)
+            inputTrailLabel.text = "语义联想推荐"
+            inputTrailClearBtn.isHidden = false
+        case .enSuggestions(let word, _):
+            candidatePanelView.isHidden = false
+            disableScrollEdgeEffects(on: candidateScrollView)
+            inputTrailLabel.text = "输入: \"\(word)\"（点击纠错/补全）"
+            inputTrailClearBtn.isHidden = false
         case .clipboardPrompt:
             clipboardBarView.isHidden = false
             clipboardPromptLabel.text = "📋 检测到剪贴板有新内容"
             clipboardPrimaryBtn.setTitle("翻译", for: .normal)
             clipboardPrimaryBtn.isEnabled = true
-            clipboardSecondaryBtn.isHidden = true
         case .clipboardTranslating:
             clipboardBarView.isHidden = false
             clipboardPromptLabel.text = "📋 正在翻译剪贴板…"
             clipboardPrimaryBtn.setTitle("…", for: .normal)
             clipboardPrimaryBtn.isEnabled = false
-            clipboardSecondaryBtn.isHidden = true
         case .clipboardResult(let translated):
-            clipboardBarView.isHidden = false
-            clipboardPromptLabel.text = translated
-            clipboardPrimaryBtn.setTitle("填入", for: .normal)
-            clipboardPrimaryBtn.isEnabled = true
-            clipboardSecondaryBtn.setTitle("复制", for: .normal)
-            clipboardSecondaryBtn.isHidden = false
+            idleRowView.isHidden = false
+            idleStatusLabel.text = "已译出剪贴板内容"
+            clipboardResultTextView.text = translated
+            clipboardResultTextView.setContentOffset(.zero, animated: false)
+            clipboardResultOverlay.isHidden = false
+            disableScrollEdgeEffects(on: clipboardResultTextView)
+            view.bringSubviewToFront(clipboardResultOverlay)
         }
     }
 
@@ -666,6 +907,7 @@ final class KeyboardViewController: UIInputViewController {
             setShift(false)
         }
         spaceTaps = 0
+        clearComposingAndPredictions()
         refreshModeUI()
     }
 
@@ -693,16 +935,25 @@ final class KeyboardViewController: UIInputViewController {
     private func onLetter(_ letter: String) {
         spaceTaps = 0
         resetStatusIfIdle()
+        if case .clipboardResult = topBarState {
+            dismissClipboardBar()
+        }
 
-        // 中文模式下且未按 Shift：进入拼音组合态（按了 Shift 则直接输出大写英文字母，方便混输）
+        // 中文模式下且未按 Shift：进入拼音组合态（实时展示字母记录 + 纠错 + 候选词）
         if inputMode == .zh && !isShiftOn {
             composingPinyin.append(letter.lowercased())
             updatePinyinCandidates()
             return
         }
 
-        textDocumentProxy.insertText(isShiftOn ? letter.uppercased() : letter)
+        let charToInsert = isShiftOn ? letter.uppercased() : letter
+        textDocumentProxy.insertText(charToInsert)
         if isShiftOn { setShift(false) }
+
+        // 英文模式下实时调用系统 UITextChecker 提供拼写纠错与词尾补全
+        if inputMode == .en {
+            updateEnglishSuggestions(appending: charToInsert)
+        }
     }
 
     private func onSymbol(_ sym: String) {
@@ -711,11 +962,12 @@ final class KeyboardViewController: UIInputViewController {
         }
         textDocumentProxy.insertText(sym)
         spaceTaps = 0
+        clearPredictionsIfNeeded()
         resetStatusIfIdle()
     }
 
     private func onQuickPunctuation(index: Int) {
-        let puncts = inputMode == .zh ? ["，", "。", "？"] : [",", ".", "?"]
+        let puncts = inputMode == .zh ? ["，", "。", "？", "！"] : [",", ".", "?", "!"]
         guard index < puncts.count else { return }
         onSymbol(puncts[index])
     }
@@ -733,19 +985,106 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         textDocumentProxy.deleteBackward()
+        if inputMode == .en {
+            DispatchQueue.main.async { [weak self] in
+                self?.updateEnglishSuggestions(appending: nil)
+            }
+        } else {
+            clearPredictionsIfNeeded()
+        }
     }
 
     private func onEnter() {
         spaceTaps = 0
         if !composingPinyin.isEmpty {
-            // 中文模式下按回车直接上屏原始英文字母（符合苹果/搜狗习惯）
             commitRawComposing()
             return
         }
+        clearPredictionsIfNeeded()
         textDocumentProxy.insertText("\n")
     }
 
-    // MARK: - 拼音候选词处理
+    // MARK: - 英文拼写纠错与补全（Apple 原生 UITextChecker）
+
+    private func currentTrailingEnglishWord(appending extra: String?) -> String {
+        let before = (textDocumentProxy.documentContextBeforeInput ?? "") + (extra ?? "")
+        var chars: [Character] = []
+        for ch in before.reversed() {
+            if ch.isASCII && (ch.isLetter || ch == "'") {
+                chars.append(ch)
+                if chars.count >= 24 { break }
+            } else {
+                break
+            }
+        }
+        return String(chars.reversed())
+    }
+
+    private func updateEnglishSuggestions(appending extra: String?) {
+        let word = currentTrailingEnglishWord(appending: extra)
+        guard word.count >= 2 else {
+            if case .enSuggestions = topBarState {
+                topBarState = .idle
+                updateTopBarVisibility()
+            }
+            return
+        }
+
+        let nsWord = word as NSString
+        let range = NSRange(location: 0, length: nsWord.length)
+        var suggestions: [String] = []
+        var seen = Set<String>()
+
+        func add(_ s: String) {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if seen.insert(trimmed.lowercased()).inserted {
+                suggestions.append(trimmed)
+            }
+        }
+
+        // 1. 若拼写有误，优先展示苹果原生纠错词
+        let misspelled = textChecker.rangeOfMisspelledWord(
+            in: word,
+            range: range,
+            startingAt: 0,
+            wrap: false,
+            language: "en_US"
+        )
+        if misspelled.location != NSNotFound,
+           let guesses = textChecker.guesses(forWordRange: range, in: word, language: "en_US") {
+            for g in guesses.prefix(5) {
+                add(g)
+            }
+        }
+
+        // 2. 词尾自动补全
+        if let completions = textChecker.completions(forPartialWordRange: range, in: word, language: "en_US") {
+            for c in completions.prefix(6) {
+                add(c)
+            }
+        }
+
+        // 3. 始终保留原始输入以便用户确认生僻词
+        add(word)
+
+        topBarState = .enSuggestions(word: word, items: Array(suggestions.prefix(8)))
+        rebuildCandidateButtons()
+        updateTopBarVisibility()
+    }
+
+    private func applyEnglishSuggestion(_ replacement: String, originalWord: String) {
+        let liveWord = currentTrailingEnglishWord(appending: nil)
+        let deleteCount = liveWord.isEmpty ? originalWord.count : liveWord.count
+        for _ in 0..<deleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        textDocumentProxy.insertText(replacement + " ")
+        topBarState = .idle
+        updateTopBarVisibility()
+    }
+
+    // MARK: - 中文拼音候选词 & 语义联想推荐
 
     private func updatePinyinCandidates() {
         guard !composingPinyin.isEmpty else {
@@ -753,7 +1092,6 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         topBarState = .composing
-        pinyinPreviewLabel.text = PinyinEngine.shared.segmentedPreview(composingPinyin)
 
         let query = composingPinyin
         let offline = PinyinEngine.shared.offlineCandidates(for: query)
@@ -761,7 +1099,7 @@ final class KeyboardViewController: UIInputViewController {
         rebuildCandidateButtons()
         updateTopBarVisibility()
 
-        // 开启「允许完全访问」时做 60ms 防抖云端整句联想增强
+        // 开启「允许完全访问」时做 50ms 防抖云端整句联想增强
         cloudPinyinWorkItem?.cancel()
         guard hasFullAccess else { return }
         pinyinQueryToken += 1
@@ -783,7 +1121,20 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
         cloudPinyinWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    private func showSemanticPredictions(after committedText: String) {
+        let context = (textDocumentProxy.documentContextBeforeInput ?? "") + committedText
+        let preds = PinyinEngine.shared.nextWordPredictions(after: context, limit: 8)
+        guard !preds.isEmpty else {
+            topBarState = .idle
+            updateTopBarVisibility()
+            return
+        }
+        topBarState = .predicting(preds)
+        rebuildCandidateButtons()
+        updateTopBarVisibility()
     }
 
     private func rebuildCandidateButtons() {
@@ -793,23 +1144,70 @@ final class KeyboardViewController: UIInputViewController {
             view.removeFromSuperview()
         }
         let theme = activeTheme
-        for (idx, cand) in currentCandidates.enumerated() {
-            let btn = UIButton(type: .system)
-            btn.setTitle(cand.text, for: .normal)
-            btn.setTitleColor(theme.label, for: .normal)
-            btn.titleLabel?.font = UIFont.systemFont(
-                ofSize: idx == 0 ? 16 : 15,
-                weight: idx == 0 ? .semibold : .regular
-            )
-            btn.backgroundColor = idx == 0 ? theme.pillBackground : .clear
-            btn.layer.cornerRadius = 6
-            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
-            btn.addAction(UIAction { [weak self] _ in
-                self?.selectCandidate(cand)
-            }, for: .touchUpInside)
-            stack.addArrangedSubview(btn)
+
+        switch topBarState {
+        case .composing:
+            for (idx, cand) in currentCandidates.enumerated() {
+                let btn = makeCandidatePill(
+                    title: cand.text,
+                    highlighted: idx == 0,
+                    theme: theme
+                ) { [weak self] in
+                    self?.selectCandidate(cand)
+                }
+                stack.addArrangedSubview(btn)
+            }
+        case .predicting(let words):
+            for (idx, word) in words.enumerated() {
+                let btn = makeCandidatePill(
+                    title: word,
+                    highlighted: idx == 0,
+                    theme: theme
+                ) { [weak self] in
+                    self?.selectPredictedWord(word)
+                }
+                stack.addArrangedSubview(btn)
+            }
+        case .enSuggestions(let word, let items):
+            for (idx, item) in items.enumerated() {
+                let btn = makeCandidatePill(
+                    title: item,
+                    highlighted: idx == 0,
+                    theme: theme
+                ) { [weak self] in
+                    self?.applyEnglishSuggestion(item, originalWord: word)
+                }
+                stack.addArrangedSubview(btn)
+            }
+        default:
+            break
         }
         candidateScrollView?.setContentOffset(.zero, animated: false)
+    }
+
+    private func makeCandidatePill(
+        title: String,
+        highlighted: Bool,
+        theme: ThemeColors,
+        action: @escaping () -> Void
+    ) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.setTitle(title, for: .normal)
+        btn.setTitleColor(highlighted ? theme.accentLabel : theme.label, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(
+            ofSize: highlighted ? 16 : 15,
+            weight: highlighted ? .semibold : .regular
+        )
+        btn.backgroundColor = highlighted ? theme.pillBackground : .clear
+        btn.layer.cornerRadius = 7
+        btn.contentEdgeInsets = UIEdgeInsets(top: 3, left: 11, bottom: 3, right: 11)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        btn.addAction(UIAction { _ in
+            UIDevice.current.playInputClick()
+            action()
+        }, for: .touchUpInside)
+        return btn
     }
 
     private func selectCandidate(_ candidate: PinyinCandidate) {
@@ -822,11 +1220,18 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(candidate.text)
         spaceTaps = 0
         if consumed >= composingPinyin.count {
-            clearComposing()
+            clearComposing(keepPredictions: true)
+            showSemanticPredictions(after: candidate.text)
         } else {
             composingPinyin.removeFirst(consumed)
             updatePinyinCandidates()
         }
+    }
+
+    private func selectPredictedWord(_ word: String) {
+        textDocumentProxy.insertText(word)
+        spaceTaps = 0
+        showSemanticPredictions(after: word)
     }
 
     private func commitFirstCandidateOrRaw() {
@@ -845,19 +1250,35 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func clearComposing() {
+    private func clearComposing(keepPredictions: Bool = false) {
         cloudPinyinWorkItem?.cancel()
         pinyinQueryToken += 1
         composingPinyin = ""
         currentCandidates = []
-        pinyinPreviewLabel?.text = ""
-        if case .composing = topBarState {
-            topBarState = .idle
-            updateTopBarVisibility()
+        if !keepPredictions {
+            if case .composing = topBarState {
+                topBarState = .idle
+                updateTopBarVisibility()
+            }
         }
     }
 
-    // MARK: - 任意 App 复制后「翻译剪贴板」询问栏
+    private func clearPredictionsIfNeeded() {
+        switch topBarState {
+        case .predicting, .enSuggestions:
+            topBarState = .idle
+            updateTopBarVisibility()
+        default:
+            break
+        }
+    }
+
+    private func clearComposingAndPredictions() {
+        clearComposing()
+        clearPredictionsIfNeeded()
+    }
+
+    // MARK: - 任意 App 复制后「翻译剪贴板」询问栏 & 多行译文面板
 
     private func observePasteboard() {
         pasteboardObserver = NotificationCenter.default.addObserver(
@@ -872,7 +1293,6 @@ final class KeyboardViewController: UIInputViewController {
     private func checkPasteboardForNewContent() {
         guard hasFullAccess else { return }
         guard composingPinyin.isEmpty, !isTranslating else { return }
-        // hasStrings 与 changeCount 不会触发 iOS 16+ 的「允许粘贴」系统弹窗
         let pb = UIPasteboard.general
         guard pb.hasStrings else { return }
         let changeCount = pb.changeCount
@@ -890,21 +1310,21 @@ final class KeyboardViewController: UIInputViewController {
         UserDefaults.standard.set(UIPasteboard.general.changeCount, forKey: Self.handledPasteboardKey)
     }
 
-    private func onClipboardPrimaryAction() {
-        switch topBarState {
-        case .clipboardPrompt:
-            translateClipboardContent()
-        case .clipboardResult(let translated):
-            textDocumentProxy.insertText(translated)
+    private func onInsertClipboardTranslation() {
+        guard let translated = clipboardResultText, !translated.isEmpty else {
             dismissClipboardBar()
-            setStatus("已填入剪贴板译文 ✓")
-        default:
-            break
+            return
         }
+        textDocumentProxy.insertText(translated)
+        dismissClipboardBar()
+        setStatus("已填入剪贴板译文 ✓")
     }
 
-    private func onClipboardSecondaryAction() {
-        guard case .clipboardResult(let translated) = topBarState else { return }
+    private func onCopyClipboardTranslation() {
+        guard let translated = clipboardResultText, !translated.isEmpty else {
+            dismissClipboardBar()
+            return
+        }
         UIPasteboard.general.string = translated
         markCurrentPasteboardHandled()
         dismissClipboardBar()
@@ -942,6 +1362,7 @@ final class KeyboardViewController: UIInputViewController {
             guard let translated = result?.text, !translated.isEmpty else {
                 self.topBarState = .idle
                 self.setStatus("剪贴板翻译失败，请检查网络")
+                self.updateTopBarVisibility()
                 return
             }
             self.clipboardResultText = translated
@@ -969,11 +1390,12 @@ final class KeyboardViewController: UIInputViewController {
     private func onSpace() {
         guard !isTranslating else { return }
 
-        // 拼音组合态下，空格优先上屏首选候选词，不计入三连空格翻译
         if !composingPinyin.isEmpty {
             commitFirstCandidateOrRaw()
             return
         }
+
+        clearPredictionsIfNeeded()
 
         spaceTaps += 1
         if spaceTaps >= 3 {
@@ -1010,7 +1432,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let line = before.components(separatedBy: "\n").last ?? before
-        let content = line.trimmingCharacters(in: .whitespaces)
+        let content = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t。.")).trimmingCharacters(in: .whitespaces)
         if content.isEmpty {
             topBarState = .idle
             setStatus("先输入内容")

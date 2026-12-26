@@ -50,11 +50,13 @@ class _TranslateScreenState extends State<TranslateScreen>
   String _dstText = '';
   bool _translating = false;
   bool _listening = false;
-  bool _pipActive = false;
+  bool _pipBusy = false;
   bool _spaceGuard = false;
 
+  bool get _pipActive => PlatformService.pipActive.value;
+
   /// 剪贴板轻探测：记录最近一次已处理的 changeCount，避免重复提示
-  int? _lastClipboardChangeCount;
+  int? _pendingClipboardChangeCount;
   bool _showClipboardPrompt = false;
 
   /// 上次翻译的错误信息；非空时译文卡显示错误而不是空白
@@ -77,12 +79,13 @@ class _TranslateScreenState extends State<TranslateScreen>
     AppSettings.defaultFromLang.addListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.addListener(_onDefaultLangChanged);
     AppSettings.pipAutoTranslate.addListener(_syncPipOptions);
+    PlatformService.pipActive.addListener(_onStoreChanged);
     widget.seed?.addListener(_applySeed);
 
     PlatformService.setPipCallbacks(
-      onState: (active) {
+      onState: (_) {
         if (!mounted) return;
-        setState(() => _pipActive = active);
+        setState(() {});
       },
       onTranslated: (src, dst, fromCode, toCode) {
         HistoryStore.add(
@@ -93,7 +96,9 @@ class _TranslateScreenState extends State<TranslateScreen>
         );
       },
     );
-    _captureInitialClipboardCount();
+    PlatformService.pipIsActive();
+    PlatformService.setClipboardCallback(_handleClipboardPeek);
+    _checkExternalClipboard();
   }
 
   @override
@@ -104,7 +109,9 @@ class _TranslateScreenState extends State<TranslateScreen>
     }
     PlatformService.clearSpeechCallbacks();
     PlatformService.clearPipCallbacks();
+    PlatformService.clearClipboardCallback();
     widget.seed?.removeListener(_applySeed);
+    PlatformService.pipActive.removeListener(_onStoreChanged);
     AppSettings.pipAutoTranslate.removeListener(_syncPipOptions);
     AppSettings.defaultFromLang.removeListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.removeListener(_onDefaultLangChanged);
@@ -118,29 +125,37 @@ class _TranslateScreenState extends State<TranslateScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkExternalClipboard();
+      Future<void>.delayed(const Duration(milliseconds: 280), () {
+        if (mounted) _checkExternalClipboard();
+      });
     }
   }
 
-  Future<void> _captureInitialClipboardCount() async {
-    final peek = await PlatformService.peekClipboard();
-    if (!mounted || peek == null) return;
-    _lastClipboardChangeCount = peek.changeCount;
+  void _handleClipboardPeek(ClipboardPeek peek) {
+    if (!mounted) return;
+    if (!AppSettings.clipboardTranslateEnabled.value) return;
+    if (!peek.hasStrings || peek.changeCount <= 0) return;
+    if (peek.changeCount == AppSettings.lastHandledClipboardCount) {
+      return;
+    }
+    _pendingClipboardChangeCount = peek.changeCount;
+    if (!_showClipboardPrompt) {
+      setState(() => _showClipboardPrompt = true);
+    }
   }
 
   Future<void> _checkExternalClipboard() async {
     if (!AppSettings.clipboardTranslateEnabled.value) return;
     final peek = await PlatformService.peekClipboard();
     if (!mounted || peek == null) return;
-    if (!peek.hasStrings) return;
-    if (_lastClipboardChangeCount != null &&
-        peek.changeCount == _lastClipboardChangeCount) {
-      return;
-    }
-    _lastClipboardChangeCount = peek.changeCount;
-    setState(() => _showClipboardPrompt = true);
+    _handleClipboardPeek(peek);
   }
 
   Future<void> _translateFromClipboard() async {
+    final handled = _pendingClipboardChangeCount;
+    if (handled != null) {
+      AppSettings.setLastHandledClipboardCount(handled);
+    }
     setState(() => _showClipboardPrompt = false);
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
@@ -160,6 +175,10 @@ class _TranslateScreenState extends State<TranslateScreen>
   }
 
   void _dismissClipboardPrompt() {
+    final handled = _pendingClipboardChangeCount;
+    if (handled != null) {
+      AppSettings.setLastHandledClipboardCount(handled);
+    }
     setState(() => _showClipboardPrompt = false);
   }
 
@@ -173,26 +192,30 @@ class _TranslateScreenState extends State<TranslateScreen>
   }
 
   Future<void> _togglePipWindow() async {
-    if (_pipActive) {
-      await PlatformService.pipStop();
-      if (mounted) {
-        setState(() => _pipActive = false);
-        _toast('已关闭悬浮翻译小窗');
+    if (_pipBusy) return;
+    setState(() => _pipBusy = true);
+    try {
+      if (_pipActive) {
+        await PlatformService.pipStop();
+        if (mounted) {
+          _toast('已关闭悬浮翻译小窗');
+        }
+        return;
       }
-      return;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final res = await PlatformService.pipStart(
+        isDark: isDark,
+        autoTranslate: AppSettings.pipAutoTranslate.value,
+      );
+      if (!mounted) return;
+      if (!res.ok) {
+        _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
+        return;
+      }
+      _toast('悬浮翻译小窗已开启，可切到任意 App 复制后点 ▶ 翻译');
+    } finally {
+      if (mounted) setState(() => _pipBusy = false);
     }
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final res = await PlatformService.pipStart(
-      isDark: isDark,
-      autoTranslate: AppSettings.pipAutoTranslate.value,
-    );
-    if (!mounted) return;
-    if (!res.ok) {
-      _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
-      return;
-    }
-    setState(() => _pipActive = true);
-    _toast('悬浮翻译小窗已开启，可切到任意 App 复制后点 ▶ 翻译');
   }
 
   TranslateSeed? _lastSeed;
@@ -430,7 +453,7 @@ class _TranslateScreenState extends State<TranslateScreen>
     // 同步自身复制后的 changeCount，避免回到页面时把自己刚复制的内容当成外部剪贴板提醒
     final peek = await PlatformService.peekClipboard();
     if (peek != null) {
-      _lastClipboardChangeCount = peek.changeCount;
+      AppSettings.setLastHandledClipboardCount(peek.changeCount);
     }
     _toast('已复制');
   }

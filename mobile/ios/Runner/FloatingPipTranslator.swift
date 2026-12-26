@@ -35,6 +35,7 @@ final class FloatingPipTranslator: NSObject {
     private var possibleObservation: NSKeyValueObservation?
     private var pollTimer: Timer?
     private var pasteboardObserver: NSObjectProtocol?
+    private var silentKeepAlivePlayer: AVAudioPlayer?
 
     private var isDark = true
     private var autoTranslate = false
@@ -46,7 +47,11 @@ final class FloatingPipTranslator: NSObject {
     private var currentPageIndex = 0
     private var currentFontSize: CGFloat = 24
     private var translateSeq = 0
+    private var startAttemptId = 0
+    private var isHostWarm = false
     private var pendingStartCompletion: (([String: Any]) -> Void)?
+    private var startTimeoutWorkItem: DispatchWorkItem?
+    private var startRetryWorkItem: DispatchWorkItem?
 
     private static let netSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -87,6 +92,9 @@ final class FloatingPipTranslator: NSObject {
                 return
             }
 
+            // 取消上一次未完成的启动尝试
+            self.cancelPendingStart(notifyError: nil)
+
             do {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
@@ -99,7 +107,10 @@ final class FloatingPipTranslator: NSObject {
                 return
             }
 
-            self.setupControllerIfNeeded()
+            // 先启动静音保活播放，让 iOS Pegasus 明确识别当前存在活跃播放会话
+            self.startSilentKeepAlive()
+
+            let wasWarm = self.setupControllerIfNeeded()
             self.lastSeenChangeCount = UIPasteboard.general.changeCount
             self.currentTitle = "Manggo 悬浮翻译"
             self.currentSubtitle = autoTranslate ? "自动模式：复制后自动翻译" : "询问模式：复制后点小窗 ▶ 翻译"
@@ -107,6 +118,7 @@ final class FloatingPipTranslator: NSObject {
             self.renderCurrentFrame()
 
             guard let pip = self.pipController else {
+                self.stopSilentKeepAlive()
                 completion([
                     "ok": false,
                     "error": "画中画控制器初始化失败",
@@ -114,43 +126,110 @@ final class FloatingPipTranslator: NSObject {
                 return
             }
 
-            if pip.isPictureInPicturePossible {
-                pip.startPictureInPicture()
-                completion(["ok": true, "active": true])
-                return
-            }
-
+            self.startAttemptId += 1
+            let attemptId = self.startAttemptId
             self.pendingStartCompletion = completion
-            self.possibleObservation?.invalidate()
-            self.possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
-                DispatchQueue.main.async {
-                    guard let self = self, ctrl.isPictureInPicturePossible else { return }
-                    self.possibleObservation?.invalidate()
-                    self.possibleObservation = nil
-                    let cb = self.pendingStartCompletion
-                    self.pendingStartCompletion = nil
-                    self.renderCurrentFrame()
-                    ctrl.startPictureInPicture()
-                    cb?(["ok": true, "active": true])
-                }
-            }
 
-            // 兜底：若 1.2 秒内仍未变为 possible，尝试直接启动并反馈结果
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                guard let self = self, let cb = self.pendingStartCompletion else { return }
+            // 2.8 秒真实启动超时兜底：只有收到 DidStartPictureInPicture 才算成功
+            let timeoutItem = DispatchWorkItem { [weak self] in
+                guard let self = self, self.startAttemptId == attemptId else { return }
+                guard let cb = self.pendingStartCompletion else { return }
+                if self.isActive {
+                    self.pendingStartCompletion = nil
+                    cb(["ok": true, "active": true])
+                    return
+                }
                 self.pendingStartCompletion = nil
                 self.possibleObservation?.invalidate()
                 self.possibleObservation = nil
-                if let ctrl = self.pipController, ctrl.isPictureInPicturePossible {
-                    self.renderCurrentFrame()
-                    ctrl.startPictureInPicture()
-                    cb(["ok": true, "active": true])
-                } else {
-                    cb([
-                        "ok": false,
-                        "error": "系统尚未允许开启画中画，请检查「设置 → 通用 → 画中画」是否已打开",
-                    ])
+                self.startRetryWorkItem?.cancel()
+                self.startRetryWorkItem = nil
+                self.stopMonitoringClipboard()
+                self.cleanupHost()
+                self.onStateChanged?(false)
+                cb([
+                    "ok": false,
+                    "error": "系统未弹出画中画，请检查「设置 → 通用 → 画中画」已开启后重试",
+                ])
+            }
+            self.startTimeoutWorkItem = timeoutItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: timeoutItem)
+
+            let triggerPipStart: () -> Void = { [weak self] in
+                guard let self = self,
+                      self.startAttemptId == attemptId,
+                      self.pendingStartCompletion != nil,
+                      let ctrl = self.pipController else { return }
+                if ctrl.isPictureInPictureActive {
+                    self.resolvePendingStartSuccess()
+                    return
                 }
+                // 再送一帧新鲜画面，确保 AVSampleBufferDisplayLayer 已提交到渲染管线
+                self.renderCurrentFrame()
+                ctrl.startPictureInPicture()
+
+                // 0.55 秒后若系统尚未真正进入画中画，自动补发一次重试
+                self.startRetryWorkItem?.cancel()
+                let retryItem = DispatchWorkItem { [weak self] in
+                    guard let self = self,
+                          self.startAttemptId == attemptId,
+                          self.pendingStartCompletion != nil,
+                          let retryCtrl = self.pipController,
+                          !retryCtrl.isPictureInPictureActive else { return }
+                    self.renderCurrentFrame()
+                    retryCtrl.startPictureInPicture()
+                }
+                self.startRetryWorkItem = retryItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: retryItem)
+            }
+
+            // 冷启动宿主层时先给渲染管线 0.16s 预热提交首帧，避免首次点击被 Pegasus 静默丢弃
+            let settleDelay: TimeInterval = wasWarm ? 0.04 : 0.16
+            if pip.isPictureInPicturePossible {
+                DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: triggerPipStart)
+                return
+            }
+
+            self.possibleObservation?.invalidate()
+            self.possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          self.startAttemptId == attemptId,
+                          ctrl.isPictureInPicturePossible else { return }
+                    self.possibleObservation?.invalidate()
+                    self.possibleObservation = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: triggerPipStart)
+                }
+            }
+        }
+    }
+
+    private func resolvePendingStartSuccess() {
+        startTimeoutWorkItem?.cancel()
+        startTimeoutWorkItem = nil
+        startRetryWorkItem?.cancel()
+        startRetryWorkItem = nil
+        possibleObservation?.invalidate()
+        possibleObservation = nil
+        if let cb = pendingStartCompletion {
+            pendingStartCompletion = nil
+            cb(["ok": true, "active": true])
+        }
+    }
+
+    private func cancelPendingStart(notifyError: String?) {
+        startTimeoutWorkItem?.cancel()
+        startTimeoutWorkItem = nil
+        startRetryWorkItem?.cancel()
+        startRetryWorkItem = nil
+        possibleObservation?.invalidate()
+        possibleObservation = nil
+        if let cb = pendingStartCompletion {
+            pendingStartCompletion = nil
+            if let err = notifyError {
+                cb(["ok": false, "error": err])
+            } else {
+                cb(["ok": false, "error": "已取消启动画中画"])
             }
         }
     }
@@ -158,6 +237,8 @@ final class FloatingPipTranslator: NSObject {
     func stop() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            self.startAttemptId += 1
+            self.cancelPendingStart(notifyError: nil)
             self.stopMonitoringClipboard()
             if self.pipController?.isPictureInPictureActive == true {
                 self.pipController?.stopPictureInPicture()
@@ -199,19 +280,26 @@ final class FloatingPipTranslator: NSObject {
 
     // MARK: - 控制器装配
 
-    private func setupControllerIfNeeded() {
-        if pipController != nil, hostView?.superview != nil {
-            return
+    @discardableResult
+    private func setupControllerIfNeeded() -> Bool {
+        guard let window = activeKeyWindow() else { return false }
+        if pipController != nil, let existingHost = hostView, existingHost.window === window {
+            return isHostWarm
         }
         cleanupHost()
 
-        guard let window = activeKeyWindow() else { return }
-        let host = SampleBufferHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
-        host.alpha = 0.01
+        // 放到不透明 Flutter 根视图下方（at: 0）且保持 alpha = 1.0：
+        // 对用户完全不可见，但对 iOS 16–18 Pegasus 属于完全合法的可见视频宿主，不再被静默拒绝。
+        let host = SampleBufferHostView(frame: CGRect(x: 16, y: 80, width: 320, height: 160))
+        host.alpha = 1.0
+        host.isHidden = false
+        host.backgroundColor = .clear
         host.isUserInteractionEnabled = false
         host.displayLayer.videoGravity = .resizeAspect
-        window.addSubview(host)
+        window.insertSubview(host, at: 0)
+        window.layoutIfNeeded()
         self.hostView = host
+        self.isHostWarm = false
 
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: host.displayLayer,
@@ -221,6 +309,7 @@ final class FloatingPipTranslator: NSObject {
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         self.pipController = controller
+        return false
     }
 
     private func cleanupHost() {
@@ -229,6 +318,7 @@ final class FloatingPipTranslator: NSObject {
         pipController = nil
         hostView?.removeFromSuperview()
         hostView = nil
+        isHostWarm = false
     }
 
     private func activeKeyWindow() -> UIWindow? {
@@ -246,6 +336,7 @@ final class FloatingPipTranslator: NSObject {
 
     private func startMonitoringClipboard() {
         stopMonitoringClipboard()
+        startSilentKeepAlive()
         pasteboardObserver = NotificationCenter.default.addObserver(
             forName: UIPasteboard.changedNotification,
             object: nil,
@@ -253,18 +344,66 @@ final class FloatingPipTranslator: NSObject {
         ) { [weak self] _ in
             self?.checkClipboardChange()
         }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkClipboardChange()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     private func stopMonitoringClipboard() {
         pollTimer?.invalidate()
         pollTimer = nil
+        stopSilentKeepAlive()
         if let obs = pasteboardObserver {
             NotificationCenter.default.removeObserver(obs)
             pasteboardObserver = nil
         }
+    }
+
+    /// 仅在画中画悬浮窗激活期间播放内存 0 音量静音 WAV 循环，
+    /// 让 iOS 在后台保持画中画 RunLoop 活跃，从而实时感知其他 App 的剪贴板复制。
+    private func startSilentKeepAlive() {
+        if silentKeepAlivePlayer?.isPlaying == true { return }
+        guard let wav = Self.makeSilentWavData(),
+              let player = try? AVAudioPlayer(data: wav) else { return }
+        player.volume = 0.0
+        player.numberOfLoops = -1
+        player.prepareToPlay()
+        player.play()
+        silentKeepAlivePlayer = player
+    }
+
+    private func stopSilentKeepAlive() {
+        silentKeepAlivePlayer?.stop()
+        silentKeepAlivePlayer = nil
+    }
+
+    private static func makeSilentWavData() -> Data? {
+        let sampleRate: UInt32 = 8000
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let dataSize: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
+        let chunkSize: UInt32 = 36 + dataSize
+        let byteRate: UInt32 = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = numChannels * (bitsPerSample / 8)
+
+        var data = Data(capacity: Int(44 + dataSize))
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        withUnsafeBytes(of: chunkSize.littleEndian) { data.append(contentsOf: $0) }
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        withUnsafeBytes(of: UInt32(16).littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { data.append(contentsOf: $0) } // PCM
+        withUnsafeBytes(of: numChannels.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: sampleRate.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: byteRate.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: blockAlign.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: bitsPerSample.littleEndian) { data.append(contentsOf: $0) }
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        withUnsafeBytes(of: dataSize.littleEndian) { data.append(contentsOf: $0) }
+        data.append(Data(count: Int(dataSize)))
+        return data
     }
 
     private func checkClipboardChange() {
@@ -436,9 +575,6 @@ final class FloatingPipTranslator: NSObject {
 
     private func renderCurrentFrame() {
         guard let layer = hostView?.displayLayer else { return }
-        if layer.status == .failed {
-            layer.flush()
-        }
         if currentPages.isEmpty {
             setBodyText(currentBody)
         }
@@ -459,8 +595,20 @@ final class FloatingPipTranslator: NSObject {
             isDark: isDark
         ) else { return }
 
-        layer.flush()
-        layer.enqueue(sampleBuffer)
+        if #available(iOS 17.0, *) {
+            let renderer = layer.sampleBufferRenderer
+            if renderer.status == .failed {
+                renderer.flush()
+            }
+            renderer.flush()
+            renderer.enqueue(sampleBuffer)
+        } else {
+            if layer.status == .failed {
+                layer.flush()
+            }
+            layer.flush()
+            layer.enqueue(sampleBuffer)
+        }
         pipController?.invalidatePlaybackState()
     }
 
@@ -699,8 +847,10 @@ extension FloatingPipTranslator: AVPictureInPictureControllerDelegate,
     func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        isHostWarm = true
         startMonitoringClipboard()
         renderCurrentFrame()
+        resolvePendingStartSuccess()
         onStateChanged?(true)
     }
 
@@ -717,6 +867,8 @@ extension FloatingPipTranslator: AVPictureInPictureControllerDelegate,
         failedToStartPictureInPictureWithError error: Error
     ) {
         stopMonitoringClipboard()
+        cleanupHost()
+        cancelPendingStart(notifyError: "启动画中画失败：\(error.localizedDescription)")
         onStateChanged?(false)
     }
 

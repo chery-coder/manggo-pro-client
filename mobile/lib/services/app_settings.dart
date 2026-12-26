@@ -23,6 +23,9 @@ class AppSettings {
   static final ValueNotifier<bool> pipAutoTranslate =
       ValueNotifier<bool>(false);
 
+  /// 已处理/忽略过的剪贴板 changeCount（跨冷启动持久化，避免外部复制后再打开 App 被吞掉）
+  static int lastHandledClipboardCount = -1;
+
   /// 默认翻译语言对
   static final ValueNotifier<Language> defaultFromLang =
       ValueNotifier<Language>(Language.zh);
@@ -50,6 +53,11 @@ class AppSettings {
     final pipAutoRaw = map['pipAutoTranslate'];
     if (pipAutoRaw is bool) {
       pipAutoTranslate.value = pipAutoRaw;
+    }
+
+    final clipCountRaw = map['lastHandledClipboardCount'];
+    if (clipCountRaw is int) {
+      lastHandledClipboardCount = clipCountRaw;
     }
 
     final fromCode = map['defaultFromLang'] as String?;
@@ -87,6 +95,12 @@ class AppSettings {
     _persist();
   }
 
+  static void setLastHandledClipboardCount(int count) {
+    if (lastHandledClipboardCount == count) return;
+    lastHandledClipboardCount = count;
+    _persist();
+  }
+
   static void setDefaultLanguages(Language from, Language to) {
     defaultFromLang.value = from;
     defaultToLang.value = to;
@@ -98,6 +112,7 @@ class AppSettings {
     speechEnabled.value = true;
     clipboardTranslateEnabled.value = true;
     pipAutoTranslate.value = false;
+    lastHandledClipboardCount = -1;
     defaultFromLang.value = Language.zh;
     defaultToLang.value = Language.en;
   }
@@ -108,6 +123,7 @@ class AppSettings {
       'speechEnabled': speechEnabled.value,
       'clipboardTranslateEnabled': clipboardTranslateEnabled.value,
       'pipAutoTranslate': pipAutoTranslate.value,
+      'lastHandledClipboardCount': lastHandledClipboardCount,
       'defaultFromLang': defaultFromLang.value.code,
       'defaultToLang': defaultToLang.value.code,
     });

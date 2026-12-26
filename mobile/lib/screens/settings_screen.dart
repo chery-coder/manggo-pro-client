@@ -28,6 +28,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _verCode = 0;
   String _verName = '';
   bool _checkingUpdate = false;
+  bool _pipBusy = false;
   bool? _iosKeyboardEnabled;
 
   @override
@@ -38,6 +39,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     AppSettings.pipAutoTranslate.addListener(_onSettingsChanged);
     AppSettings.defaultFromLang.addListener(_onSettingsChanged);
     AppSettings.defaultToLang.addListener(_onSettingsChanged);
+    PlatformService.pipActive.addListener(_onSettingsChanged);
+    PlatformService.pipIsActive();
 
     PlatformService.appVersion().then((v) {
       if (v == null || !mounted) return;
@@ -59,6 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     AppSettings.pipAutoTranslate.removeListener(_onSettingsChanged);
     AppSettings.defaultFromLang.removeListener(_onSettingsChanged);
     AppSettings.defaultToLang.removeListener(_onSettingsChanged);
+    PlatformService.pipActive.removeListener(_onSettingsChanged);
     super.dispose();
   }
 
@@ -143,26 +147,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _startFloatingPip() async {
-    final active = await PlatformService.pipIsActive();
-    if (active) {
-      await PlatformService.pipStop();
-      if (mounted) _toast('已关闭画中画悬浮翻译小窗');
-      return;
-    }
-    if (!mounted) return;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final res = await PlatformService.pipStart(
-      isDark: isDark,
-      autoTranslate: AppSettings.pipAutoTranslate.value,
-    );
-    if (!mounted) return;
-    if (!res.ok) {
-      _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
-    } else {
-      _toast('悬浮翻译小窗已启动，可切到任意 App 复制后点 ▶ 翻译');
+  Future<void> _setFloatingPipEnabled(bool enable) async {
+    if (_pipBusy) return;
+    setState(() => _pipBusy = true);
+    try {
+      if (!enable) {
+        await PlatformService.pipStop();
+        if (mounted) _toast('已关闭画中画悬浮翻译小窗');
+        return;
+      }
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final res = await PlatformService.pipStart(
+        isDark: isDark,
+        autoTranslate: AppSettings.pipAutoTranslate.value,
+      );
+      if (!mounted) return;
+      if (!res.ok) {
+        _toast(res.error ?? '当前设备暂不支持画中画悬浮窗');
+      } else {
+        _toast('悬浮翻译小窗已开启，可切到任意 App 复制后点 ▶ 翻译');
+      }
+    } finally {
+      if (mounted) setState(() => _pipBusy = false);
     }
   }
+
+  Future<void> _toggleFloatingPip() =>
+      _setFloatingPipEnabled(!PlatformService.pipActive.value);
 
   /// 选择默认翻译语言：先选源语言再选目标语言
   Future<void> _pickDefaultLanguages() async {
@@ -339,10 +350,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final to = AppSettings.defaultToLang.value;
 
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final pipOn = PlatformService.pipActive.value;
     final pipTitle = isAndroid ? '全局悬浮翻译小窗' : '画中画悬浮翻译小窗';
-    final pipSubtitle = isAndroid
-        ? '常驻任意 App 上方自由拖拽，支持滚动查看完整译文与剪贴板翻译'
-        : '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译';
+    final pipSubtitle = _pipBusy
+        ? '正在唤起系统画中画悬浮窗…'
+        : (pipOn
+            ? '已开启 · 可切到任意 App 复制文本后点 ▶ 翻译'
+            : (isAndroid
+                ? '常驻任意 App 上方自由拖拽，支持滚动查看完整译文与剪贴板翻译'
+                : '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译'));
     final imeSubtitle = defaultTargetPlatform == TargetPlatform.iOS
         ? (_iosKeyboardEnabled == true
             ? '已开启 · 任意 App 切到 Manggo 键盘连按三次空格翻译'
@@ -420,9 +436,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _row(
                   title: pipTitle,
                   subtitle: pipSubtitle,
-                  trailing: const Icon(Icons.picture_in_picture_alt_rounded,
-                      color: Manggo.primary),
-                  onTap: _startFloatingPip,
+                  trailing: _pipBusy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Manggo.primary),
+                        )
+                      : Switch(
+                          value: pipOn,
+                          activeThumbColor: Manggo.primary,
+                          onChanged: _setFloatingPipEnabled,
+                        ),
+                  onTap: _pipBusy ? null : _toggleFloatingPip,
                 ),
                 _row(
                   title: '剪贴板复制询问翻译',
