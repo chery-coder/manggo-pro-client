@@ -86,7 +86,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-unsigned:
     name: Unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 50
     outputs:
       version_name: ${{ steps.ver.outputs.version_name }}
@@ -315,7 +315,7 @@ jobs:
     if: >-
       needs.detect-signing.outputs.enabled == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.export_method != 'unsigned')
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
