@@ -143,13 +143,21 @@ final class KeyboardViewController: UIInputViewController {
     private var idleStatusLabel: UILabel!
     private var quickPunctButtons: [UIButton] = []
 
-    // 双行候选区：上行=输入字母记录/清空，下行=全宽滑动候选条
+    // 双行候选区：上行=输入字母记录/清空，下行=全宽滑动候选条 + 展开全部候选网格按钮
     private var candidatePanelView: UIStackView!
     private var inputTrailRow: UIStackView!
     private var inputTrailLabel: UILabel!
     private var inputTrailClearBtn: UIButton!
+    private var candidateBarRow: UIStackView!
     private var candidateScrollView: UIScrollView!
     private var candidateStackView: UIStackView!
+    private var candidateExpandBtn: UIButton!
+
+    // 候选词展开网格面板（点 ⌄ 展开全部同音词与单字，避免单行横向滑动找词太慢）
+    private var isCandidateGridExpanded = false
+    private var candidateGridOverlay: UIView!
+    private var candidateGridScrollView: UIScrollView!
+    private var candidateGridRowsStack: UIStackView!
 
     // 剪贴板单行询问条
     private var clipboardBarView: UIStackView!
@@ -210,6 +218,7 @@ final class KeyboardViewController: UIInputViewController {
         applyTheme()
         refreshModeUI()
         disableScrollEdgeEffects(on: candidateScrollView)
+        disableScrollEdgeEffects(on: candidateGridScrollView)
         disableScrollEdgeEffects(on: clipboardResultTextView)
         checkPasteboardForNewContent()
     }
@@ -217,6 +226,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         disableScrollEdgeEffects(on: candidateScrollView)
+        disableScrollEdgeEffects(on: candidateGridScrollView)
         disableScrollEdgeEffects(on: clipboardResultTextView)
         checkPasteboardForNewContent()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -288,6 +298,7 @@ final class KeyboardViewController: UIInputViewController {
 
         addFunctionRow(root)
 
+        buildCandidateGridOverlay()
         buildClipboardResultOverlay()
         buildKeyPopupView()
     }
@@ -383,6 +394,13 @@ final class KeyboardViewController: UIInputViewController {
         inputTrailRow.addArrangedSubview(inputTrailClearBtn)
         candidatePanelView.addArrangedSubview(inputTrailRow)
 
+        candidateBarRow = UIStackView()
+        candidateBarRow.axis = .horizontal
+        candidateBarRow.alignment = .center
+        candidateBarRow.spacing = 4
+        candidateBarRow.translatesAutoresizingMaskIntoConstraints = false
+        candidateBarRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
         candidateScrollView = UIScrollView()
         candidateScrollView.showsHorizontalScrollIndicator = false
         candidateScrollView.showsVerticalScrollIndicator = false
@@ -393,8 +411,27 @@ final class KeyboardViewController: UIInputViewController {
         candidateScrollView.clipsToBounds = true
         candidateScrollView.translatesAutoresizingMaskIntoConstraints = false
         candidateScrollView.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        candidateScrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        candidateScrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         disableScrollEdgeEffects(on: candidateScrollView)
-        candidatePanelView.addArrangedSubview(candidateScrollView)
+        candidateBarRow.addArrangedSubview(candidateScrollView)
+
+        candidateExpandBtn = UIButton(type: .system)
+        candidateExpandBtn.setTitle("⌄", for: .normal)
+        candidateExpandBtn.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        candidateExpandBtn.layer.cornerRadius = 7
+        candidateExpandBtn.translatesAutoresizingMaskIntoConstraints = false
+        candidateExpandBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        candidateExpandBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        candidateExpandBtn.setContentHuggingPriority(.required, for: .horizontal)
+        candidateExpandBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        candidateExpandBtn.addAction(UIAction { [weak self] _ in
+            UIDevice.current.playInputClick()
+            self?.toggleCandidateGrid()
+        }, for: .touchUpInside)
+        candidateBarRow.addArrangedSubview(candidateExpandBtn)
+
+        candidatePanelView.addArrangedSubview(candidateBarRow)
 
         candidateStackView = UIStackView()
         candidateStackView.axis = .horizontal
@@ -444,6 +481,67 @@ final class KeyboardViewController: UIInputViewController {
         clipboardBarView.addArrangedSubview(clipboardCloseBtn)
 
         parent.addArrangedSubview(topBarContainer)
+    }
+
+    /// 候选词展开网格面板：点顶部栏右侧 ⌄ 时覆盖按键区，分行纵向滚动展示全部同音词与单字。
+    private func buildCandidateGridOverlay() {
+        candidateGridOverlay = UIView()
+        candidateGridOverlay.translatesAutoresizingMaskIntoConstraints = false
+        candidateGridOverlay.isHidden = true
+        candidateGridOverlay.clipsToBounds = true
+        view.addSubview(candidateGridOverlay)
+
+        NSLayoutConstraint.activate([
+            candidateGridOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            candidateGridOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            candidateGridOverlay.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor, constant: 1),
+            candidateGridOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        candidateGridScrollView = UIScrollView()
+        candidateGridScrollView.showsVerticalScrollIndicator = true
+        candidateGridScrollView.showsHorizontalScrollIndicator = false
+        candidateGridScrollView.alwaysBounceVertical = true
+        candidateGridScrollView.translatesAutoresizingMaskIntoConstraints = false
+        disableScrollEdgeEffects(on: candidateGridScrollView)
+        candidateGridOverlay.addSubview(candidateGridScrollView)
+
+        NSLayoutConstraint.activate([
+            candidateGridScrollView.leadingAnchor.constraint(equalTo: candidateGridOverlay.leadingAnchor, constant: 6),
+            candidateGridScrollView.trailingAnchor.constraint(equalTo: candidateGridOverlay.trailingAnchor, constant: -6),
+            candidateGridScrollView.topAnchor.constraint(equalTo: candidateGridOverlay.topAnchor, constant: 4),
+            candidateGridScrollView.bottomAnchor.constraint(equalTo: candidateGridOverlay.bottomAnchor, constant: -4),
+        ])
+
+        candidateGridRowsStack = UIStackView()
+        candidateGridRowsStack.axis = .vertical
+        candidateGridRowsStack.alignment = .fill
+        candidateGridRowsStack.spacing = 6
+        candidateGridRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        candidateGridScrollView.addSubview(candidateGridRowsStack)
+
+        NSLayoutConstraint.activate([
+            candidateGridRowsStack.leadingAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.leadingAnchor),
+            candidateGridRowsStack.trailingAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.trailingAnchor),
+            candidateGridRowsStack.topAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.topAnchor),
+            candidateGridRowsStack.bottomAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.bottomAnchor),
+            candidateGridRowsStack.widthAnchor.constraint(equalTo: candidateGridScrollView.frameLayoutGuide.widthAnchor),
+        ])
+    }
+
+    private func toggleCandidateGrid() {
+        setCandidateGridExpanded(!isCandidateGridExpanded)
+    }
+
+    private func setCandidateGridExpanded(_ expanded: Bool) {
+        isCandidateGridExpanded = expanded
+        candidateExpandBtn?.setTitle(expanded ? "⌃" : "⌄", for: .normal)
+        candidateGridOverlay?.isHidden = !expanded
+        if expanded {
+            disableScrollEdgeEffects(on: candidateGridScrollView)
+            rebuildCandidateGrid()
+            view.bringSubviewToFront(candidateGridOverlay)
+        }
     }
 
     /// 剪贴板翻译多行可滚动译文面板：点击「翻译」后展开，完整展示长段译文不截断。
@@ -808,6 +906,9 @@ final class KeyboardViewController: UIInputViewController {
         idleStatusLabel?.textColor = theme.secondaryLabel
         inputTrailLabel?.textColor = theme.accentLabel
         inputTrailClearBtn?.setTitleColor(theme.secondaryLabel, for: .normal)
+        candidateExpandBtn?.backgroundColor = theme.pillBackground
+        candidateExpandBtn?.setTitleColor(theme.label, for: .normal)
+        candidateGridOverlay?.backgroundColor = theme.background
         clipboardPromptLabel?.textColor = theme.label
 
         clipboardResultOverlay?.backgroundColor = theme.panelBackground
@@ -857,6 +958,7 @@ final class KeyboardViewController: UIInputViewController {
 
         switch topBarState {
         case .idle:
+            setCandidateGridExpanded(false)
             idleRowView.isHidden = false
             idleStatusLabel.text = statusMessage
         case .composing:
@@ -864,27 +966,33 @@ final class KeyboardViewController: UIInputViewController {
             disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "拼音: " + PinyinEngine.shared.segmentedPreview(composingPinyin)
             inputTrailClearBtn.isHidden = false
-        case .predicting:
+            candidateExpandBtn.isHidden = currentCandidates.isEmpty
+        case .predicting(let words):
             candidatePanelView.isHidden = false
             disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "语义联想推荐"
             inputTrailClearBtn.isHidden = false
-        case .enSuggestions(let word, _):
+            candidateExpandBtn.isHidden = words.isEmpty
+        case .enSuggestions(let word, let items):
             candidatePanelView.isHidden = false
             disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "输入: \"\(word)\"（点击纠错/补全）"
             inputTrailClearBtn.isHidden = false
+            candidateExpandBtn.isHidden = items.isEmpty
         case .clipboardPrompt:
+            setCandidateGridExpanded(false)
             clipboardBarView.isHidden = false
             clipboardPromptLabel.text = "📋 检测到剪贴板有新内容"
             clipboardPrimaryBtn.setTitle("翻译", for: .normal)
             clipboardPrimaryBtn.isEnabled = true
         case .clipboardTranslating:
+            setCandidateGridExpanded(false)
             clipboardBarView.isHidden = false
             clipboardPromptLabel.text = "📋 正在翻译剪贴板…"
             clipboardPrimaryBtn.setTitle("…", for: .normal)
             clipboardPrimaryBtn.isEnabled = false
         case .clipboardResult(let translated):
+            setCandidateGridExpanded(false)
             idleRowView.isHidden = false
             idleStatusLabel.text = "已译出剪贴板内容"
             clipboardResultTextView.text = translated
@@ -934,6 +1042,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func onLetter(_ letter: String) {
         spaceTaps = 0
+        setCandidateGridExpanded(false)
         resetStatusIfIdle()
         if case .clipboardResult = topBarState {
             dismissClipboardBar()
@@ -1183,6 +1292,95 @@ final class KeyboardViewController: UIInputViewController {
             break
         }
         candidateScrollView?.setContentOffset(.zero, animated: false)
+        if isCandidateGridExpanded {
+            rebuildCandidateGrid()
+        }
+    }
+
+    private func rebuildCandidateGrid() {
+        guard let rowsStack = candidateGridRowsStack else { return }
+        for v in rowsStack.arrangedSubviews {
+            rowsStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        let theme = activeTheme
+
+        var items: [(title: String, action: () -> Void)] = []
+        switch topBarState {
+        case .composing:
+            for cand in currentCandidates {
+                items.append((cand.text, { [weak self] in
+                    self?.setCandidateGridExpanded(false)
+                    self?.selectCandidate(cand)
+                }))
+            }
+        case .predicting(let words):
+            for word in words {
+                items.append((word, { [weak self] in
+                    self?.setCandidateGridExpanded(false)
+                    self?.selectPredictedWord(word)
+                }))
+            }
+        case .enSuggestions(let word, let list):
+            for item in list {
+                items.append((item, { [weak self] in
+                    self?.setCandidateGridExpanded(false)
+                    self?.applyEnglishSuggestion(item, originalWord: word)
+                }))
+            }
+        default:
+            break
+        }
+
+        guard !items.isEmpty else { return }
+
+        let availableWidth = max(280, (view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width) - 12)
+        let spacing: CGFloat = 6
+        let font = UIFont.systemFont(ofSize: 16, weight: .regular)
+
+        var currentRow = UIStackView()
+        currentRow.axis = .horizontal
+        currentRow.alignment = .fill
+        currentRow.spacing = spacing
+        var usedWidth: CGFloat = 0
+
+        func flushRow() {
+            guard !currentRow.arrangedSubviews.isEmpty else { return }
+            let spacer = UIView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            currentRow.addArrangedSubview(spacer)
+            rowsStack.addArrangedSubview(currentRow)
+            currentRow = UIStackView()
+            currentRow.axis = .horizontal
+            currentRow.alignment = .fill
+            currentRow.spacing = spacing
+            usedWidth = 0
+        }
+
+        for (idx, item) in items.enumerated() {
+            let textW = ceil((item.title as NSString).size(withAttributes: [.font: font]).width)
+            let pillW = max(44, textW + 22)
+            if usedWidth > 0 && usedWidth + spacing + pillW > availableWidth {
+                flushRow()
+            }
+            let btn = UIButton(type: .system)
+            btn.setTitle(item.title, for: .normal)
+            btn.setTitleColor(idx == 0 ? theme.accentLabel : theme.label, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: idx == 0 ? .semibold : .regular)
+            btn.backgroundColor = theme.key
+            btn.layer.cornerRadius = 8
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.widthAnchor.constraint(equalToConstant: min(pillW, availableWidth)).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            btn.addAction(UIAction { _ in
+                UIDevice.current.playInputClick()
+                item.action()
+            }, for: .touchUpInside)
+            currentRow.addArrangedSubview(btn)
+            usedWidth += (usedWidth > 0 ? spacing : 0) + min(pillW, availableWidth)
+        }
+        flushRow()
+        candidateGridScrollView?.setContentOffset(.zero, animated: false)
     }
 
     private func makeCandidatePill(
@@ -1255,6 +1453,7 @@ final class KeyboardViewController: UIInputViewController {
         pinyinQueryToken += 1
         composingPinyin = ""
         currentCandidates = []
+        setCandidateGridExpanded(false)
         if !keepPredictions {
             if case .composing = topBarState {
                 topBarState = .idle

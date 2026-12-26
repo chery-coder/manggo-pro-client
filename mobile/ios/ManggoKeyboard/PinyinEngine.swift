@@ -61,8 +61,8 @@ final class PinyinEngine {
     // MARK: - 权重常量
 
     private enum Tune {
-        /// 多字词组相对单字路径的奖励，避免「会了」压过「快乐」
-        static let wordBonus = 2.2
+        /// 多字词组相对单字路径的奖励，避免「家着」「正见」等单字乱拼压过真实词语
+        static let wordBonus = 2.9
         /// 未输完的词组补全奖励
         static let tailWordBonus = 3.4
         static let tailWordPenalty = 0.3
@@ -71,13 +71,17 @@ final class PinyinEngine {
         /// 整句 beam 宽度
         static let beam = 18
         /// 整句备选与最优解的分数窗口
-        static let sentenceWindow = 2.4
+        static let sentenceWindow = 3.5
         /// 低置信度整句触发纠错的平均音节分阈值
         static let lowConfidenceAverage = -5.5
         /// 精确解析成立时，纠错候选相对最优解的分数门槛
         static let correctionMargin = 2.8
         /// 未输完词组补全相对前缀候选的分数门槛
         static let tailWordMargin = 1.0
+        /// 每个拼音键保留的最大同音词数（避免 shishi / zhengjian 等多同音词被截断）
+        static let maxWordsPerKey = 16
+        /// 简拼索引的最低词频门槛（控制扩展内存占用，同时避免生僻词污染二字简拼）
+        static let abbrevMinLogFreq: Float = log(80.0)
     }
 
     private struct CharEntry {
@@ -87,8 +91,12 @@ final class PinyinEngine {
 
     private struct WordEntry {
         let text: String
-        let logFreq: Double
-        let syllables: [String]
+        let logFreq: Float
+    }
+
+    private struct WordBucket {
+        let display: String
+        let entries: [WordEntry]
     }
 
     private struct Edge {
@@ -159,32 +167,33 @@ final class PinyinEngine {
         return map
     }()
 
-    private lazy var wordTable: [String: [WordEntry]] = {
-        var raw: [String: [WordEntry]] = [:]
-        raw.reserveCapacity(15000)
+    private lazy var wordTable: [String: WordBucket] = {
+        var rawDisplay: [String: String] = [:]
+        var rawEntries: [String: [WordEntry]] = [:]
+        rawDisplay.reserveCapacity(36000)
+        rawEntries.reserveCapacity(36000)
         for line in PinyinLexiconData.wordLexicon.split(separator: "\n") {
             let parts = line.split(separator: " ")
             guard parts.count >= 3 else { continue }
             let display = String(parts[0])
             let word = String(parts[1])
-            let freq = Double(parts[2]) ?? 0
-            let syllables = display.split(separator: "'").map(String.init)
-            let key = syllables.joined()
+            let freq = Float(parts[2]) ?? 0
+            let key = display.replacingOccurrences(of: "'", with: "")
             guard !key.isEmpty else { continue }
-            let entry = WordEntry(text: word, logFreq: log(max(freq, 1)), syllables: syllables)
-            raw[key, default: []].append(entry)
+            if rawDisplay[key] == nil { rawDisplay[key] = display }
+            rawEntries[key, default: []].append(WordEntry(text: word, logFreq: log(max(freq, 1))))
         }
-        var table: [String: [WordEntry]] = [:]
-        table.reserveCapacity(raw.count)
-        for (key, list) in raw {
+        var table: [String: WordBucket] = [:]
+        table.reserveCapacity(rawEntries.count)
+        for (key, list) in rawEntries {
             let sorted = list.sorted { $0.logFreq > $1.logFreq }
             var seen = Set<String>()
             var unique: [WordEntry] = []
             for entry in sorted where seen.insert(entry.text).inserted {
                 unique.append(entry)
-                if unique.count >= 4 { break }
+                if unique.count >= Tune.maxWordsPerKey { break }
             }
-            table[key] = unique
+            table[key] = WordBucket(display: rawDisplay[key] ?? key, entries: unique)
         }
         return table
     }()
@@ -202,13 +211,15 @@ final class PinyinEngine {
     /// 首字母简拼索引：nihao -> nh，zhongguo -> zg
     private lazy var abbrevTable: [String: [WordEntry]] = {
         var raw: [String: [WordEntry]] = [:]
-        for (key, entries) in wordTable {
-            for entry in entries where entry.syllables.count >= 2 {
-                var initials = ""
-                for syllable in entry.syllables {
-                    if let first = syllable.first { initials.append(first) }
-                }
-                guard initials.count >= 2, initials != key else { continue }
+        for (key, bucket) in wordTable {
+            let syllables = bucket.display.split(separator: "'")
+            guard syllables.count >= 2 else { continue }
+            var initials = ""
+            for syllable in syllables {
+                if let first = syllable.first { initials.append(first) }
+            }
+            guard initials.count >= 2, initials != key else { continue }
+            for entry in bucket.entries where entry.logFreq >= Tune.abbrevMinLogFreq {
                 raw[initials, default: []].append(entry)
             }
         }
@@ -219,7 +230,7 @@ final class PinyinEngine {
             var unique: [WordEntry] = []
             for entry in sorted where seen.insert(entry.text).inserted {
                 unique.append(entry)
-                if unique.count >= 4 { break }
+                if unique.count >= 6 { break }
             }
             table[ini] = unique
         }
@@ -352,7 +363,7 @@ final class PinyinEngine {
 
     // MARK: - 离线即时候选
 
-    func offlineCandidates(for rawInput: String, limit: Int = 24) -> [PinyinCandidate] {
+    func offlineCandidates(for rawInput: String, limit: Int = 120) -> [PinyinCandidate] {
         let s = normalize(rawInput)
         guard !s.isEmpty else {
             cachedPreviewInput = ""
@@ -390,18 +401,24 @@ final class PinyinEngine {
 
         // ---------- 情况一：存在完整、精确的解析 ----------
         if let best = exactFinals.first {
-            // 1. 整句候选（按分数窗口限制，避免候选栏被同音噪声占满）
+            // 1. 整句最优候选 + 精确匹配该整串拼音的全部同音词（不再截成 2 个）
             append(best.text, n, .sentence)
-            let extraSentenceLimit = best.syllables.count <= 2 ? 1 : 2
+            if let exactBucket = wordTable[s] {
+                for entry in exactBucket.entries {
+                    append(entry.text, n, .sentence)
+                }
+            }
+            let extraSentenceLimit = 4
             var extra = 0
             for hyp in exactFinals.dropFirst() where extra < extraSentenceLimit {
                 if best.score - hyp.score <= Tune.sentenceWindow {
+                    let before = result.count
                     append(hyp.text, n, .sentence)
-                    extra += 1
+                    if result.count > before { extra += 1 }
                 }
             }
 
-            // 2. 按词边界截断的前缀候选（今天天气很好 -> 今天天气 / 今天）
+            // 2. 按词边界截断的前缀候选（今天天气很好 -> 今天天气 / 今天，并补充该前缀同音词）
             var addedPrefix = 0
             if best.ends.count >= 2 {
                 for p in best.ends.dropLast().reversed() where addedPrefix < 3 {
@@ -409,6 +426,12 @@ final class PinyinEngine {
                         let before = result.count
                         append(prefixBest.text, p, .prefix)
                         if result.count > before { addedPrefix += 1 }
+                    }
+                    let prefixKey = String(s.prefix(p))
+                    if let prefixBucket = wordTable[prefixKey] {
+                        for entry in prefixBucket.entries.prefix(3) {
+                            append(entry.text, p, .prefix)
+                        }
                     }
                 }
             }
@@ -422,12 +445,17 @@ final class PinyinEngine {
                 }
             }
 
-            // 4. 首音节单字候选
+            // 4. 首音节单字候选：单音节输入完整展示全部同音字（不截断在 23 个），多音节展示前 36 个高频首字
             let firstSyllable = best.syllables.first ?? String(s.prefix(1))
             if let chars = charTable[firstSyllable] {
-                let singleCount = firstSyllable.count == n ? 23 : 10
-                for entry in chars.prefix(singleCount) {
-                    append(entry.char, firstSyllable.count, .singleChar)
+                if firstSyllable.count == n {
+                    for entry in chars {
+                        append(entry.char, firstSyllable.count, .singleChar)
+                    }
+                } else {
+                    for entry in chars.prefix(36) {
+                        append(entry.char, firstSyllable.count, .singleChar)
+                    }
                 }
             }
 
@@ -500,13 +528,13 @@ final class PinyinEngine {
             append(cand.text, n, .tailChar)
             if result.count > before {
                 tailCharAdded += 1
-                if tailCharAdded >= 6 { break }
+                if tailCharAdded >= 12 { break }
             }
         }
 
         // 8. 仅输入了单个声母 / 声母组合（z / zh / ch / sh）
         if !hasTailWord, n <= 2 {
-            for entry in initialLetterChars(s).prefix(10) {
+            for entry in initialLetterChars(s).prefix(24) {
                 append(entry.char, n, .initial)
             }
         }
@@ -514,7 +542,7 @@ final class PinyinEngine {
         // 9. 首音节单字
         if let p = longestPrefixPos, let firstSyllable = exactHyps[p].first?.syllables.first,
            let chars = charTable[firstSyllable] {
-            for entry in chars.prefix(10) {
+            for entry in chars.prefix(30) {
                 append(entry.char, firstSyllable.count, .singleChar)
             }
         }
@@ -526,7 +554,7 @@ final class PinyinEngine {
 
     // MARK: - 精确词格解码（beam Viterbi）
 
-    private func exactEdges(_ chars: [Character], _ i: Int, topChars: Int = 2, topWords: Int = 3) -> [Edge] {
+    private func exactEdges(_ chars: [Character], _ i: Int, topChars: Int = 2, topWords: Int = 6) -> [Edge] {
         let n = chars.count
         var edges: [Edge] = []
         // 单字边（完整合法音节）
@@ -547,10 +575,11 @@ final class PinyinEngine {
             len = 2
             while len <= maxLen {
                 let sub = String(chars[i..<(i + len)])
-                if let list = wordTable[sub] {
-                    for entry in list.prefix(topWords) {
-                        let score = entry.logFreq - logTotalWord + Tune.wordBonus
-                        edges.append(Edge(end: i + len, text: entry.text, score: score, syllables: entry.syllables))
+                if let bucket = wordTable[sub] {
+                    let syls = bucket.display.split(separator: "'").map(String.init)
+                    for entry in bucket.entries.prefix(topWords) {
+                        let score = Double(entry.logFreq) - logTotalWord + Tune.wordBonus
+                        edges.append(Edge(end: i + len, text: entry.text, score: score, syllables: syls))
                     }
                 }
                 len += 1
@@ -634,19 +663,20 @@ final class PinyinEngine {
             // 词组前缀补全：尾串必须是「不完整音节、不完整词」且长度 >= 2
             if tail.count >= 2, charTable[tail] == nil, wordTable[tail] == nil, syllablePrefixes[tail] == nil {
                 let keys = wordKeys(withPrefix: tail)
-                var comps: [(logFreq: Double, entry: WordEntry)] = []
+                var comps: [(logFreq: Float, display: String, entry: WordEntry)] = []
                 for key in keys {
-                    if let first = wordTable[key]?.first {
-                        comps.append((first.logFreq, first))
+                    if let bucket = wordTable[key], let first = bucket.entries.first {
+                        comps.append((first.logFreq, bucket.display, first))
                     }
                 }
                 comps.sort { $0.logFreq > $1.logFreq }
-                for item in comps.prefix(2) {
-                    let score = prefixBest.score + (item.logFreq - logTotalWord + Tune.tailWordBonus) - Tune.tailWordPenalty
+                for item in comps.prefix(4) {
+                    let score = prefixBest.score + (Double(item.logFreq) - logTotalWord + Tune.tailWordBonus) - Tune.tailWordPenalty
                     let text = prefixBest.text + item.entry.text
+                    let syls = item.display.split(separator: "'").map(String.init)
                     entries.append(TailCand(score: score, from: i, text: text,
                                             kind: .tailWord,
-                                            syllables: prefixBest.syllables + item.entry.syllables))
+                                            syllables: prefixBest.syllables + syls))
                 }
             }
 
@@ -733,8 +763,8 @@ final class PinyinEngine {
             while len <= maxLen {
                 let sub = String(chars[i..<(i + len)])
                 if let list = abbrevTable[sub] {
-                    for entry in list.prefix(3) {
-                        edges.append((i + len, entry, entry.logFreq - logTotalWord - 1.5))
+                    for entry in list.prefix(4) {
+                        edges.append((i + len, entry, Double(entry.logFreq) - logTotalWord - 1.5))
                     }
                 }
                 len += 1
@@ -747,12 +777,12 @@ final class PinyinEngine {
                     if let idx = hyps[edge.end].firstIndex(where: { $0.text == text }) {
                         if score > hyps[edge.end][idx].score {
                             hyps[edge.end][idx] = Hyp(score: score, text: text,
-                                                      syllables: hyp.syllables + edge.entry.syllables,
+                                                      syllables: hyp.syllables,
                                                       ends: hyp.ends + [edge.end])
                         }
                     } else {
                         hyps[edge.end].append(Hyp(score: score, text: text,
-                                                  syllables: hyp.syllables + edge.entry.syllables,
+                                                  syllables: hyp.syllables,
                                                   ends: hyp.ends + [edge.end]))
                     }
                 }
@@ -984,7 +1014,7 @@ final class PinyinEngine {
     func mergeCloudCandidates(_ cloud: [PinyinCandidate],
                               with local: [PinyinCandidate],
                               input rawInput: String,
-                              limit: Int = 24) -> [PinyinCandidate] {
+                              limit: Int = 120) -> [PinyinCandidate] {
         let n = normalize(rawInput).count
         guard n > 0 else { return local }
         var out: [PinyinCandidate] = []

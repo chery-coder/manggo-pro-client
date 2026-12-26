@@ -77,8 +77,38 @@ let sentenceCases: [(String, String)] = [
     ("womaiyibeikafei", "我买一杯咖啡"),
     ("womenyiqiquba", "我们一起去吧"),
     ("wozaina", "我在哪"),
+    ("zhengjian", "证件"),
+    ("jiaofei", "缴费"),
+    ("jiazhao", "驾照"),
+    ("zhuzhi", "住址"),
+    ("shuidianranqi", "水电燃气"),
+    ("shenfenzheng", "身份证"),
+    ("yinhangka", "银行卡"),
+    ("xinyongka", "信用卡"),
+    ("yanzhengma", "验证码"),
+    ("woyoumeiguozhuzhideshuidianranqi", "我有美国住址的水电燃气"),
 ]
 for (input, expected) in sentenceCases { checkTop(input, expected) }
+
+// 1b) 同音多词 & 单音节单字完整展示（不再硬截断在 2 个词 / 23 个单字）
+let shishiWords = Set(engine.offlineCandidates(for: "shishi").map { $0.text })
+for required in ["事实", "试试", "实施", "实时", "时事", "逝世", "史诗"] {
+    if !shishiWords.contains(required) {
+        failures += 1
+        print("FAIL shishi missing homophone: \(required) (got \(shishiWords.count) candidates)")
+    }
+}
+print("OK   shishi homophones count=\(shishiWords.count)")
+
+for (syl, ch) in [("zhi", "址"), ("jiao", "缴"), ("jia", "驾"), ("bei", "呗")] {
+    let cands = engine.offlineCandidates(for: syl)
+    if cands.contains(where: { $0.text == ch }) {
+        print("OK   single-syllable \(syl) includes \(ch) (total \(cands.count) cands)")
+    } else {
+        failures += 1
+        print("FAIL single-syllable \(syl) missing \(ch) (total \(cands.count) cands)")
+    }
+}
 
 // 2) 未输完补全（不吞字、不误删）
 for (input, expected) in [("nih", "你好"), ("jintiantianq", "今天天气"), ("jintiant", "今天"), ("jintiantianqihao", "今天天气好")] {
