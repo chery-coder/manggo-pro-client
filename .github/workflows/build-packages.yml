@@ -247,10 +247,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: ${{ inputs.macos_arm_runner != 'self-hosted' }}
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-build.txt
+      - name: Setup isolated Python 3.12 venv (self-hosted)
+        if: ${{ inputs.macos_arm_runner == 'self-hosted' }}
+        run: |
+          PY312="$(command -v python3.12 || true)"
+          if [ -z "$PY312" ] && [ -x "$HOME/.local/bin/python3.12" ]; then PY312="$HOME/.local/bin/python3.12"; fi
+          test -n "$PY312"
+          "$PY312" -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" --version
       - name: Install dependencies
         run: pip install -r requirements-build.txt
       # macOS 专属：新版 Qt 在老 Mac 上起不来（两道坎：6.12 缺
