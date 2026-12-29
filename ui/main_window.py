@@ -43,20 +43,20 @@ _WINDOW_TITLE = "Manggo Pro · 桌面翻译工作台"
 # 因此「显示」与「实际翻译目标」始终一致，不存在只改文案的假对齐。
 _LANG_LABELS = {
     "light": {
-        "src": ["自动检测 (英语)", "中文 (简体)", "英语 (English)"],
-        "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "src": ["自动检测", "中文 (简体)", "英语 (English)"],
+        "tgt": ["自动检测 (目标)", "英语 (English)", "中文 (简体)"],
         "src_index": 0,
-        "tgt_index": 2,
-        "tgt_lang": "中文",
+        "tgt_index": 0,
+        "tgt_lang": "自动",
         "src_counter": "原文 · 准备输入",
         "capsule": "● DeepSeek-V3 · 就绪",
     },
     "dark": {
-        "src": ["自动检测 (中文)", "中文 (简体)", "English"],
-        "tgt": ["自动检测 (目标)", "English", "中文 (简体)"],
+        "src": ["自动检测", "中文 (简体)", "英语 (English)"],
+        "tgt": ["自动检测 (目标)", "英语 (English)", "中文 (简体)"],
         "src_index": 0,
-        "tgt_index": 1,
-        "tgt_lang": "English",
+        "tgt_index": 0,
+        "tgt_lang": "自动",
         "src_counter": "原文 · 准备输入",
         "capsule": "● DeepSeek-V3 · 就绪",
     },
@@ -337,7 +337,7 @@ QLabel#StatusBarText {{
         l_layout.setSpacing(theme.SPACE_CTRL)
 
         h_left_tools = QHBoxLayout()
-        self.lbl_src_tag = _aux_label("原文输入 · 46 词 / 298 字符", left_panel, "WorkspaceTag")
+        self.lbl_src_tag = _aux_label("原文 · 准备输入", left_panel, "WorkspaceTag")
         h_left_tools.addWidget(self.lbl_src_tag)
         h_left_tools.addStretch(1)
 
@@ -386,7 +386,7 @@ QLabel#StatusBarText {{
         h_right_tools = QHBoxLayout()
         self.lbl_target_tag = _aux_label("译文结果 · ", right_panel, "WorkspaceTag")
         h_right_tools.addWidget(self.lbl_target_tag)
-        self.lbl_tgt_lang = _aux_label("中文", right_panel, "TgtLangGreen")
+        self.lbl_tgt_lang = _aux_label("自动", right_panel, "TgtLangGreen")
         h_right_tools.addWidget(self.lbl_tgt_lang)
         h_right_tools.addStretch(1)
         # 右栏朗读/复制按钮：实例与接线保留，使用精密矢量图标与反馈
@@ -435,6 +435,7 @@ QLabel#StatusBarText {{
         self._vocab_layout = QVBoxLayout(self._vocab_host)
         self._vocab_layout.setContentsMargins(0, 0, 0, 0)
         self._vocab_layout.setSpacing(0)
+        self._vocab_host.setVisible(False)
         r_layout.addWidget(self._vocab_host, 0)
 
         splitter.addWidget(right_panel)
@@ -477,16 +478,27 @@ QLabel#StatusBarText {{
             self.cmb_src.setItemText(index, text)
         for index, text in enumerate(labels["tgt"]):
             self.cmb_tgt.setItemText(index, text)
-        self.lbl_src_tag.setText(labels["src_counter"])
-        self.lbl_tgt_lang.setText(labels["tgt_lang"])
+        self._update_src_counter()
+        self._update_tgt_lang_label()
+
+    def _update_src_counter(self) -> None:
+        text = self.txt_source.toPlainText().strip() if hasattr(self, "txt_source") else ""
+        if text:
+            self.lbl_src_tag.setText(f"原文 · {len(text)} 字符")
+        else:
+            self.lbl_src_tag.setText("原文 · 准备输入")
+
+    def _update_tgt_lang_label(self) -> None:
+        if not hasattr(self, "cmb_tgt") or not hasattr(self, "lbl_tgt_lang"):
+            return
+        idx = self.cmb_tgt.currentIndex()
+        if idx == 0:
+            self.lbl_tgt_lang.setText("自动")
+        else:
+            self.lbl_tgt_lang.setText(self.cmb_tgt.currentText().split(" (")[0])
 
     def _setup_default_language(self) -> None:
-        """K02：把目标语言默认项对齐稿面，并记住「用户是否手动选过语言」。
-
-        只在构造后连一次 currentIndexChanged；随后设置的默认值通过
-        ``_setting_default_lang`` 屏蔽，避免被误判成用户操作。
-        ``_SRC_MAP`` / ``_TGT_MAP`` / ``do_translate`` 一字未改。
-        """
+        """将源/目标语言默认对齐为自动检测，并记住用户是否手动选过语言。"""
         self._lang_touched = False
         self._setting_default_lang = False
         self.cmb_src.currentIndexChanged.connect(self._on_lang_index_changed)
@@ -497,6 +509,7 @@ QLabel#StatusBarText {{
         """用户真的动了语言下拉才记标记；程序设置默认值时不记。"""
         if not getattr(self, "_setting_default_lang", False):
             self._lang_touched = True
+        self._update_tgt_lang_label()
 
     def _apply_default_language(self, mode: str) -> None:
         """浅色默认「中文 (简体)」(index 2 / zh-CN)，深色默认「English」(index 1 / en)。
@@ -531,23 +544,11 @@ QLabel#StatusBarText {{
         )
 
     def _apply_vocabulary(self, mode: str) -> None:
-        """重建词汇卡并把它内部的行内 QLabel 颜色同步到当前主题。
-
-        ``make_vocabulary_card`` 是 T01 的浅色构造器（行内色写死为浅色
-        token），本窗口按 mode 重设其文字色与图标色，避免深色下深字深底。
-        """
-        while self._vocab_layout.count():
-            item = self._vocab_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-
-        word, phonetic, pos, definition = _VOCAB_DATA.get(mode, _VOCAB_DATA["light"])
-        card = make_vocabulary_card(
-            word, phonetic, pos, definition, starred=True, parent=self._vocab_host
+        """不在生产窗口塞静态示例词卡；仅在取词或润色 diff 有内容时显示宿主。"""
+        has_real_content = bool(
+            getattr(self, "lbl_word_diff", None) and self.lbl_word_diff.isVisible()
         )
-        self._vocab_layout.addWidget(card)
+        self._vocab_host.setVisible(has_real_content)
 
     def on_theme_changed(self, mode: str) -> None:
         """主题切换回调：重设样式表 + 标题栏 + 稿面文案/图标 + 词汇卡 + polish。"""
@@ -621,12 +622,17 @@ QLabel#StatusBarText {{
     def _swap_lang(self):
         curr_src = self.cmb_src.currentIndex()
         curr_tgt = self.cmb_tgt.currentIndex()
-        if curr_src == 1 and curr_tgt == 1:
-            self.cmb_src.setCurrentIndex(2)
-            self.cmb_tgt.setCurrentIndex(2)
-        elif curr_src == 2 and curr_tgt == 2:
-            self.cmb_src.setCurrentIndex(1)
-            self.cmb_tgt.setCurrentIndex(1)
+        src_code = self._SRC_MAP.get(curr_src, "auto")
+        tgt_code = self._TGT_MAP.get(curr_tgt, "auto")
+        if src_code == "auto" or tgt_code == "auto":
+            return
+        src_by_code = {code: idx for idx, code in self._SRC_MAP.items()}
+        tgt_by_code = {code: idx for idx, code in self._TGT_MAP.items()}
+        new_src = src_by_code.get(tgt_code)
+        new_tgt = tgt_by_code.get(src_code)
+        if new_src is not None and new_tgt is not None:
+            self.cmb_src.setCurrentIndex(new_src)
+            self.cmb_tgt.setCurrentIndex(new_tgt)
 
     # 下拉框索引 -> 翻译器语言码（2026-10-28 review：以前 do_translate
     # 根本不读这两个框，选了等于没选）。
@@ -675,6 +681,13 @@ QLabel#StatusBarText {{
         if src_lang != "auto" and src_lang == tgt_lang:
             self.txt_target.setPlainText("源语言与目标语言相同，无需翻译。")
             return
+        if src_lang == "auto" and tgt_lang in ("zh-CN", "zh"):
+            from core.translator import is_predominantly_chinese
+            if is_predominantly_chinese(src_text):
+                self.txt_target.setPlainText(
+                    "原文为中文且目标语言也是中文；请将目标语言切换为「自动检测 (目标)」或「英语 (English)」。"
+                )
+                return
 
         # 翻译放后台线程：离线回退时主窗口不再冻住。
         from ui.translate_worker import start_translate
@@ -727,18 +740,27 @@ QLabel#StatusBarText {{
 
         # 保存到数据库（带上用户选的语言方向，不再一律写 auto/en）。
         src_lang, tgt_lang = getattr(self, "_pending_langs", ("auto", "auto"))
+        if tgt_lang == "auto":
+            from core.translator import is_predominantly_chinese
+            self.lbl_tgt_lang.setText("英语" if is_predominantly_chinese(src_text) else "中文")
         db.add_record(
             src_text, tgt_text, source_type="main_win",
             source_lang=src_lang, target_lang=tgt_lang,
         )
-        # T04：词级 diff 只写到右栏辅助标签，不改译文正文与历史链路。
-        self._show_word_diff(src_text, tgt_text)
+        # T04：词级 diff 只在开启润色模式时展示，避免普通翻译下底部冒出冗余 diff。
+        polish_on = bool(getattr(self, "btn_polish_mode", None) and self.btn_polish_mode.isChecked())
+        if polish_on:
+            self._show_word_diff(src_text, tgt_text)
+        elif hasattr(self, "lbl_word_diff"):
+            self.lbl_word_diff.setVisible(False)
+            self._vocab_host.setVisible(False)
         # 2026-11-12 用户反馈：翻译成功完成后，窗口失去焦点即自动隐藏。
         self._auto_hide_after_result = True
 
     def _on_source_edited(self) -> None:
-        """用户改写原文 = 新一轮工作开始，停用失焦自动隐藏。"""
+        """用户改写原文 = 新一轮工作开始，停用失焦自动隐藏并刷新字数。"""
         self._auto_hide_after_result = False
+        self._update_src_counter()
 
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.WindowDeactivate:
@@ -771,13 +793,19 @@ QLabel#StatusBarText {{
     def _on_word_picked(self, word: str) -> None:
         """双击取词：记住词并在右栏给出反馈，供词卡 / 取词链路使用。"""
         self._last_picked_word = (word or "").strip()
-        label = getattr(self, "lbl_word_diff", None)
-        if label is not None and self._last_picked_word:
-            label.setText(
-                f"双击取词：{self._last_picked_word}"
-                "（仅大模型通道可查看词性和例句）"
-            )
-            label.setVisible(True)
+        if not self._last_picked_word:
+            return
+        if not hasattr(self, "lbl_word_diff"):
+            self.lbl_word_diff = QLabel("", self._vocab_host)
+            self.lbl_word_diff.setWordWrap(True)
+            self.lbl_word_diff.setObjectName("FieldDesc")
+            self._vocab_layout.addWidget(self.lbl_word_diff)
+        self.lbl_word_diff.setText(
+            f"双击取词：{self._last_picked_word}"
+            "（仅大模型通道可查看词性和例句）"
+        )
+        self.lbl_word_diff.setVisible(True)
+        self._vocab_host.setVisible(True)
 
     def _show_word_diff(self, before: str, after: str) -> None:
         """词级 diff 展示：调用 core.writing_coach.word_diff，不改译文正文。"""
@@ -801,7 +829,9 @@ QLabel#StatusBarText {{
                 parts.append(safe)
         self.lbl_word_diff.setText("词级 diff：" + "".join(parts) if parts else "词级 diff：无改动")
         polish_on = bool(getattr(self, "btn_polish_mode", None) and self.btn_polish_mode.isChecked())
-        self.lbl_word_diff.setVisible(bool(diff) or polish_on)
+        show = bool(diff) or polish_on
+        self.lbl_word_diff.setVisible(show)
+        self._vocab_host.setVisible(show)
 
 
 class _WordPickTextEdit(QTextEdit):
