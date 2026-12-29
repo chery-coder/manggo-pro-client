@@ -340,10 +340,10 @@ INFO_PLIST="dist/ManggoProClient.app/Contents/Info.plist"
 note "LSMinimumSystemVersion：$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST" 2>/dev/null || echo '(未设置)')"
 note "主程序 minos：$(otool -l "$APP_BIN" 2>/dev/null | awk '/minos /{print $2; exit}' || true)"
 
-# 冒烟运行会在包内生成运行态文件（.app.pid / debug_app.log / manggo-bridge.json），
-# 必须在签名前清掉：否则被封印进 .app，把构建机的 PID/日志带给用户，运行时再写
+# 冒烟运行会在包内生成运行态文件（.app.pid / debug_app.log / manggo-bridge.json / history.sqlite3*），
+# 必须在签名前清掉：否则被封印进 .app，把构建机的 PID/日志/库带给用户，运行时再写
 # 还会让签名完整性失真。
-find dist/ManggoProClient.app \( -name ".app.pid" -o -name "debug_app.log" -o -name "manggo-bridge.json" \) -delete 2>/dev/null || true
+find dist/ManggoProClient.app \( -name ".app.pid" -o -name "debug_app.log" -o -name "manggo-bridge.json" -o -name "history.sqlite3*" \) -delete 2>/dev/null || true
 
 SIGN_B64="${MACOS_SIGN_P12_BASE64_B64:-${MACOS_SIGN_P12_BASE64:-}}"
 if [ -n "$SIGN_B64" ] && [ -n "${MACOS_SIGN_P12_PASSWORD:-}" ]; then
