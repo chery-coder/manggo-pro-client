@@ -5,6 +5,383 @@ private final class ManggoKeyboardRootView: UIView, UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
 }
 
+/// 纯自定义按钮（避免 `.system` 按钮在 iOS 26+ 触发 Liquid Glass 叠层）。
+private final class PaddedCustomButton: UIButton {
+    var horizontalPadding: CGFloat = 11
+    var verticalPadding: CGFloat = 3
+
+    override var intrinsicContentSize: CGSize {
+        guard let label = titleLabel, let text = title(for: .normal), !text.isEmpty else {
+            return super.intrinsicContentSize
+        }
+        let font = label.font ?? UIFont.systemFont(ofSize: 15)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        return CGSize(
+            width: ceil(textSize.width) + horizontalPadding * 2,
+            height: ceil(textSize.height) + verticalPadding * 2
+        )
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.65 : 1.0
+        }
+    }
+}
+
+/// 候选词栏右侧展开 / 收起箭头按钮（纯自定义矢量绘制，避免 `.system` 按钮触发 iOS 26+ 磨砂叠层）。
+private final class CandidateExpandButton: UIButton {
+    var isExpanded: Bool = false {
+        didSet {
+            accessibilityLabel = isExpanded ? "收起候选词" : "展开全部候选词"
+            setNeedsDisplay()
+        }
+    }
+    var arrowColor: UIColor = .darkGray {
+        didSet { setNeedsDisplay() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .redraw
+        accessibilityLabel = "展开全部候选词"
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        setNeedsDisplay()
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.5 : 1.0
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        let cx = bounds.midX
+        let cy = bounds.midY
+        let halfW: CGFloat = 5.5
+        let halfH: CGFloat = 3.0
+
+        let path = UIBezierPath()
+        if isExpanded {
+            path.move(to: CGPoint(x: cx - halfW, y: cy + halfH))
+            path.addLine(to: CGPoint(x: cx, y: cy - halfH))
+            path.addLine(to: CGPoint(x: cx + halfW, y: cy + halfH))
+        } else {
+            path.move(to: CGPoint(x: cx - halfW, y: cy - halfH))
+            path.addLine(to: CGPoint(x: cx, y: cy + halfH))
+            path.addLine(to: CGPoint(x: cx + halfW, y: cy - halfH))
+        }
+        path.lineWidth = 1.8
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        arrowColor.setStroke()
+        path.stroke()
+    }
+}
+
+/// 纯 UIView 横向候选词条（彻底替代 UIScrollView）：
+/// iOS 26+ Liquid Glass 会对键盘扩展顶部的 UIScrollView 强制注入磨砂边缘遮挡（scroll pocket / edge effect），
+/// 改用纯 UIView + UIPanGestureRecognizer + 自定义按钮实现横向滑动与惯性滚动，从根源消除磨砂遮挡。
+private final class CandidateStripView: UIView {
+    struct Item {
+        let title: String
+        let action: () -> Void
+    }
+
+    struct Style {
+        let textColor: UIColor
+        let accentColor: UIColor
+        let firstPillColor: UIColor
+    }
+
+    private let contentView = UIView()
+    private var itemButtons: [PaddedCustomButton] = []
+    private var contentWidth: CGFloat = 0
+    private var scrollOffset: CGFloat = 0
+    private var panStartOffset: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        addSubview(contentView)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.cancelsTouchesInView = true
+        addGestureRecognizer(pan)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(items: [Item], style: Style) {
+        contentView.layer.removeAllAnimations()
+        for btn in itemButtons {
+            btn.removeFromSuperview()
+        }
+        itemButtons.removeAll()
+
+        for (idx, item) in items.enumerated() {
+            let btn = PaddedCustomButton(frame: .zero)
+            btn.horizontalPadding = 11
+            btn.verticalPadding = 3
+            btn.setTitle(item.title, for: .normal)
+            btn.setTitleColor(idx == 0 ? style.accentColor : style.textColor, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(
+                ofSize: idx == 0 ? 16 : 15,
+                weight: idx == 0 ? .semibold : .regular
+            )
+            btn.backgroundColor = idx == 0 ? style.firstPillColor : .clear
+            btn.layer.cornerRadius = 7
+            btn.addAction(UIAction { _ in
+                UIDevice.current.playInputClick()
+                item.action()
+            }, for: .touchUpInside)
+            contentView.addSubview(btn)
+            itemButtons.append(btn)
+        }
+
+        scrollOffset = 0
+        layoutItems()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutItems()
+    }
+
+    private var minScrollOffset: CGFloat {
+        min(0, bounds.width - contentWidth)
+    }
+
+    private func layoutItems() {
+        let stripHeight = bounds.height > 0 ? bounds.height : 34
+        let itemHeight = min(30, stripHeight - 2)
+        let itemY = (stripHeight - itemHeight) / 2
+        let spacing: CGFloat = 6
+
+        var x: CGFloat = 0
+        for btn in itemButtons {
+            let size = btn.intrinsicContentSize
+            let w = max(ceil(size.width), 34)
+            btn.frame = CGRect(x: x, y: itemY, width: w, height: itemHeight)
+            x += w + spacing
+        }
+        contentWidth = max(0, x - (itemButtons.isEmpty ? 0 : spacing))
+        scrollOffset = max(minScrollOffset, min(0, scrollOffset))
+        contentView.frame = CGRect(
+            x: scrollOffset,
+            y: 0,
+            width: max(contentWidth, bounds.width),
+            height: stripHeight
+        )
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let minOffset = minScrollOffset
+        switch gesture.state {
+        case .began:
+            if let presentationX = contentView.layer.presentation()?.frame.origin.x {
+                scrollOffset = presentationX
+                contentView.frame.origin.x = presentationX
+            }
+            contentView.layer.removeAllAnimations()
+            panStartOffset = scrollOffset
+
+        case .changed:
+            let dx = gesture.translation(in: self).x
+            var target = panStartOffset + dx
+            if target > 0 {
+                target *= 0.35
+            } else if target < minOffset {
+                target = minOffset + (target - minOffset) * 0.35
+            }
+            scrollOffset = target
+            contentView.frame.origin.x = target
+
+        case .ended, .cancelled:
+            let vx = gesture.velocity(in: self).x
+            let projected = scrollOffset + vx * 0.16
+            let clamped = max(minOffset, min(0, projected))
+            scrollOffset = clamped
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.contentView.frame.origin.x = clamped
+            }
+
+        default:
+            break
+        }
+    }
+}
+
+/// 纯 UIView 纵向展开全量候选词网格（彻底替代 UIScrollView，避免 iOS 26+ 磨砂遮挡）。
+private final class CandidateDrawerView: UIView {
+    struct Item {
+        let title: String
+        let action: () -> Void
+    }
+
+    struct Style {
+        let backgroundColor: UIColor
+        let textColor: UIColor
+        let accentColor: UIColor
+        let itemBackgroundColor: UIColor
+    }
+
+    private let contentView = UIView()
+    private var itemButtons: [PaddedCustomButton] = []
+    private var contentHeight: CGFloat = 0
+    private var scrollOffset: CGFloat = 0
+    private var panStartOffset: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        contentView.backgroundColor = .clear
+        addSubview(contentView)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.cancelsTouchesInView = true
+        addGestureRecognizer(pan)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(items: [Item], style: Style) {
+        backgroundColor = style.backgroundColor
+        contentView.layer.removeAllAnimations()
+        for btn in itemButtons {
+            btn.removeFromSuperview()
+        }
+        itemButtons.removeAll()
+
+        for (idx, item) in items.enumerated() {
+            let btn = PaddedCustomButton(frame: .zero)
+            btn.horizontalPadding = 11
+            btn.verticalPadding = 6
+            btn.setTitle(item.title, for: .normal)
+            btn.setTitleColor(idx == 0 ? style.accentColor : style.textColor, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(
+                ofSize: 16,
+                weight: idx == 0 ? .semibold : .regular
+            )
+            btn.titleLabel?.lineBreakMode = .byTruncatingTail
+            btn.backgroundColor = style.itemBackgroundColor
+            btn.layer.cornerRadius = 8
+            btn.addAction(UIAction { _ in
+                UIDevice.current.playInputClick()
+                item.action()
+            }, for: .touchUpInside)
+            contentView.addSubview(btn)
+            itemButtons.append(btn)
+        }
+
+        scrollOffset = 0
+        layoutItems()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutItems()
+    }
+
+    private var minScrollOffset: CGFloat {
+        min(0, bounds.height - contentHeight)
+    }
+
+    private func layoutItems() {
+        let totalWidth = bounds.width > 0 ? bounds.width : 320
+        let hInset: CGFloat = 6
+        let topInset: CGFloat = 6
+        let bottomInset: CGFloat = 10
+        let hSpacing: CGFloat = 6
+        let vSpacing: CGFloat = 6
+        let itemHeight: CGFloat = 36
+        let maxItemWidth = max(48, totalWidth - hInset * 2)
+
+        var x = hInset
+        var y = topInset
+        for btn in itemButtons {
+            let intrinsic = btn.intrinsicContentSize
+            let w = min(maxItemWidth, max(ceil(intrinsic.width), 44))
+            if x > hInset && x + w > totalWidth - hInset {
+                x = hInset
+                y += itemHeight + vSpacing
+            }
+            btn.frame = CGRect(x: x, y: y, width: w, height: itemHeight)
+            x += w + hSpacing
+        }
+
+        contentHeight = itemButtons.isEmpty ? 0 : (y + itemHeight + bottomInset)
+        scrollOffset = max(minScrollOffset, min(0, scrollOffset))
+        contentView.frame = CGRect(
+            x: 0,
+            y: scrollOffset,
+            width: totalWidth,
+            height: max(contentHeight, bounds.height)
+        )
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let minOffset = minScrollOffset
+        switch gesture.state {
+        case .began:
+            if let presentationY = contentView.layer.presentation()?.frame.origin.y {
+                scrollOffset = presentationY
+                contentView.frame.origin.y = presentationY
+            }
+            contentView.layer.removeAllAnimations()
+            panStartOffset = scrollOffset
+
+        case .changed:
+            let dy = gesture.translation(in: self).y
+            var target = panStartOffset + dy
+            if target > 0 {
+                target *= 0.35
+            } else if target < minOffset {
+                target = minOffset + (target - minOffset) * 0.35
+            }
+            scrollOffset = target
+            contentView.frame.origin.y = target
+
+        case .ended, .cancelled:
+            let vy = gesture.velocity(in: self).y
+            let projected = scrollOffset + vy * 0.16
+            let clamped = max(minOffset, min(0, projected))
+            scrollOffset = clamped
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.contentView.frame.origin.y = clamped
+            }
+
+        default:
+            break
+        }
+    }
+}
+
 /// Manggo 中英文翻译键盘（iOS Keyboard Extension）。
 ///
 /// 核心能力：
@@ -149,15 +526,13 @@ final class KeyboardViewController: UIInputViewController {
     private var inputTrailLabel: UILabel!
     private var inputTrailClearBtn: UIButton!
     private var candidateBarRow: UIStackView!
-    private var candidateScrollView: UIScrollView!
-    private var candidateStackView: UIStackView!
-    private var candidateExpandBtn: UIButton!
+    private var candidateStripView: CandidateStripView!
+    private var candidateExpandBtn: CandidateExpandButton!
 
-    // 候选词展开网格面板（点 ⌄ 展开全部同音词与单字，避免单行横向滑动找词太慢）
+    // 候选词展开网格面板（点 ⌄ 展开全部同音词与单字，纯 UIView 避免 iOS 26+ 磨砂遮挡）
     private var isCandidateGridExpanded = false
     private var candidateGridOverlay: UIView!
-    private var candidateGridScrollView: UIScrollView!
-    private var candidateGridRowsStack: UIStackView!
+    private var candidateDrawerView: CandidateDrawerView!
 
     // 剪贴板单行询问条
     private var clipboardBarView: UIStackView!
@@ -217,16 +592,12 @@ final class KeyboardViewController: UIInputViewController {
         setStatus(Self.statusIdle)
         applyTheme()
         refreshModeUI()
-        disableScrollEdgeEffects(on: candidateScrollView)
-        disableScrollEdgeEffects(on: candidateGridScrollView)
         disableScrollEdgeEffects(on: clipboardResultTextView)
         checkPasteboardForNewContent()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        disableScrollEdgeEffects(on: candidateScrollView)
-        disableScrollEdgeEffects(on: candidateGridScrollView)
         disableScrollEdgeEffects(on: clipboardResultTextView)
         checkPasteboardForNewContent()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -401,24 +772,14 @@ final class KeyboardViewController: UIInputViewController {
         candidateBarRow.translatesAutoresizingMaskIntoConstraints = false
         candidateBarRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
 
-        candidateScrollView = UIScrollView()
-        candidateScrollView.showsHorizontalScrollIndicator = false
-        candidateScrollView.showsVerticalScrollIndicator = false
-        candidateScrollView.alwaysBounceVertical = false
-        candidateScrollView.alwaysBounceHorizontal = true
-        candidateScrollView.isDirectionalLockEnabled = true
-        candidateScrollView.backgroundColor = .clear
-        candidateScrollView.clipsToBounds = true
-        candidateScrollView.translatesAutoresizingMaskIntoConstraints = false
-        candidateScrollView.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        candidateScrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        candidateScrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        disableScrollEdgeEffects(on: candidateScrollView)
-        candidateBarRow.addArrangedSubview(candidateScrollView)
+        candidateStripView = CandidateStripView()
+        candidateStripView.translatesAutoresizingMaskIntoConstraints = false
+        candidateStripView.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        candidateStripView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        candidateStripView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        candidateBarRow.addArrangedSubview(candidateStripView)
 
-        candidateExpandBtn = UIButton(type: .system)
-        candidateExpandBtn.setTitle("⌄", for: .normal)
-        candidateExpandBtn.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        candidateExpandBtn = CandidateExpandButton()
         candidateExpandBtn.layer.cornerRadius = 7
         candidateExpandBtn.translatesAutoresizingMaskIntoConstraints = false
         candidateExpandBtn.widthAnchor.constraint(equalToConstant: 32).isActive = true
@@ -432,20 +793,6 @@ final class KeyboardViewController: UIInputViewController {
         candidateBarRow.addArrangedSubview(candidateExpandBtn)
 
         candidatePanelView.addArrangedSubview(candidateBarRow)
-
-        candidateStackView = UIStackView()
-        candidateStackView.axis = .horizontal
-        candidateStackView.alignment = .center
-        candidateStackView.spacing = 6
-        candidateStackView.translatesAutoresizingMaskIntoConstraints = false
-        candidateScrollView.addSubview(candidateStackView)
-        NSLayoutConstraint.activate([
-            candidateStackView.leadingAnchor.constraint(equalTo: candidateScrollView.contentLayoutGuide.leadingAnchor),
-            candidateStackView.trailingAnchor.constraint(equalTo: candidateScrollView.contentLayoutGuide.trailingAnchor),
-            candidateStackView.topAnchor.constraint(equalTo: candidateScrollView.contentLayoutGuide.topAnchor),
-            candidateStackView.bottomAnchor.constraint(equalTo: candidateScrollView.contentLayoutGuide.bottomAnchor),
-            candidateStackView.heightAnchor.constraint(equalTo: candidateScrollView.frameLayoutGuide.heightAnchor),
-        ])
 
         // 3. 剪贴板单行询问 / 翻译中栏
         clipboardBarView = UIStackView()
@@ -498,34 +845,15 @@ final class KeyboardViewController: UIInputViewController {
             candidateGridOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        candidateGridScrollView = UIScrollView()
-        candidateGridScrollView.showsVerticalScrollIndicator = true
-        candidateGridScrollView.showsHorizontalScrollIndicator = false
-        candidateGridScrollView.alwaysBounceVertical = true
-        candidateGridScrollView.translatesAutoresizingMaskIntoConstraints = false
-        disableScrollEdgeEffects(on: candidateGridScrollView)
-        candidateGridOverlay.addSubview(candidateGridScrollView)
+        candidateDrawerView = CandidateDrawerView()
+        candidateDrawerView.translatesAutoresizingMaskIntoConstraints = false
+        candidateGridOverlay.addSubview(candidateDrawerView)
 
         NSLayoutConstraint.activate([
-            candidateGridScrollView.leadingAnchor.constraint(equalTo: candidateGridOverlay.leadingAnchor, constant: 6),
-            candidateGridScrollView.trailingAnchor.constraint(equalTo: candidateGridOverlay.trailingAnchor, constant: -6),
-            candidateGridScrollView.topAnchor.constraint(equalTo: candidateGridOverlay.topAnchor, constant: 4),
-            candidateGridScrollView.bottomAnchor.constraint(equalTo: candidateGridOverlay.bottomAnchor, constant: -4),
-        ])
-
-        candidateGridRowsStack = UIStackView()
-        candidateGridRowsStack.axis = .vertical
-        candidateGridRowsStack.alignment = .fill
-        candidateGridRowsStack.spacing = 6
-        candidateGridRowsStack.translatesAutoresizingMaskIntoConstraints = false
-        candidateGridScrollView.addSubview(candidateGridRowsStack)
-
-        NSLayoutConstraint.activate([
-            candidateGridRowsStack.leadingAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.leadingAnchor),
-            candidateGridRowsStack.trailingAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.trailingAnchor),
-            candidateGridRowsStack.topAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.topAnchor),
-            candidateGridRowsStack.bottomAnchor.constraint(equalTo: candidateGridScrollView.contentLayoutGuide.bottomAnchor),
-            candidateGridRowsStack.widthAnchor.constraint(equalTo: candidateGridScrollView.frameLayoutGuide.widthAnchor),
+            candidateDrawerView.leadingAnchor.constraint(equalTo: candidateGridOverlay.leadingAnchor),
+            candidateDrawerView.trailingAnchor.constraint(equalTo: candidateGridOverlay.trailingAnchor),
+            candidateDrawerView.topAnchor.constraint(equalTo: candidateGridOverlay.topAnchor),
+            candidateDrawerView.bottomAnchor.constraint(equalTo: candidateGridOverlay.bottomAnchor),
         ])
     }
 
@@ -535,10 +863,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private func setCandidateGridExpanded(_ expanded: Bool) {
         isCandidateGridExpanded = expanded
-        candidateExpandBtn?.setTitle(expanded ? "⌃" : "⌄", for: .normal)
+        candidateExpandBtn?.isExpanded = expanded
         candidateGridOverlay?.isHidden = !expanded
         if expanded {
-            disableScrollEdgeEffects(on: candidateGridScrollView)
             rebuildCandidateGrid()
             view.bringSubviewToFront(candidateGridOverlay)
         }
@@ -907,8 +1234,9 @@ final class KeyboardViewController: UIInputViewController {
         inputTrailLabel?.textColor = theme.accentLabel
         inputTrailClearBtn?.setTitleColor(theme.secondaryLabel, for: .normal)
         candidateExpandBtn?.backgroundColor = theme.pillBackground
-        candidateExpandBtn?.setTitleColor(theme.label, for: .normal)
+        candidateExpandBtn?.arrowColor = theme.label
         candidateGridOverlay?.backgroundColor = theme.background
+        candidateDrawerView?.backgroundColor = theme.background
         clipboardPromptLabel?.textColor = theme.label
 
         clipboardResultOverlay?.backgroundColor = theme.panelBackground
@@ -963,19 +1291,16 @@ final class KeyboardViewController: UIInputViewController {
             idleStatusLabel.text = statusMessage
         case .composing:
             candidatePanelView.isHidden = false
-            disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "拼音: " + PinyinEngine.shared.segmentedPreview(composingPinyin)
             inputTrailClearBtn.isHidden = false
             candidateExpandBtn.isHidden = currentCandidates.isEmpty
         case .predicting(let words):
             candidatePanelView.isHidden = false
-            disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "语义联想推荐"
             inputTrailClearBtn.isHidden = false
             candidateExpandBtn.isHidden = words.isEmpty
         case .enSuggestions(let word, let items):
             candidatePanelView.isHidden = false
-            disableScrollEdgeEffects(on: candidateScrollView)
             inputTrailLabel.text = "输入: \"\(word)\"（点击纠错/补全）"
             inputTrailClearBtn.isHidden = false
             candidateExpandBtn.isHidden = items.isEmpty
@@ -1247,165 +1572,86 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func rebuildCandidateButtons() {
-        guard let stack = candidateStackView else { return }
-        for view in stack.arrangedSubviews {
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
+        guard let strip = candidateStripView else { return }
         let theme = activeTheme
 
+        var stripItems: [CandidateStripView.Item] = []
         switch topBarState {
         case .composing:
-            for (idx, cand) in currentCandidates.enumerated() {
-                let btn = makeCandidatePill(
-                    title: cand.text,
-                    highlighted: idx == 0,
-                    theme: theme
-                ) { [weak self] in
+            stripItems = currentCandidates.map { cand in
+                CandidateStripView.Item(title: cand.text) { [weak self] in
                     self?.selectCandidate(cand)
                 }
-                stack.addArrangedSubview(btn)
             }
         case .predicting(let words):
-            for (idx, word) in words.enumerated() {
-                let btn = makeCandidatePill(
-                    title: word,
-                    highlighted: idx == 0,
-                    theme: theme
-                ) { [weak self] in
+            stripItems = words.map { word in
+                CandidateStripView.Item(title: word) { [weak self] in
                     self?.selectPredictedWord(word)
                 }
-                stack.addArrangedSubview(btn)
             }
         case .enSuggestions(let word, let items):
-            for (idx, item) in items.enumerated() {
-                let btn = makeCandidatePill(
-                    title: item,
-                    highlighted: idx == 0,
-                    theme: theme
-                ) { [weak self] in
+            stripItems = items.map { item in
+                CandidateStripView.Item(title: item) { [weak self] in
                     self?.applyEnglishSuggestion(item, originalWord: word)
                 }
-                stack.addArrangedSubview(btn)
             }
         default:
             break
         }
-        candidateScrollView?.setContentOffset(.zero, animated: false)
+
+        strip.update(
+            items: stripItems,
+            style: CandidateStripView.Style(
+                textColor: theme.label,
+                accentColor: theme.accentLabel,
+                firstPillColor: theme.pillBackground
+            )
+        )
         if isCandidateGridExpanded {
             rebuildCandidateGrid()
         }
     }
 
     private func rebuildCandidateGrid() {
-        guard let rowsStack = candidateGridRowsStack else { return }
-        for v in rowsStack.arrangedSubviews {
-            rowsStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
+        guard let drawer = candidateDrawerView else { return }
         let theme = activeTheme
 
-        var items: [(title: String, action: () -> Void)] = []
+        var items: [CandidateDrawerView.Item] = []
         switch topBarState {
         case .composing:
             for cand in currentCandidates {
-                items.append((cand.text, { [weak self] in
+                items.append(CandidateDrawerView.Item(title: cand.text) { [weak self] in
                     self?.setCandidateGridExpanded(false)
                     self?.selectCandidate(cand)
-                }))
+                })
             }
         case .predicting(let words):
             for word in words {
-                items.append((word, { [weak self] in
+                items.append(CandidateDrawerView.Item(title: word) { [weak self] in
                     self?.setCandidateGridExpanded(false)
                     self?.selectPredictedWord(word)
-                }))
+                })
             }
         case .enSuggestions(let word, let list):
             for item in list {
-                items.append((item, { [weak self] in
+                items.append(CandidateDrawerView.Item(title: item) { [weak self] in
                     self?.setCandidateGridExpanded(false)
                     self?.applyEnglishSuggestion(item, originalWord: word)
-                }))
+                })
             }
         default:
             break
         }
 
-        guard !items.isEmpty else { return }
-
-        let availableWidth = max(280, (view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width) - 12)
-        let spacing: CGFloat = 6
-        let font = UIFont.systemFont(ofSize: 16, weight: .regular)
-
-        var currentRow = UIStackView()
-        currentRow.axis = .horizontal
-        currentRow.alignment = .fill
-        currentRow.spacing = spacing
-        var usedWidth: CGFloat = 0
-
-        func flushRow() {
-            guard !currentRow.arrangedSubviews.isEmpty else { return }
-            let spacer = UIView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            currentRow.addArrangedSubview(spacer)
-            rowsStack.addArrangedSubview(currentRow)
-            currentRow = UIStackView()
-            currentRow.axis = .horizontal
-            currentRow.alignment = .fill
-            currentRow.spacing = spacing
-            usedWidth = 0
-        }
-
-        for (idx, item) in items.enumerated() {
-            let textW = ceil((item.title as NSString).size(withAttributes: [.font: font]).width)
-            let pillW = max(44, textW + 22)
-            if usedWidth > 0 && usedWidth + spacing + pillW > availableWidth {
-                flushRow()
-            }
-            let btn = UIButton(type: .system)
-            btn.setTitle(item.title, for: .normal)
-            btn.setTitleColor(idx == 0 ? theme.accentLabel : theme.label, for: .normal)
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: idx == 0 ? .semibold : .regular)
-            btn.backgroundColor = theme.key
-            btn.layer.cornerRadius = 8
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.widthAnchor.constraint(equalToConstant: min(pillW, availableWidth)).isActive = true
-            btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
-            btn.addAction(UIAction { _ in
-                UIDevice.current.playInputClick()
-                item.action()
-            }, for: .touchUpInside)
-            currentRow.addArrangedSubview(btn)
-            usedWidth += (usedWidth > 0 ? spacing : 0) + min(pillW, availableWidth)
-        }
-        flushRow()
-        candidateGridScrollView?.setContentOffset(.zero, animated: false)
-    }
-
-    private func makeCandidatePill(
-        title: String,
-        highlighted: Bool,
-        theme: ThemeColors,
-        action: @escaping () -> Void
-    ) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setTitle(title, for: .normal)
-        btn.setTitleColor(highlighted ? theme.accentLabel : theme.label, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(
-            ofSize: highlighted ? 16 : 15,
-            weight: highlighted ? .semibold : .regular
+        drawer.update(
+            items: items,
+            style: CandidateDrawerView.Style(
+                backgroundColor: theme.background,
+                textColor: theme.label,
+                accentColor: theme.accentLabel,
+                itemBackgroundColor: theme.key
+            )
         )
-        btn.backgroundColor = highlighted ? theme.pillBackground : .clear
-        btn.layer.cornerRadius = 7
-        btn.contentEdgeInsets = UIEdgeInsets(top: 3, left: 11, bottom: 3, right: 11)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        btn.addAction(UIAction { _ in
-            UIDevice.current.playInputClick()
-            action()
-        }, for: .touchUpInside)
-        return btn
     }
 
     private func selectCandidate(_ candidate: PinyinCandidate) {

@@ -23,6 +23,14 @@ on:
           - macos-latest
           - macos-15
           - self-hosted
+      macos_intel_runner:
+        description: "macOS Intel runner (default: macos-15-intel; use self-hosted for local Mac Rosetta x86_64 runner)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - self-hosted
       only_macos_arm:
         description: "Only run macOS Apple Silicon build"
         required: false
@@ -82,14 +90,23 @@ jobs:
   macos-intel:
     name: macOS Intel (x86_64)
     if: ${{ inputs.only_macos_arm != true }}
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.macos_intel_runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: ${{ inputs.macos_intel_runner != 'self-hosted' }}
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-build.txt
+      - name: Setup isolated x86_64 Python 3.12 venv (self-hosted Rosetta)
+        if: ${{ inputs.macos_intel_runner == 'self-hosted' }}
+        run: |
+          PY312_X64="$(ls -d "$HOME/.local/share/uv/python/cpython-3.12"*-macos-x86_64-none/bin/python3.12 2>/dev/null | head -1)"
+          test -x "$PY312_X64"
+          "$PY312_X64" -m venv "$RUNNER_TEMP/venv-x64"
+          echo "$RUNNER_TEMP/venv-x64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv-x64/bin/python" -c 'import platform; print("Intel venv:", platform.machine(), platform.python_version()); assert platform.machine() == "x86_64"'
       - name: Install dependencies
         run: pip install -r requirements-build.txt
       # macOS 专属：新版 Qt 在老 Mac 上起不来（两道坎：6.12 缺

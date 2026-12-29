@@ -634,9 +634,7 @@ def try_replace_focused(translate_func: Callable[[str], str],
             return None
         start, length = plan["start"], plan["length"]
         expected = value[:start] + translated + value[start + length:]
-        app_kind = detect_app_kind(s.get_pid(el0))
-        is_web = _has_web_area_ancestor(s, el0)
-        if app_kind == "electron" or is_web:
+        if detect_app_kind(s.get_pid(el0)) == "electron" or _has_web_area_ancestor(s, el0):
             return _hybrid_paste(
                 s, el, start, length, translated, value, expected, app)
         # 写入一：把选区设到目标区段，再写 AXSelectedText（等价于对

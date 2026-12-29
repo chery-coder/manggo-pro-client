@@ -70,9 +70,12 @@ class SettingsThreadAndConfigTest(unittest.TestCase):
 
 
 class IOSTouchLayerTest(unittest.TestCase):
-    def test_candidate_bar_disables_ios26_scroll_edge_effects(self):
+    def test_candidate_bar_avoids_uiscrollview_ios26_blur(self):
         src = _read("mobile/ios/ManggoKeyboard/KeyboardViewController.swift")
-        self.assertIn("disableScrollEdgeEffects(on: candidateScrollView)", src)
+        self.assertIn("class CandidateStripView: UIView", src)
+        self.assertIn("class CandidateDrawerView: UIView", src)
+        self.assertNotIn("candidateScrollView", src)
+        self.assertNotIn("candidateGridScrollView", src)
         self.assertIn("showKeyPopup", src)
         self.assertIn("toggleCandidateGrid", src)
 
