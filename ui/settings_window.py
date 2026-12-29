@@ -22,7 +22,7 @@ import tempfile
 import time
 import webbrowser
 from typing import Callable
-from PySide6.QtCore import Qt, Signal, QSize, QEvent, QThread, QTimer
+from PySide6.QtCore import Qt, Signal, Slot, QSize, QEvent, QThread, QTimer, QMetaObject, Q_ARG
 from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QComboBox, QSpinBox, QSlider, QPushButton, QCheckBox, QFrame,
@@ -129,6 +129,30 @@ def _display_hotkey(combo: str) -> str:
     做展示转换；``HotkeyEdit`` 输入框继续显示原值，保证 Enter 确认能正常解析。
     """
     return format_hotkey(combo, mac_style=IS_MAC)
+
+
+class _ModelDownloadWorker(QThread):
+    """离线模型按需下载后台线程：网络与 SHA-256 校验不阻塞 Qt 主线程。
+
+    progress 携带 DownloadStatus，统一在 UI 线程交给 _refresh_model_progress 渲染；
+    finished_ok / failed 回传最终结果或可读错误文案。
+    """
+
+    progress = Signal(object)
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, mgr, key, parent=None):
+        super().__init__(parent)
+        self.mgr = mgr
+        self.key = key
+
+    def run(self):
+        try:
+            path = self.mgr.download(self.key, self.progress.emit)
+            self.finished_ok.emit(str(path))
+        except Exception as e:
+            self.failed.emit(str(e))
 
 
 class _UpdateWorker(QThread):
@@ -731,19 +755,24 @@ def save_config(cfg: dict) -> bool:
         key = to_save.get("llm_api_key", "")
         if key and not key.startswith("DPAPI:"):
             to_save["llm_api_key"] = protect(key)
-        tmp = CONFIG_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(to_save, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, CONFIG_FILE)
+        # 唯一临时文件名，避免并发保存互相覆盖；异常时清理本次临时文件。
+        fd, tmp = tempfile.mkstemp(prefix=".manggo-config-", suffix=".tmp",
+                                   dir=os.path.dirname(CONFIG_FILE) or ".")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(to_save, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CONFIG_FILE)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except Exception as e:
+                _log_debug("CONFIG", f"tmp cleanup failed: {e}")
+            raise
         return True
     except Exception as e:
         _log_error("CONFIG", f"Error saving config: {e}")
-        try:
-            os.remove(CONFIG_FILE + ".tmp")
-        except Exception as e:
-            _log_debug("CONFIG", f"tmp cleanup failed: {e}")
         return False
 
 
@@ -1076,33 +1105,25 @@ PAGE_SEARCH_KEYS: list[list[str]] = [
     ["about", "engine"],                                   # 5 关于与在线更新
 ]
 
-# 导航图标色（按设计稿：灰 / 橙 / 绿 / 蓝 / 紫 / 蓝；橙走 theme.WARM_ACCENT 常量）。
-_NAV_BLUE = "#3B82F6"
-_NAV_PURPLE = "#8B5CF6"
-
 _NAV_ITEMS: list[tuple[str, str, str, str]] = [
     ("sliders", "常规偏好", "开机启动 · 外观主题", theme.SECONDARY),
-    ("keyboard", "快捷键管理", "3 连空格 · 全局热键", theme.WARM_ACCENT),
-    ("sparkle", "AI 翻译通道", "DeepSeek · 通义 · 本地", theme.BRAND_GREEN),
-    ("frame", "截图 & OCR", "RapidOCR 本地离线引擎", _NAV_BLUE),
-    ("mic", "语音听写输入", f'{_display_hotkey(DEFAULT_HOTKEYS["voice"])} 实时灵动收音', _NAV_PURPLE),
-    ("info", "关于与在线更新", "SHA256 安全校验 · 自动更新", _NAV_BLUE),
+    ("keyboard", "快捷键管理", "3 连空格 · 全局热键", theme.SECONDARY),
+    ("sparkle", "翻译通道", "DeepSeek · 通义 · 本地", theme.SECONDARY),
+    ("frame", "截图与 OCR", "RapidOCR 本地离线引擎", theme.SECONDARY),
+    ("mic", "语音听写", f'{_display_hotkey(DEFAULT_HOTKEYS["voice"])} 系统语音输入', theme.SECONDARY),
+    ("info", "关于与更新", "SHA256 校验 · 在线更新", theme.SECONDARY),
 ]
 
-# 服务商卡：preset_key 必须与 PRESETS 的 key 精确一致，
-# 供 _on_provider_selected() 反查 cmb_preset.setCurrentIndex() → 既有 _apply_preset()。
-# 卡片放进横向滑动条（_HScrollArea），选项多于可视宽度即出现滚动条；
-# 下方补了 DeepSeek-R1 / OpenAI 两张（PRESETS 里本就有，之前没收进卡片）。
 _PROVIDERS: list[tuple[str, str, str, str, str]] = [
-    ("DeepSeek V3 / R1", "极高性价比与卓越的中文润色质量", "186ms",
+    ("DeepSeek V3 / R1", "高性价比，中文润色自然", "186 ms",
      "deepseek", "DeepSeek (官方)"),
-    ("阿里通义千问 (Qwen-Max)", "国内稳定直连，无网络墙限制", "145ms",
+    ("通义千问 (Qwen-Max)", "国内直连稳定，响应迅速", "145 ms",
      "qwen", "通义千问 (DashScope)"),
-    ("Ollama 本地", "本地离线运行，数据不出设备，零 API 成本", "—",
+    ("本地 Ollama", "本地离线运行，数据不出设备", "12 ms",
      "ollama", "本地 Ollama (Qwen2.5)"),
     ("DeepSeek-R1 推理版", "深度推理，复杂长句翻译更稳", "—",
      "deepseek", "DeepSeek-R1 (推理版)"),
-    ("OpenAI GPT-4o", "全球通用模型，多语言质量稳定", "—",
+    ("OpenAI GPT-4o", "多语言均衡，长文质量稳定", "410 ms",
      "openai", "OpenAI (GPT-4o-mini)"),
 ]
 
@@ -1176,37 +1197,34 @@ class NavItemWidget(QWidget):
     # 选中态 / 主题
     # ------------------------------------------------------------------
     def set_selected(self, on: bool) -> None:
-        """设置选中态：属性选择器 + polish；同时把主标题切成绿字加粗。"""
+        """设置选中态：统一静默中性表面抬升，仅当前激活图标取品牌强调色。"""
         self._selected = bool(on)
         self.setProperty("selected", "true" if self._selected else "false")
         P = theme.PALETTES.get(theme.current_mode(), theme.PALETTES["light"])
-        color = P["brand_green_deep"] if self._selected else P["ink"]
-        weight = 700 if self._selected else 600
+        color = P["ink"] if self._selected else P["secondary"]
+        weight = 600 if self._selected else 500
         self._title.setStyleSheet(
             f"color: {color}; font-size: {theme.FS_HEAD}px; "
             f"font-weight: {weight}; background: transparent;"
         )
+        icon_color = P["brand_green"] if self._selected else P["secondary"]
+        self._icon.setPixmap(
+            icons.create_line_icon(self._icon_kind, icon_color, 16)
+            .pixmap(QSize(16, 16))
+        )
         self.style().polish(self)
 
     def apply_mode(self, mode: str) -> None:
-        """主题切换时刷新行内字色与图标（行内样式不随 QSS 自动变）。"""
+        """主题切换时刷新行内字色与统一单色线性图标（无彩色糖果方框）。"""
         P = theme.PALETTES.get(mode, theme.PALETTES["light"])
         self._subtitle.setStyleSheet(
-            f"color: {P['secondary']}; font-size: {theme.FS_BADGE}px; "
+            f"color: {P['muted']}; font-size: {theme.FS_BADGE}px; "
             "background: transparent;"
         )
-        bg_map = {
-            "sliders": ("rgba(142, 149, 159, 0.12)", "rgba(142, 149, 159, 0.22)"),
-            "keyboard": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
-            "sparkle": ("rgba(46, 204, 113, 0.14)", "rgba(46, 204, 113, 0.30)"),
-            "frame": ("rgba(14, 165, 233, 0.14)", "rgba(14, 165, 233, 0.30)"),
-            "mic": ("rgba(168, 85, 247, 0.14)", "rgba(168, 85, 247, 0.30)"),
-            "info": ("rgba(99, 102, 241, 0.14)", "rgba(99, 102, 241, 0.30)"),
-        }
-        bg, bd = bg_map.get(self._icon_kind, ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"))
-        self._icon_box.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; border-radius: 7px;")
+        self._icon_box.setStyleSheet("background: transparent; border: none;")
+        icon_color = P["brand_green"] if self._selected else P["secondary"]
         self._icon.setPixmap(
-            icons.create_line_icon(self._icon_kind, self._icon_color, 16)
+            icons.create_line_icon(self._icon_kind, icon_color, 16)
             .pixmap(QSize(16, 16))
         )
         self.set_selected(self._selected)
@@ -1324,7 +1342,18 @@ QFrame#PlaceholderCard, QFrame#HotkeyCard, QFrame#TriggerCard {{
     border: {theme.HAIRLINE_WIDTH}px solid {P['card_border']};
     border-radius: {theme.RADIUS_CARD}px;
 }}
-QScrollArea#CardList {{ background: transparent; border: none; }}
+QScrollArea#CardList {{
+    background-color: {P['surface']};
+    border: none;
+}}
+QScrollArea#CardList > QWidget > QWidget, QWidget#SettingsPageContent {{
+    background-color: {P['surface']};
+    border: none;
+}}
+QWidget#SettingsBody, QWidget#SettingsStack {{
+    background-color: {P['surface']};
+    border: none;
+}}
 QFrame#NotesBlock {{
     background-color: {P['surface_muted']};
     border-radius: {theme.RADIUS_INPUT}px;
@@ -1385,12 +1414,12 @@ QLabel#HotkeyName {{
     background: transparent;
 }}
 QLabel#HotkeyBadge {{
-    background-color: {P['surface_muted']};
-    border: 1px solid {P['card_border']};
-    color: {P['ink']};
-    font-weight: 600;
-    padding: 3px 10px;
-    border-radius: 6px;
+    background-color: {P['kbd_bg']};
+    border: 1px solid {P['kbd_border']};
+    color: {P['secondary']};
+    font-weight: 500;
+    padding: 3px 9px;
+    border-radius: {theme.RADIUS_KBD}px;
     font-size: {theme.FS_BADGE}px;
     font-family: {theme.FONT_MONO};
 }}
@@ -1467,6 +1496,7 @@ QLabel#AppName {{
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.NoFrame)
             content = builder()
+            content.setObjectName("SettingsPageContent")
             scroll.setWidget(content)
             self.stack.addWidget(scroll)
             keys = PAGE_SEARCH_KEYS[index]
@@ -2219,7 +2249,7 @@ QLabel#AppName {{
         # 只改展示文案；IS_WINDOWS 在本文件其它分支仍在使用。
         h_key_title.addWidget(_create_label("API Key", "FieldLabel"))
         h_key_title.addStretch()
-        self.btn_toggle_key = QPushButton("👁️ 显示密钥")
+        self.btn_toggle_key = QPushButton("显示密钥")
         self.btn_toggle_key.setProperty("class", "TextBtn")
         self.btn_toggle_key.clicked.connect(self._toggle_key_visibility)
         h_key_title.addWidget(self.btn_toggle_key)
@@ -2227,26 +2257,22 @@ QLabel#AppName {{
 
         self.txt_key = QLineEdit()
         self.txt_key.setEchoMode(QLineEdit.Password)
-        # 稿面为掩码圆点：Qt 在空值时会明文绘制 placeholder，故 placeholder
-        # 本身也用掩码圆点。只改显示，text() / _gather_config / _load_values
-        # / btn_toggle_key 的 Normal↔Password 切换语义一行未动。
         self.txt_key.setPlaceholderText("••••••••••••••••")
         cl_layout.addWidget(self.txt_key)
 
-        # 现代化的回退选项排版
         fb_frame = QFrame(conn_card)
         fb_frame.setObjectName("FallbackBox")
         fb_frame.setStyleSheet(
-            f"background-color: {theme.SURFACE_MUTED}; border-radius: 8px; border: 1px solid {theme.BORDER};"
+            f"QFrame#FallbackBox {{ background-color: {theme.SURFACE_MUTED}; border-radius: 8px; border: 1px solid {theme.BORDER}; }}"
         )
         fb_row = QHBoxLayout(fb_frame)
         fb_row.setContentsMargins(14, 10, 14, 10)
         fb_texts = QVBoxLayout()
         fb_texts.setSpacing(3)
-        lbl_fallback = QLabel("大模型失败时回退到免费极速通道", fb_frame)
+        lbl_fallback = QLabel("失败时回退免费通道", fb_frame)
         lbl_fallback.setObjectName("FieldTitle")
         lbl_fallback.setStyleSheet(f"color: {theme.INK}; font-size: 13px; font-weight: 600; background: transparent;")
-        lbl_fallback_desc = QLabel("开启后，当大模型发生异常或网络超时会自动尝试通过公共极速通道翻译", fb_frame)
+        lbl_fallback_desc = QLabel("关闭后文本不会发往公共翻译接口；开启后仅在异常或超时时回退", fb_frame)
         lbl_fallback_desc.setObjectName("FieldDesc")
         lbl_fallback_desc.setStyleSheet(f"color: {theme.SECONDARY}; font-size: 11.5px; background: transparent;")
         lbl_fallback_desc.setWordWrap(True)
@@ -2770,10 +2796,10 @@ QLabel#AppName {{
     def _toggle_key_visibility(self):
         if self.txt_key.echoMode() == QLineEdit.Password:
             self.txt_key.setEchoMode(QLineEdit.Normal)
-            self.btn_toggle_key.setText("🙈 隐藏密钥")
+            self.btn_toggle_key.setText("隐藏密钥")
         else:
             self.txt_key.setEchoMode(QLineEdit.Password)
-            self.btn_toggle_key.setText("👁️ 显示密钥")
+            self.btn_toggle_key.setText("显示密钥")
 
     def _apply_preset(self, idx: int):
         if idx == 0:
@@ -2833,17 +2859,51 @@ QLabel#AppName {{
                 )
                 return
 
+            # 下载（含流式抓取、SHA-256 校验与重试）放到 QThread，避免冻结 UI；
+            # 同一时刻只允许一个下载任务，进度与结果通过信号回主线程渲染。
+            old = getattr(self, "_model_download_worker", None)
+            if old is not None and old.isRunning():
+                _say("模型正在下载中，请稍候…")
+                return
+            worker = _ModelDownloadWorker(mgr, key, self)
+            self._model_download_worker = worker
+
             def _on_progress(st):
                 # DownloadStatus.state / progress 一律交给统一渲染，
                 # 六个状态与百分比同时落到标签和进度条（§3.6）。
-                _refresh_model_progress(self, st)
+                # 槽在 worker 线程触发，切换回主线程再操作 QWidget。
+                QMetaObject.invokeMethod(self, "_on_model_download_progress",
+                                         Qt.QueuedConnection, Q_ARG(object, st))
 
-            path = mgr.download(key, _on_progress)
-            _refresh_model_progress(self, mgr.status(key))
-            _say(f"模型已就绪：{path}")
+            def _on_done(path):
+                _refresh_model_progress(self, mgr.status(key))
+                _say(f"模型已就绪：{path}")
+                self._model_download_worker = None
+                worker.deleteLater()
+
+            def _on_failed(err):
+                # ModelNotInstalledError 自带可读指引，原样展示，不改成笼统报错。
+                _say(f"未安装离线模型：{err}")
+                try:
+                    _refresh_model_progress(self, mgr.status(key))
+                except Exception:
+                    pass
+                self._model_download_worker = None
+                worker.deleteLater()
+
+            worker.progress.connect(_on_progress)
+            worker.finished_ok.connect(_on_done)
+            worker.failed.connect(_on_failed)
+            worker.start()
+            _say("开始下载离线模型…")
         except Exception as e:
             # ModelNotInstalledError 自带可读指引，原样展示，不改成笼统报错。
             _say(f"未安装离线模型：{e}")
+
+    @Slot(object)
+    def _on_model_download_progress(self, status):
+        """模型下载进度回到 Qt 主线程后再刷新标签与进度条。"""
+        _refresh_model_progress(self, status)
 
     def _on_learning_stats_clicked(self):
         """T05：学习统计入口，数据全部来自本机历史库（无数据就是 0，不填充假值）。"""
@@ -3091,7 +3151,10 @@ QLabel#AppName {{
     def _save_and_apply(self):
         if self._editing_action is not None:
             self._cancel_hotkey_edit()
-        new_cfg = self._gather_config()
+        # 运行时写入的键（稍后更新的版本号、模型校验值）不在 29 键冻结清单内，
+        # 但保存配置时必须保留，否则点一次「保存并应用」就会被静默抹掉。
+        new_cfg = dict(self.config or {})
+        new_cfg.update(self._gather_config())
         err = validate_hotkeys(new_cfg.get("hotkeys"))
         if err:
             themed_dialog.warning(self, "热键无效", err + "，请重新修改后再保存。")

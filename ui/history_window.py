@@ -541,11 +541,12 @@ QFrame#HistoryCard {{
     border-radius: {theme.RADIUS_CARD}px;
 }}
 QFrame#HistoryCard:hover {{
-    border-color: {P['brand_green_border']};
+    background-color: {P['surface_muted']};
+    border-color: {P['card_border']};
 }}
 QFrame#HistoryCard[selected="true"] {{
-    background-color: {P['brand_green_soft']};
-    border: 2px solid {P['brand_green']};
+    background-color: {P['surface_muted']};
+    border: 1.5px solid {P['brand_green']};
     border-radius: {theme.RADIUS_CARD}px;
 }}
 QLabel#CardMeta {{
@@ -659,7 +660,8 @@ QLabel#HistoryStatus {{
         # 1. 检索框（稿面只有左侧一枚线性放大镜，占位文字里不再重复 emoji）
         self.txt_search = QLineEdit(left)
         self.txt_search.setObjectName("SearchBox")
-        self.txt_search.setPlaceholderText("搜索原文、译文或标签 (Ctrl+F)…")
+        _find_key = "⌘F" if IS_MAC else "Ctrl+F"
+        self.txt_search.setPlaceholderText(f"搜索原文、译文或标签 ({_find_key})")
         self.txt_search.addAction(
             QAction(icons.create_line_icon("search", theme.SECONDARY, 14), "", self.txt_search),
             QLineEdit.LeadingPosition,

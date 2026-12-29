@@ -36,20 +36,22 @@ from core.database import db
 # 原因（2026-10-28，用户截图）：无边框半透明 Tool 窗口里，原生滚动条
 # 渲染出来是一条带上下小箭头的细条，滑块看不清、看着像坏了；
 # 自绘后滑块常驻可见、悬停变绿（随 theme.ACCENT 别名转绿），各平台一致。
-FLOAT_TEXTEDIT_SCROLLBAR = f"""
+def _float_scrollbar_qss(mode: str = "light") -> str:
+    P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+    return f"""
     QScrollBar:vertical {{
         border: none;
         background: transparent;
-        width: 10px;
+        width: 8px;
         margin: 0px;
     }}
     QScrollBar::handle:vertical {{
-        background: {theme.SECONDARY};
+        background: {P['scroll_handle']};
         min-height: 24px;
-        border-radius: 5px;
+        border-radius: 4px;
     }}
     QScrollBar::handle:vertical:hover {{
-        background: {theme.ACCENT};
+        background: {P['scroll_hover']};
     }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
         height: 0px;
@@ -62,31 +64,38 @@ FLOAT_TEXTEDIT_SCROLLBAR = f"""
     }}
 """
 
-# 三枚操作胶囊：浅灰底、全圆角、hover 浅绿、pressed 更浅绿。
-# 这是叶子 QPushButton 的行内样式（无子控件），不会漏给其它控件。
-_PILL_QSS = f"""
+
+FLOAT_TEXTEDIT_SCROLLBAR = _float_scrollbar_qss("light")
+
+
+def _pill_qss(mode: str = "light") -> str:
+    P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+    return f"""
 QPushButton {{
-    background-color: {theme.SURFACE_MUTED};
-    color: {theme.SECONDARY};
-    border: 1px solid {theme.BORDER};
-    border-radius: {theme.RADIUS_PILL}px;
-    padding: 4px 12px;
+    background-color: {P['surface_muted']};
+    color: {P['secondary']};
+    border: 1px solid {P['card_border']};
+    border-radius: {theme.RADIUS_BTN}px;
+    padding: 4px 10px;
     font-size: {theme.FS_BADGE}px;
     font-weight: 500;
 }}
 QPushButton:hover {{
-    background-color: {theme.BRAND_GREEN_SOFT};
-    color: {theme.BRAND_GREEN_DEEP};
-    border-color: {theme.BRAND_GREEN_BORDER};
+    background-color: {P['surface_hover']};
+    color: {P['ink']};
+    border-color: {P['card_border']};
 }}
 QPushButton:pressed {{
-    background-color: {theme.BRAND_GREEN_PALE};
-    color: {theme.BRAND_GREEN_DARK};
-    border-color: {theme.BRAND_GREEN};
+    background-color: {P['surface_hover']};
+    color: {P['ink']};
+    border-color: {P['card_border']};
     padding-top: 5px;
     padding-bottom: 3px;
 }}
 """
+
+
+_PILL_QSS = _pill_qss("light")
 
 # 语速下拉框：与 _PILL_QSS 同一套胶囊语言。QComboBox 不吃 QPushButton 的
 # 行内样式，必须给独立规则，否则 Windows 原生 3D 边框会和胶囊按钮同框
@@ -113,23 +122,24 @@ def _combo_arrow_url() -> str:
     return png.as_posix()
 
 
-def _combo_qss(arrow_url: str) -> str:
+def _combo_qss(arrow_url: str, mode: str = "light") -> str:
+    P = theme.PALETTES.get(mode, theme.PALETTES["light"])
     return f"""
 QComboBox {{
-    background-color: {theme.SURFACE_MUTED};
-    color: {theme.SECONDARY};
-    border: none;
-    border-radius: {theme.RADIUS_PILL}px;
-    padding: 4px 8px 4px 12px;
+    background-color: {P['surface_muted']};
+    color: {P['secondary']};
+    border: 1px solid {P['card_border']};
+    border-radius: {theme.RADIUS_BTN}px;
+    padding: 4px 8px 4px 10px;
     font-size: {theme.FS_BADGE}px;
 }}
 QComboBox:hover {{
-    background-color: {theme.BRAND_GREEN_SOFT};
-    color: {theme.BRAND_GREEN_DEEP};
+    background-color: {P['surface_hover']};
+    color: {P['ink']};
 }}
 QComboBox::drop-down {{
     border: none;
-    width: 22px;
+    width: 20px;
 }}
 QComboBox::down-arrow {{
     image: url({arrow_url});
@@ -137,14 +147,14 @@ QComboBox::down-arrow {{
     height: 10px;
 }}
 QComboBox QAbstractItemView {{
-    background-color: {theme.SURFACE};
-    color: {theme.INK};
-    border: 1px solid {theme.BORDER};
+    background-color: {P['card_bg']};
+    color: {P['ink']};
+    border: 1px solid {P['card_border']};
     border-radius: 8px;
     padding: 4px;
     outline: none;
-    selection-background-color: {theme.BRAND_GREEN_PALE};
-    selection-color: {theme.BRAND_GREEN_DEEP};
+    selection-background-color: {P['surface_muted']};
+    selection-color: {P['ink']};
 }}
 QComboBox QAbstractItemView::item {{
     min-height: 24px;
@@ -192,7 +202,10 @@ class FloatResultWindow(QWidget):
         # 每次划词都走一遍 display()，天然满足「一次结果只自动隐藏一次」。
         self._auto_hide_after_result = False
 
+        self._mode = theme.current_mode()
         self._init_ui()
+        self.on_theme_changed(self._mode)
+        theme.register_theme_window(self)
 
     def _init_ui(self):
         root_layout = QVBoxLayout(self)
@@ -217,28 +230,24 @@ class FloatResultWindow(QWidget):
         card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(8)
 
-        # 1. 标题行：精密矢量 ✦ 图标 +「划词翻译」+ 来源胶囊 + 置顶固定 + 关闭
+        # 1. 标题行：克制品牌色圆点 + 标题 + 来源说明 + 置顶固定 + 关闭
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(6)
-        lbl_title_icon = QLabel(self.card)
-        lbl_title_icon.setPixmap(
-            create_line_icon("sparkle", theme.WARM_ACCENT, 14).pixmap(QSize(14, 14))
-        )
-        lbl_title_icon.setFixedSize(14, 14)
-        top_bar.addWidget(lbl_title_icon)
+        top_bar.setSpacing(8)
+        self._lbl_title_dot = QLabel(self.card)
+        self._lbl_title_dot.setFixedSize(7, 7)
+        top_bar.addWidget(self._lbl_title_dot)
 
-        self.lbl_title = QLabel("Manggo 划词翻译", self.card)
+        self.lbl_title = QLabel("划词翻译", self.card)
         self.lbl_title.setStyleSheet(
             f"color: {theme.INK}; font-size: {theme.FS_HEAD}px; "
-            "font-weight: 700; background: transparent; border: none;"
+            "font-weight: 600; background: transparent; border: none;"
         )
         top_bar.addWidget(self.lbl_title)
 
         self.lbl_lang = QLabel("划选来源", self.card)
         self.lbl_lang.setStyleSheet(
-            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
-            f"border: 1px solid {theme.BRAND_GREEN_BORDER}; border-radius: 8px; "
-            f"padding: 1px 7px; font-size: 11px; font-weight: 600;"
+            f"color: {theme.TEXT_MUTED}; font-size: {theme.FS_BADGE}px; "
+            "background: transparent; border: none;"
         )
         top_bar.addWidget(self.lbl_lang)
         top_bar.addStretch(1)
@@ -247,31 +256,21 @@ class FloatResultWindow(QWidget):
         self.btn_pin = QPushButton(self.card)
         self.btn_pin.setIcon(create_line_icon("pin", theme.SECONDARY, 12))
         self.btn_pin.setIconSize(QSize(12, 12))
-        self.btn_pin.setFixedSize(22, 22)
+        self.btn_pin.setFixedSize(24, 24)
         self.btn_pin.setToolTip("固定窗口（不自动隐藏）")
         self.btn_pin.setCursor(Qt.PointingHandCursor)
-        self.btn_pin.setStyleSheet(
-            f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 11px; }}"
-            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; border-color: {theme.BORDER}; }}"
-            f"QPushButton:pressed {{ background-color: {theme.BORDER}; }}"
-        )
         self.btn_pin.clicked.connect(self._toggle_pin)
         top_bar.addWidget(self.btn_pin)
 
-        btn_close = QPushButton(self.card)
-        btn_close.setIcon(create_line_icon("close", theme.SECONDARY, 12))
-        btn_close.setIconSize(QSize(12, 12))
-        btn_close.setFixedSize(22, 22)
-        btn_close.setFlat(True)
-        btn_close.setToolTip("关闭 (Esc)")
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setStyleSheet(
-            f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 11px; }}"
-            f"QPushButton:hover {{ background-color: {theme.SURFACE_MUTED}; border-color: {theme.BORDER}; }}"
-            f"QPushButton:pressed {{ background-color: {theme.BORDER}; }}"
-        )
-        btn_close.clicked.connect(self.hide)
-        top_bar.addWidget(btn_close)
+        self._btn_close = QPushButton(self.card)
+        self._btn_close.setIcon(create_line_icon("close", theme.SECONDARY, 12))
+        self._btn_close.setIconSize(QSize(12, 12))
+        self._btn_close.setFixedSize(24, 24)
+        self._btn_close.setFlat(True)
+        self._btn_close.setToolTip("关闭 (Esc)")
+        self._btn_close.setCursor(Qt.PointingHandCursor)
+        self._btn_close.clicked.connect(self.hide)
+        top_bar.addWidget(self._btn_close)
         card_layout.addLayout(top_bar)
 
         # 无原文区：txt_source 实例保留（display() 仍会 setPlainText），
@@ -291,10 +290,10 @@ class FloatResultWindow(QWidget):
             lambda: self._on_copy(self.btn_copy_src, self.current_source_text)
         )
 
-        # 2. 译文正文：15–16px 大字，白底无边框，单行/两行自适应。
+        # 2. 译文正文：15px 清晰阅读字号，纯白/石墨底无边框。
         self.txt_target = QTextEdit(self.card)
         self.txt_target.setReadOnly(True)
-        self.txt_target.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
+        self.txt_target.setFont(QFont(theme.UI_FONT_NAME, theme.FS_BODY))
         self.txt_target.document().setDocumentMargin(0)
         self.txt_target.setStyleSheet(
             f"QTextEdit {{ border: none; background: transparent; "
@@ -377,37 +376,97 @@ class FloatResultWindow(QWidget):
         row_secondary.addWidget(self.btn_polish_diff)
 
         row_secondary.addStretch(1)
-        self.lbl_engine = QLabel("DeepSeek-V3 · 0.8 s", self.card)
+        self.lbl_engine = QLabel("DeepSeek-V3", self.card)
         self.lbl_engine.setStyleSheet(
-            f"color: {theme.SECONDARY}; font-size: {theme.FS_BADGE}px; background: transparent;"
+            f"color: {theme.TEXT_MUTED}; font-family: {theme.FONT_MONO}; "
+            f"font-size: {theme.FS_BADGE}px; background: transparent;"
         )
         self.lbl_engine.setMinimumWidth(self.lbl_engine.sizeHint().width())
         row_secondary.addWidget(self.lbl_engine)
 
+        self._lbl_esc = QLabel("Esc", self.card)
+        self._lbl_esc.setAlignment(Qt.AlignCenter)
+        row_secondary.addWidget(self._lbl_esc)
+
         actions.addLayout(row_primary)
         actions.addLayout(row_secondary)
 
-        # _PILL_QSS 只有 padding、没有 min-width，空间不足时 Qt 会把按钮压到
-        # sizeHint 以下、中文被 clip。逐枚锁定最小宽度 = 当前 sizeHint，Qt 便
-        # 不能再压缩；两行分组已保证每行最小总宽 < 卡片可用宽（见规核实测）。
         for _pill in (self.btn_speak_tgt, self.btn_copy_tgt, self.btn_star,
                       self.btn_replay, self.btn_word_card, self.btn_polish_diff):
             _pill.setMinimumWidth(_pill.sizeHint().width())
 
-        # 供 _fit_height() 按实际布局量测两行工具栏高度。
         self._actions_wrap = actions
         card_layout.addLayout(actions)
 
-        # 「来自缓存」/「术语未命中」状态条；默认隐藏，由 set_meta / 流式回调填。
         self.lbl_meta = QLabel("", self.card)
         self.lbl_meta.setStyleSheet(
-            f"color: {theme.BRAND_GREEN_DEEP}; font-size: {theme.FS_BADGE}px; "
+            f"color: {theme.TEXT_MUTED}; font-size: {theme.FS_BADGE}px; "
             "background: transparent;"
         )
         self.lbl_meta.setVisible(False)
         card_layout.addWidget(self.lbl_meta)
 
         root_layout.addWidget(self.card)
+
+    def on_theme_changed(self, mode: str) -> None:
+        """浅/深双主题同步：纯白卡片与石墨深色卡片同源切换。"""
+        resolved = mode if mode in theme.PALETTES else "light"
+        self._mode = resolved
+        P = theme.PALETTES[resolved]
+        self.card.setStyleSheet(f"""
+            QFrame#FloatCard {{
+                background-color: {P['card_bg']};
+                border-radius: {theme.RADIUS_CARD}px;
+                border: 1px solid {P['window_border']};
+            }}
+        """)
+        self._lbl_title_dot.setStyleSheet(
+            f"background-color: {P['brand_green']}; border-radius: 3px; border: none;"
+        )
+        self.lbl_title.setStyleSheet(
+            f"color: {P['ink']}; font-size: {theme.FS_HEAD}px; "
+            "font-weight: 600; background: transparent; border: none;"
+        )
+        self.lbl_lang.setStyleSheet(
+            f"color: {P['muted']}; font-size: {theme.FS_BADGE}px; "
+            "background: transparent; border: none;"
+        )
+        icon_btn_qss = (
+            f"QPushButton {{ border: 1px solid transparent; background: transparent; border-radius: 6px; }}"
+            f"QPushButton:hover {{ background-color: {P['surface_muted']}; }}"
+            f"QPushButton:pressed {{ background-color: {P['surface_hover']}; }}"
+        )
+        self.btn_pin.setStyleSheet(icon_btn_qss)
+        self._btn_close.setStyleSheet(icon_btn_qss)
+        self._btn_close.setIcon(create_line_icon("close", P["secondary"], 12))
+        self.btn_pin.setIcon(
+            create_line_icon("pin", P["brand_green"] if self._pinned else P["secondary"], 12)
+        )
+        self.txt_target.setStyleSheet(
+            f"QTextEdit {{ border: none; background: transparent; "
+            f"color: {P['ink']}; font-size: {theme.FS_BODY}px; padding: 0px; }}"
+            + _float_scrollbar_qss(resolved)
+        )
+        pill = _pill_qss(resolved)
+        for btn in (self.btn_speak_tgt, self.btn_copy_tgt, self.btn_star,
+                    self.btn_replay, self.btn_word_card, self.btn_polish_diff):
+            btn.setStyleSheet(pill)
+        self.btn_speak_tgt.setIcon(create_line_icon("speaker", P["secondary"], 12))
+        self.btn_copy_tgt.setIcon(create_line_icon("copy", P["secondary"], 12))
+        self.cmb_rate.setStyleSheet(_combo_qss(_combo_arrow_url(), resolved))
+        self.lbl_engine.setStyleSheet(
+            f"color: {P['muted']}; font-family: {theme.FONT_MONO}; "
+            f"font-size: {theme.FS_BADGE}px; background: transparent;"
+        )
+        self._lbl_esc.setStyleSheet(
+            f"background-color: {P['kbd_bg']}; color: {P['secondary']}; "
+            f"border: 1px solid {P['kbd_border']}; border-radius: {theme.RADIUS_KBD}px; "
+            f"padding: 1px 6px; font-family: {theme.FONT_MONO}; font-size: 10.5px;"
+        )
+        self.lbl_meta.setStyleSheet(
+            f"color: {P['muted']}; font-size: {theme.FS_BADGE}px; background: transparent;"
+        )
+        self._refresh_star()
 
     def _fit_height(self, text: str, extra_chrome: int = 0) -> int:
         """按译文在当前卡片宽度下的排版高度推算窗口高度。
@@ -645,12 +704,10 @@ class FloatResultWindow(QWidget):
         self._auto_hide_after_result = True
 
     def _refresh_star(self):
-        """星标：已收藏取主题橙，未收藏取浅灰（方案 A 星标规则）。
-
-        胶囊形态由 ``_PILL_QSS`` 保持；文字用普通汉字，星形由
-        QPainter 图标提供，避免雅黑缺 ★/☆ 字形回退成方块。
-        """
-        color = theme.STAR if self.is_starred else theme.STAR_INACTIVE
+        """星标：已收藏取品牌强调橙，未收藏取中性次级色（浅/深双主题一致）。"""
+        mode = getattr(self, "_mode", theme.current_mode())
+        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+        color = P["brand_green"] if self.is_starred else P["muted"]
         self.btn_star.setText("已收藏" if self.is_starred else "收藏")
         self.btn_star.setIcon(create_line_icon(
             "star_filled" if self.is_starred else "star_outline", color, 12
@@ -658,26 +715,26 @@ class FloatResultWindow(QWidget):
         if self.is_starred:
             self.btn_star.setStyleSheet(f"""
                 QPushButton {{
-                    background-color: {theme.WARM_ACCENT_SOFT_BG};
-                    color: {theme.WARM_ACCENT};
-                    border: 1px solid {theme.WARM_ACCENT_BORDER};
-                    border-radius: {theme.RADIUS_PILL}px;
-                    padding: 4px 12px;
+                    background-color: {P['brand_green_soft']};
+                    color: {P['brand_green']};
+                    border: 1px solid {P['brand_green_border']};
+                    border-radius: {theme.RADIUS_BTN}px;
+                    padding: 4px 10px;
                     font-size: {theme.FS_BADGE}px;
                     font-weight: 600;
                 }}
                 QPushButton:hover {{
-                    background-color: {theme.WARM_ACCENT_PALE};
-                    border-color: {theme.WARM_ACCENT};
+                    background-color: {P['brand_green_pale']};
+                    border-color: {P['brand_green']};
                 }}
                 QPushButton:pressed {{
-                    background-color: {theme.WARM_ACCENT_BORDER};
+                    background-color: {P['brand_green_pale']};
                     padding-top: 5px;
                     padding-bottom: 3px;
                 }}
             """)
         else:
-            self.btn_star.setStyleSheet(_PILL_QSS)
+            self.btn_star.setStyleSheet(_pill_qss(mode))
 
     def _toggle_star(self):
         if self.current_record_id > 0:

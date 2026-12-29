@@ -48,8 +48,8 @@ _LANG_LABELS = {
         "src_index": 0,
         "tgt_index": 2,
         "tgt_lang": "中文",
-        "src_counter": "原文输入 · 46 词 / 298 字符",
-        "capsule": "● DeepSeek-V3 · 210ms 极速",
+        "src_counter": "原文 · 准备输入",
+        "capsule": "● DeepSeek-V3 · 就绪",
     },
     "dark": {
         "src": ["自动检测 (中文)", "中文 (简体)", "English"],
@@ -57,15 +57,15 @@ _LANG_LABELS = {
         "src_index": 0,
         "tgt_index": 1,
         "tgt_lang": "English",
-        "src_counter": "原文输入 · 34 字",
-        "capsule": "● DeepSeek-V3 · 180ms",
+        "src_counter": "原文 · 准备输入",
+        "capsule": "● DeepSeek-V3 · 就绪",
     },
 }
 
 # 词汇卡静态稿面示例（P0 占位，不做词典 / AI 解析）。
 _VOCAB_DATA = {
-    "light": ("modularity", "[ˌmɒdʒ…]", "n.", "模块化；组件化特性…"),
-    "dark": ("reschedule", "[ˌriː…]", "v.", "重新安排时间；改期"),
+    "light": ("modularity", "/ˌmɒdʒ.ʊˈlær.ə.ti/", "n.", "模块化；组件化特性。"),
+    "dark": ("reschedule", "/ˌriːˈʃedʒ.uːl/", "v.", "重新安排时间；改期。"),
 }
 
 
@@ -149,7 +149,7 @@ QFrame#VocabularyHost {{
     border: none;
 }}
 QSplitter#EditorSplitter::handle:horizontal {{
-    background-color: {P['secondary']};
+    background-color: {P['splitter']};
     width: {theme.HAIRLINE_WIDTH}px;
     border: none;
 }}
@@ -162,25 +162,26 @@ QPushButton#HeaderIconBtn:hover {{
     background-color: {P['surface_muted']};
 }}
 QLabel#WorkspaceTag {{
-    color: {P['secondary']};
+    color: {P['muted']};
     font-size: {theme.FS_AUX}px;
     background: transparent;
 }}
 QLabel#TgtLangGreen {{
-    color: {P['brand_green']};
+    color: {P['ink']};
     font-size: {theme.FS_HEAD}px;
     font-weight: 600;
     background: transparent;
 }}
 QLabel#PolishBadge {{
-    color: {P['brand_green_deep']};
-    background-color: {P['brand_green_soft']};
-    border-radius: {theme.RADIUS_PILL}px;
-    padding: 3px 10px;
+    color: {P['secondary']};
+    background-color: {P['surface_muted']};
+    border: {theme.HAIRLINE_WIDTH}px solid {P['border']};
+    border-radius: {theme.RADIUS_BTN}px;
+    padding: 2px 8px;
     font-size: {theme.FS_BADGE}px;
 }}
 QLabel#StatusBarText {{
-    color: {P['secondary']};
+    color: {P['muted']};
     font-size: {theme.FS_BADGE}px;
     background: transparent;
 }}
@@ -311,11 +312,13 @@ QLabel#StatusBarText {{
         self.btn_bar_settings.clicked.connect(self.request_settings.emit)
         lang_bar.addWidget(self.btn_bar_settings)
 
-        # 旧「立即翻译」大按钮：实例与 do_translate 接线保留，隐藏。
-        self.btn_translate = QPushButton("立即翻译 (Ctrl+Enter)", body)
+        # 主操作「立即翻译」按钮置于底栏右侧（macOS 显示 ⌘ ↵，Windows 显示 Ctrl + Enter）
+        _submit_hint = "⌘ ↵" if IS_MAC else "Ctrl+Enter"
+        self.btn_translate = QPushButton(f"立即翻译  {_submit_hint}", body)
         self.btn_translate.setProperty("class", "PrimaryBtn")
+        self.btn_translate.setFixedHeight(30)
+        self.btn_translate.setCursor(Qt.PointingHandCursor)
         self.btn_translate.clicked.connect(self.do_translate)
-        self.btn_translate.setVisible(False)
         body_layout.addLayout(lang_bar)
 
         # 2. 双栏编辑区：QSplitter 的 handle 由公共 QSS 画 1px 竖线
@@ -360,8 +363,8 @@ QLabel#StatusBarText {{
         l_layout.addLayout(h_left_tools)
 
         self.txt_source = _WordPickTextEdit(left_panel)
-        self.txt_source.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
-        self.txt_source.setPlaceholderText("在此键入要翻译的文字...")
+        self.txt_source.setFont(QFont(theme.UI_FONT_NAME, theme.FS_BODY))
+        self.txt_source.setPlaceholderText("在此输入要翻译的文字")
         self.txt_source.document().setDocumentMargin(8)
         # T04：双击取词（B 取词入口），不改 do_translate / keyPressEvent 语义。
         self.txt_source.word_picked.connect(self._on_word_picked)
@@ -409,21 +412,18 @@ QLabel#StatusBarText {{
         r_layout.addLayout(h_right_tools)
 
         self.txt_target = QTextEdit(right_panel)
-        self.txt_target.setFont(QFont("Microsoft YaHei", theme.FS_BODY))
+        self.txt_target.setFont(QFont(theme.UI_FONT_NAME, theme.FS_BODY))
         self.txt_target.setReadOnly(True)
         self.txt_target.document().setDocumentMargin(8)
         # 不再写 background: SURFACE_MUTED 灰底；白底由公共 QSS 按 mode 注入。
         r_layout.addWidget(self.txt_target, 1)
 
-        # 绿色 AI 润色徽标（图标 QPainter 现画，不用 ✦ 字形）
+        # 译文风格标注（去 AI 闪星装饰，保留实例属性兼容旧引用）
         polish_bar = QHBoxLayout()
         self._lbl_polish_icon = QLabel(right_panel)
-        self._lbl_polish_icon.setPixmap(
-            create_line_icon("sparkle", theme.BRAND_GREEN, 14).pixmap(QSize(14, 14))
-        )
-        self._lbl_polish_icon.setFixedSize(14, 14)
-        polish_bar.addWidget(self._lbl_polish_icon)
-        self.lbl_polish = _aux_label("Manggo AI 智能深度润色", right_panel, "PolishBadge")
+        self._lbl_polish_icon.setFixedSize(0, 0)
+        self._lbl_polish_icon.setVisible(False)
+        self.lbl_polish = _aux_label("流畅润色", right_panel, "PolishBadge")
         polish_bar.addWidget(self.lbl_polish)
         polish_bar.addStretch(1)
         r_layout.addLayout(polish_bar)
@@ -443,21 +443,27 @@ QLabel#StatusBarText {{
         body_layout.addWidget(splitter, 1)
         main_layout.addWidget(body, 1)
 
-        # 3. 底部状态栏：满宽浅灰整条，纯展示、不新增任何触发逻辑。
+        # 3. 底部状态栏：实体键帽快捷键（按平台展示 ⌘ ↵ / Ctrl Enter）+ 主操作按钮
         status_bar = QFrame(self)
         status_bar.setObjectName("MainWindowStatusBar")
-        status_bar.setFixedHeight(38)
+        status_bar.setFixedHeight(44)
         sb_layout = QHBoxLayout(status_bar)
         sb_layout.setContentsMargins(theme.SPACE_WIN, 0, theme.SPACE_WIN, 0)
         sb_layout.setSpacing(6)
-        sb_layout.addWidget(_aux_label("提交翻译", status_bar, "StatusBarText"))
-        sb_layout.addWidget(make_kbd("Ctrl", parent=status_bar))
-        sb_layout.addWidget(make_kbd("Enter", parent=status_bar))
+        sb_layout.addWidget(_aux_label("任意输入框连按", status_bar, "StatusBarText"))
+        sb_layout.addWidget(make_kbd("Space ×3", parent=status_bar))
+        sb_layout.addWidget(_aux_label("就地转译", status_bar, "StatusBarText"))
         sb_layout.addSpacing(theme.SPACE_SECTION)
-        sb_layout.addWidget(_aux_label("输入框内连按", status_bar, "StatusBarText"))
-        sb_layout.addWidget(make_kbd("Space", parent=status_bar))
-        sb_layout.addWidget(_aux_label("×3 就地转译", status_bar, "StatusBarText"))
+        sb_layout.addWidget(_aux_label("提交翻译", status_bar, "StatusBarText"))
+        if IS_MAC:
+            sb_layout.addWidget(make_kbd("⌘", parent=status_bar))
+            sb_layout.addWidget(make_kbd("↵", parent=status_bar))
+        else:
+            sb_layout.addWidget(make_kbd("Ctrl", parent=status_bar))
+            sb_layout.addWidget(make_kbd("Enter", parent=status_bar))
         sb_layout.addStretch(1)
+        self.btn_translate.setParent(status_bar)
+        sb_layout.addWidget(self.btn_translate)
         main_layout.addWidget(status_bar, 0)
 
     # ------------------------------------------------------------------
@@ -541,33 +547,6 @@ QLabel#StatusBarText {{
         card = make_vocabulary_card(
             word, phonetic, pos, definition, starred=True, parent=self._vocab_host
         )
-        P = theme.PALETTES.get(mode, theme.PALETTES["light"])
-        recolor = {
-            word: (P["ink"], theme.FS_HEAD, 700),
-            phonetic: (P["secondary"], theme.FS_AUX, 400),
-            f"{pos} {definition}".strip(): (P["ink"], theme.FS_AUX, 400),
-            "已收录生词本": (P["brand_green"], theme.FS_BADGE, 400),
-        }
-        for label in card.findChildren(QLabel):
-            spec = recolor.get(label.text())
-            if spec is None:
-                continue
-            color, size, weight = spec
-            label.setStyleSheet(
-                f"color: {color}; font-size: {size}px; font-weight: {weight}; "
-                "background: transparent;"
-            )
-        icon_labels = [
-            label for label in card.findChildren(QLabel)
-            if label.pixmap() is not None and not label.pixmap().isNull()
-        ]
-        if len(icon_labels) >= 2:
-            icon_labels[0].setPixmap(
-                create_line_icon("check", P["brand_green"], 14).pixmap(QSize(14, 14))
-            )
-            icon_labels[1].setPixmap(
-                create_line_icon("star_filled", theme.WARM_ACCENT, 14).pixmap(QSize(14, 14))
-            )
         self._vocab_layout.addWidget(card)
 
     def on_theme_changed(self, mode: str) -> None:
@@ -617,10 +596,11 @@ QLabel#StatusBarText {{
             return
         P = theme.PALETTES["dark"]
         self.lbl_polish.setStyleSheet(
-            f"color: {P['brand_green_border']}; "
-            f"background-color: {P['brand_green_soft']}; "
-            f"border-radius: {theme.RADIUS_PILL}px; "
-            f"padding: 3px 10px; font-size: {theme.FS_BADGE}px;"
+            f"color: {P['secondary']}; "
+            f"background-color: {P['surface_muted']}; "
+            f"border: 1px solid {P['border']}; "
+            f"border-radius: {theme.RADIUS_BTN}px; "
+            f"padding: 2px 8px; font-size: {theme.FS_BADGE}px;"
         )
         editor_sheet = (
             f"background-color: {P['surface']}; border: none; "

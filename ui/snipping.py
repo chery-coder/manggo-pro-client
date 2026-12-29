@@ -9,7 +9,7 @@ from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QCursor, QFon
 
 from ui import theme
 from core.logging import debug as _log_debug
-from core.platform import IS_MAC
+from core.platform import IS_MAC, IS_WINDOWS
 from core.overlay_layout import to_device_rect
 from ui.overlay_window import ScreenGeometry
 
@@ -165,8 +165,8 @@ class SnippingWidget(QWidget):
         # 1. 绘制底层屏幕截图
         painter.drawPixmap(0, 0, self.full_screen_pixmap)
 
-        # 2. 灰蓝半透明遮罩（设计稿 rgba(91,100,114,.7) ≈ alpha 178）
-        painter.fillRect(self.rect(), QColor(91, 100, 114, 178))
+        # 2. 克制石墨暗场遮罩（无灰蓝杂色）
+        painter.fillRect(self.rect(), QColor(10, 10, 12, 138))
 
         # 3. 顶部居中墨色圆角提示条（纯 QPainter 自绘，不接任何信号）
         self._draw_hint_bar(painter)
@@ -205,22 +205,21 @@ class SnippingWidget(QWidget):
         """
         text = "拖拽框选要识别的区域 · 右键或 Esc 取消"
         painter.save()
-        font = QFont("Microsoft YaHei", 11)
+        font = QFont(theme.UI_FONT_NAME, 11)
         painter.setFont(font)
         fm = painter.fontMetrics()
         text_w = fm.horizontalAdvance(text)
         text_h = fm.height()
-        pad_x, pad_y = 18, 10
-        icon_size, icon_gap, arm = 14, 10, 5
+        pad_x, pad_y = 14, 8
+        icon_size, icon_gap, arm = 14, 8, 5
         bar_w = pad_x * 2 + icon_size + icon_gap + text_w
         bar_h = text_h + pad_y * 2
         bar_x = max(8, (self.width() - bar_w) // 2)
         bar_y = 24
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(theme.DARK_HINT_BAR))
-        painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h,
-                                bar_h / 2.0, bar_h / 2.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 32), 1))
+        painter.setBrush(QColor(24, 24, 27, 232))
+        painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h, 8.0, 8.0)
 
         # crop 四角裁剪框图标（代替缺字形的 ⌗）
         pen = QPen(QColor("#FFFFFF"))
@@ -250,15 +249,14 @@ class SnippingWidget(QWidget):
         painter.restore()
 
     def _draw_selection(self, painter: QPainter, rect: QRect) -> None:
-        """2px 绿实线框 + 四角/四边中点共 8 个绿圆点把手（Ø8）。"""
+        """1.5px 熟芒琥珀橙实线框 + 白底细边方形定位柄（无发光无杂色）。"""
         painter.save()
-        pen = QPen(QColor(theme.BRAND_GREEN), 2, Qt.SolidLine)
+        accent = QColor("#E86B25")
+        pen = QPen(accent, 1.5, Qt.SolidLine)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(rect)
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(theme.BRAND_GREEN))
         cx, cy = rect.center().x(), rect.center().y()
         handles = (
             (rect.left(), rect.top()),
@@ -270,51 +268,47 @@ class SnippingWidget(QWidget):
             (rect.left(), rect.bottom()),
             (rect.left(), cy),
         )
+        painter.setPen(QPen(accent, 1.5))
+        painter.setBrush(QColor("#FFFFFF"))
         for hx, hy in handles:
-            painter.drawEllipse(QPoint(int(hx), int(hy)), 4, 4)
+            painter.drawRoundedRect(int(hx) - 4, int(hy) - 4, 8, 8, 2.0, 2.0)
         painter.restore()
 
     def _draw_size_chip(self, painter: QPainter, rect: QRect) -> None:
-        """深色圆角尺寸 chip「632 x 68」，置于选区左上角上方（K10：稿面用字母 x）。"""
-        text = f"{rect.width()} x {rect.height()}"
+        """深色等宽尺寸读数「648 × 112 px」，置于选区左上角上方。"""
+        text = f"{rect.width()} × {rect.height()} px"
         painter.save()
-        font = QFont("Microsoft YaHei", 10)
-        font.setBold(True)
+        font = QFont(theme.MONO_FONT_NAME, 10)
+        font.setWeight(QFont.Medium)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        chip_w = fm.horizontalAdvance(text) + 20
-        chip_h = fm.height() + 10
+        chip_w = fm.horizontalAdvance(text) + 18
+        chip_h = fm.height() + 8
         chip_x = rect.left()
         chip_y = rect.top() - chip_h - 8
         if chip_y < 8:
-            # 贴近屏幕上沿时改落在选区内部，避免出屏
             chip_y = rect.top() + 8
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(theme.DARK_CHIP))
-        painter.drawRoundedRect(chip_x, chip_y, chip_w, chip_h, 6.0, 6.0)
-        painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(chip_x + 10, chip_y + 5 + fm.ascent(), text)
+        painter.setPen(QPen(QColor(255, 255, 255, 32), 1))
+        painter.setBrush(QColor(24, 24, 27, 235))
+        painter.drawRoundedRect(chip_x, chip_y, chip_w, chip_h, 5.0, 5.0)
+        painter.setPen(QColor("#EDEDEC"))
+        painter.drawText(chip_x + 9, chip_y + 4 + fm.ascent(), text)
         painter.restore()
 
     def _draw_action_bar(self, painter: QPainter, rect: QRect) -> None:
-        """底部白色胶囊操作条：左「取消 Esc」白底灰字 / 右「识别并翻译 Enter」深绿实底白字。
-
-        K01：仍然是纯 QPainter 自绘（不创建 QWidget），但把两枚胶囊的
-        命中矩形记到 ``self._action_rects``，鼠标点击即可确认 / 取消；
-        同时 Enter / Esc 也能触发（见 keyPressEvent）。
-        """
+        """底部克制深色操作条：左「取消 Esc」深灰次按钮 / 右「识别并翻译」柔白主按钮。"""
         left_text = "取消  Esc"
-        right_text = "识别并翻译  Enter"
+        right_text = "识别并翻译  ↵" if IS_MAC else "识别并翻译  Enter"
         painter.save()
-        font = QFont("Microsoft YaHei", 11)
+        font = QFont(theme.UI_FONT_NAME, 11)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        pad_x, pad_y = 18, 9
+        pad_x, pad_y = 14, 7
         left_w = fm.horizontalAdvance(left_text) + pad_x * 2
         left_h = fm.height() + pad_y * 2
         right_font = QFont(font)
-        right_font.setBold(True)
+        right_font.setWeight(QFont.DemiBold)
         painter.setFont(right_font)
         rfm = painter.fontMetrics()
         right_w = rfm.horizontalAdvance(right_text) + pad_x * 2
@@ -325,45 +319,35 @@ class SnippingWidget(QWidget):
         bar_w = outer_pad * 2 + left_w + gap + right_w
         bar_h = outer_pad * 2 + pill_h
         bar_x = rect.center().x() - bar_w // 2
-        bar_y = rect.bottom() + 18
+        bar_y = rect.bottom() + 14
         if bar_y + bar_h > self.height() - 8:
-            bar_y = rect.top() - bar_h - 18
+            bar_y = rect.top() - bar_h - 14
         bar_x = max(8, min(bar_x, self.width() - bar_w - 8))
         bar_y = max(8, min(bar_y, self.height() - bar_h - 8))
 
-        # 柔和投影
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 45))
-        painter.drawRoundedRect(bar_x + 2, bar_y + 4, bar_w, bar_h,
-                                bar_h / 2.0, bar_h / 2.0)
-        # 白色圆角容器
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h,
-                                bar_h / 2.0, bar_h / 2.0)
+        painter.setBrush(QColor(0, 0, 0, 72))
+        painter.drawRoundedRect(bar_x + 1, bar_y + 4, bar_w, bar_h, 10.0, 10.0)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 32), 1))
+        painter.setBrush(QColor(25, 25, 29, 245))
+        painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h, 10.0, 10.0)
 
         lx, ly = bar_x + outer_pad, bar_y + outer_pad
-        # 左胶囊：白底细边灰字；hover 时转浅绿底 + 绿边 + 深绿字。
         hover_cancel = self._hover_action == "cancel"
-        painter.setBrush(QColor(theme.BRAND_GREEN_SOFT if hover_cancel else "#FFFFFF"))
-        edge = QPen(QColor(theme.BRAND_GREEN_BORDER if hover_cancel else theme.BORDER),
-                    1, Qt.SolidLine)
-        painter.setPen(edge)
-        painter.drawRoundedRect(lx, ly, left_w, pill_h,
-                                pill_h / 2.0, pill_h / 2.0)
-        painter.setPen(QColor(theme.BRAND_GREEN_DEEP if hover_cancel else theme.SECONDARY))
+        painter.setBrush(QColor("#323238" if hover_cancel else "#232327"))
+        painter.setPen(QPen(QColor(255, 255, 255, 32), 1, Qt.SolidLine))
+        painter.drawRoundedRect(lx, ly, left_w, pill_h, 6.0, 6.0)
+        painter.setPen(QColor("#EDEDEC" if hover_cancel else "#D4D4D8"))
         painter.setFont(font)
         painter.drawText(QRect(lx, ly, left_w, pill_h), Qt.AlignCenter, left_text)
 
-        # 右胶囊：BRAND_GREEN_DEEP 实底白字；hover 时提亮一档，形成按压前的反馈。
         hover_confirm = self._hover_action == "confirm"
         rx = lx + left_w + gap
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(
-            theme.BRAND_GREEN_DARK if hover_confirm else theme.BRAND_GREEN_DEEP
-        ))
-        painter.drawRoundedRect(rx, ly, right_w, pill_h,
-                                pill_h / 2.0, pill_h / 2.0)
-        painter.setPen(QColor("#FFFFFF"))
+        painter.setBrush(QColor("#FFFFFF" if hover_confirm else "#EDEDEC"))
+        painter.drawRoundedRect(rx, ly, right_w, pill_h, 6.0, 6.0)
+        painter.setPen(QColor("#141416"))
         painter.setFont(right_font)
         painter.drawText(QRect(rx, ly, right_w, pill_h), Qt.AlignCenter, right_text)
         painter.restore()

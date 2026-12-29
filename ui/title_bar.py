@@ -34,8 +34,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton
 
 from core.platform import IS_WINDOWS
@@ -57,8 +57,8 @@ _TITLEBAR_HEIGHT = 44
 _WIN_BTN_W = 46
 _WIN_BTN_H = 32
 _WIN_BTN_ICON = 12
-_WIN_BTN_HOVER_BG = "#E9EAEC"
-_WIN_BTN_HOVER_BG_DARK = "#2F3140"
+_WIN_BTN_HOVER_BG = "#ECECEE"
+_WIN_BTN_HOVER_BG_DARK = "#2A2A2F"
 _WIN_BTN_CLOSE_HOVER_BG = "#E81123"  # Windows 11 关闭按钮 hover 红
 _WIN_BTN_GLYPH_HOVER = "#FFFFFF"
 
@@ -170,20 +170,30 @@ class CustomTitleBar(QFrame):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _make_app_mark() -> QPixmap:
-        """QPainter 现画 20px 橙圆 M（不用字体图标，避免缺字形）。"""
+    def _make_app_mark(dark: bool = False) -> QPixmap:
+        """QPainter 现画 20px 扁平单色芒果轮廓与叶片（零渐变、零发光）。"""
         pixmap = QPixmap(20, 20)
         pixmap.fill(Qt.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setBrush(QColor(theme.WARM_ACCENT))
+        accent = "#E86B25" if dark else theme.WARM_ACCENT
+        leaf_color = theme.PALETTES["dark" if dark else "light"]["title_text"]
+
+        painter.setBrush(QColor(accent))
         painter.setPen(Qt.NoPen)
-        painter.drawEllipse(0, 0, 20, 20)
-        font = QFont("Arial", 11)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(pixmap.rect(), Qt.AlignCenter, "M")
+        painter.drawEllipse(QRectF(3.5, 4.5, 13.0, 13.5))
+
+        leaf = QPainterPath()
+        leaf.moveTo(QPointF(10.8, 4.0))
+        leaf.quadTo(QPointF(12.2, 1.8), QPointF(15.2, 2.0))
+        leaf.quadTo(QPointF(14.5, 4.2), QPointF(11.4, 4.5))
+        pen = QPen(QColor(leaf_color))
+        pen.setWidthF(1.3)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(leaf)
         painter.end()
         return pixmap
 
@@ -207,10 +217,10 @@ class CustomTitleBar(QFrame):
 
         self._app_mark = QLabel(self)
         self._app_mark.setObjectName("AppMark")
-        self._app_mark.setPixmap(self._make_app_mark())
+        self._app_mark.setPixmap(self._make_app_mark(self._dark))
         self._app_mark.setFixedSize(20, 20)
         self._app_mark.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._app_mark.setVisible(self._show_app_icon or self._dark)
+        self._app_mark.setVisible(True)
 
         self._lbl_title = QLabel(self._title, self)
         self._lbl_title.setObjectName("TitleText")
@@ -264,6 +274,7 @@ class CustomTitleBar(QFrame):
         text = palette["title_text"]
         capsule_bg = palette["capsule_bg"]
         capsule_text = palette["capsule_text"]
+        capsule_border = palette["capsule_border"]
         hover = palette["surface_muted"]
         win_hover = _WIN_BTN_HOVER_BG_DARK if self._dark else _WIN_BTN_HOVER_BG
         return f"""
@@ -309,10 +320,11 @@ QPushButton#TitleDotMax:hover {{
 QLabel#StatusCapsule {{
     background-color: {capsule_bg};
     color: {capsule_text};
-    border-radius: {theme.RADIUS_PILL}px;
-    padding: 4px 12px;
+    border: {theme.HAIRLINE_WIDTH}px solid {capsule_border};
+    border-radius: {theme.RADIUS_BTN}px;
+    padding: 3px 10px;
     font-size: {theme.FS_BADGE}px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 QPushButton#TitleAction {{
     border: none;
@@ -405,7 +417,8 @@ QPushButton#WinBtnClose:hover {{
         self._dark = bool(dark)
         self.setProperty("dark", "true" if self._dark else "false")
         self._capsule.setProperty("dark", "true" if self._dark else "false")
-        self._app_mark.setVisible(self._show_app_icon or self._dark)
+        self._app_mark.setPixmap(self._make_app_mark(self._dark))
+        self._app_mark.setVisible(True)
         self.setStyleSheet(self._stylesheet())
         self.style().polish(self)
         self.style().polish(self._capsule)

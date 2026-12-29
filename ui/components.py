@@ -148,38 +148,21 @@ def make_provider_card(
     card.provider_title = title
     card.icon_kind = icon_kind
 
-    color_map = {
-        "brand_deepseek": "#0284C7", "deepseek": "#0284C7", "bolt": theme.BRAND_GREEN,
-        "brand_openai": "#10A37F", "openai": "#10A37F", "sparkle": theme.BRAND_GREEN,
-        "brand_qwen": theme.WARM_ACCENT, "qwen": theme.WARM_ACCENT, "diamond": theme.WARM_ACCENT,
-        "brand_ollama": "#6366F1", "ollama": "#6366F1", "terminal": "#6366F1",
-    }
-    icon_color = color_map.get(icon_kind, theme.BRAND_GREEN)
+    mode = theme.current_mode()
+    P = theme.PALETTES.get(mode, theme.PALETTES["light"])
+    icon_color = P["secondary"]
     root = QVBoxLayout(card)
     root.setContentsMargins(14, 12, 14, 12)
     root.setSpacing(6)
 
     head = QHBoxLayout()
-    head.setSpacing(6)
+    head.setSpacing(8)
 
     icon_box = QFrame(card)
     icon_box.setFixedSize(24, 24)
-    bg_map = {
-        "brand_deepseek": ("rgba(2, 132, 199, 0.12)", "rgba(2, 132, 199, 0.25)"),
-        "deepseek": ("rgba(2, 132, 199, 0.12)", "rgba(2, 132, 199, 0.25)"),
-        "brand_openai": ("rgba(16, 163, 127, 0.12)", "rgba(16, 163, 127, 0.25)"),
-        "openai": ("rgba(16, 163, 127, 0.12)", "rgba(16, 163, 127, 0.25)"),
-        "brand_qwen": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
-        "qwen": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
-        "brand_ollama": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
-        "ollama": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
-        "bolt": ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"),
-        "diamond": ("rgba(234, 88, 12, 0.12)", "rgba(234, 88, 12, 0.25)"),
-        "terminal": ("rgba(99, 102, 241, 0.12)", "rgba(99, 102, 241, 0.25)"),
-        "sparkle": ("rgba(14, 165, 233, 0.12)", "rgba(14, 165, 233, 0.25)"),
-    }
-    bg, bd = bg_map.get(icon_kind, ("rgba(46, 204, 113, 0.12)", "rgba(46, 204, 113, 0.25)"))
-    icon_box.setStyleSheet(f"background-color: {bg}; border: 1px solid {bd}; border-radius: 6px;")
+    icon_box.setStyleSheet(
+        f"background-color: {P['surface_muted']}; border: 1px solid {P['border']}; border-radius: 6px;"
+    )
     ib_l = QHBoxLayout(icon_box)
     ib_l.setContentsMargins(0, 0, 0, 0)
     ib_l.setAlignment(Qt.AlignCenter)
@@ -192,24 +175,24 @@ def make_provider_card(
 
     title_label = QLabel(title, card)
     title_label.setStyleSheet(
-        f"color: {theme.INK}; font-size: 13px; font-weight: 600; background: transparent;"
+        f"color: {P['ink']}; font-size: 13px; font-weight: 600; background: transparent;"
     )
     head.addWidget(title_label)
     head.addStretch(1)
 
     if latency:
-        capsule = make_status_capsule(f"● {latency}", parent=card)
-        capsule.setStyleSheet(
-            f"background-color: {theme.BRAND_GREEN_SOFT}; color: {theme.BRAND_GREEN_DEEP}; "
-            f"border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 600;"
+        latency_label = QLabel(latency, card)
+        latency_label.setStyleSheet(
+            f"color: {P['muted']}; font-family: {theme.FONT_MONO}; "
+            f"font-size: {theme.FS_BADGE}px; background: transparent;"
         )
-        head.addWidget(capsule)
+        head.addWidget(latency_label)
     root.addLayout(head)
 
     desc = QLabel(subtitle, card)
     desc.setWordWrap(True)
     desc.setStyleSheet(
-        f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; line-height: 1.3; background: transparent;"
+        f"color: {P['secondary']}; font-size: {theme.FS_AUX}px; line-height: 1.4; background: transparent;"
     )
     root.addWidget(desc)
     return card
@@ -229,58 +212,63 @@ def make_vocabulary_card(
     挂 ``QFrame.VocabularyCard``（12px 圆角 + 1px 细边）。长文本
     ``setWordWrap(True)``，不还原设计稿 x≈580 的硬裁。
     """
+    mode = theme.current_mode()
+    P = theme.PALETTES.get(mode, theme.PALETTES["light"])
     card = QFrame(parent)
     card.setProperty("class", "VocabularyCard")
     root = QVBoxLayout(card)
-    root.setContentsMargins(theme.SPACE_CARD, theme.SPACE_CTRL,
-                           theme.SPACE_CARD, theme.SPACE_CTRL)
+    root.setContentsMargins(16, 12, 16, 12)
     root.setSpacing(6)
 
     head = QHBoxLayout()
     head.setSpacing(theme.SPACE_CTRL)
     word_label = QLabel(word, card)
     word_label.setStyleSheet(
-        f"color: {theme.INK}; font-size: {theme.FS_HEAD}px; font-weight: 700; background: transparent;"
+        f"color: {P['ink']}; font-size: 15px; font-weight: 600; background: transparent;"
     )
     head.addWidget(word_label)
     phonetic_label = QLabel(phonetic, card)
     phonetic_label.setStyleSheet(
-        f"color: {theme.SECONDARY}; font-size: {theme.FS_AUX}px; background: transparent;"
+        f"color: {P['muted']}; font-family: {theme.FONT_MONO}; "
+        f"font-size: {theme.FS_AUX}px; background: transparent;"
     )
     head.addWidget(phonetic_label)
     head.addStretch(1)
-    root.addLayout(head)
-
-    definition_label = QLabel(f"{pos} {definition}".strip(), card)
-    definition_label.setWordWrap(True)
-    definition_label.setStyleSheet(
-        f"color: {theme.TEXT_SECONDARY}; font-size: {theme.FS_AUX}px; background: transparent;"
-    )
-    root.addWidget(definition_label)
-
-    foot = QHBoxLayout()
-    foot.setSpacing(6)
-    check_label = QLabel(card)
-    check_label.setPixmap(
-        icons.create_line_icon("check", theme.BRAND_GREEN, 14).pixmap(QSize(14, 14))
-    )
-    check_label.setFixedSize(14, 14)
-    foot.addWidget(check_label)
-
-    saved_label = QLabel("已收录生词本", card)
-    saved_label.setStyleSheet(
-        f"color: {theme.BRAND_GREEN_DEEP}; font-size: {theme.FS_BADGE}px; background: transparent;"
-    )
-    foot.addWidget(saved_label)
 
     star_label = QLabel(card)
     star_kind = "star_filled" if starred else "star_outline"
-    star_color = theme.WARM_ACCENT if starred else theme.STAR_INACTIVE
+    star_color = P["brand_green"] if starred else P["muted"]
     star_label.setPixmap(
         icons.create_line_icon(star_kind, star_color, 14).pixmap(QSize(14, 14))
     )
     star_label.setFixedSize(14, 14)
-    foot.addWidget(star_label)
+    head.addWidget(star_label)
+    root.addLayout(head)
+
+    def_row = QHBoxLayout()
+    def_row.setSpacing(6)
+    if pos:
+        pos_label = QLabel(pos, card)
+        pos_label.setStyleSheet(
+            f"color: {P['brand_green']}; font-family: {theme.FONT_MONO}; "
+            f"font-size: {theme.FS_BADGE}px; background: transparent;"
+        )
+        def_row.addWidget(pos_label, 0, Qt.AlignTop)
+    definition_label = QLabel(definition.strip(), card)
+    definition_label.setWordWrap(True)
+    definition_label.setStyleSheet(
+        f"color: {P['secondary']}; font-size: {theme.FS_AUX}px; background: transparent;"
+    )
+    def_row.addWidget(definition_label, 1)
+    root.addLayout(def_row)
+
+    foot = QHBoxLayout()
+    foot.setSpacing(6)
+    saved_label = QLabel("已收录至生词本", card)
+    saved_label.setStyleSheet(
+        f"color: {P['muted']}; font-size: {theme.FS_BADGE}px; background: transparent;"
+    )
+    foot.addWidget(saved_label)
     foot.addStretch(1)
     root.addLayout(foot)
     return card

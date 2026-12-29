@@ -169,7 +169,8 @@ class SettingsWiringGuardTest(unittest.TestCase):
 
     def test_model_status_and_progress_wired(self):
         for token in ("ModelManager", "ModelSpec", "mgr.status(key)",
-                      "mgr.download(key, _on_progress)", "QProgressBar",
+                      "self.mgr.download(self.key, self.progress.emit)",
+                      "_ModelDownloadWorker", "QProgressBar",
                       "bar_model_download", "lbl_model_status",
                       "未安装离线模型", "model_download_base"):
             self.assertIn(token, SETTINGS_SRC)

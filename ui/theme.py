@@ -32,28 +32,36 @@ import weakref
 from types import SimpleNamespace
 from typing import Any
 
+from core.platform import IS_MAC, IS_WINDOWS
+
 # ============================================================================
-# S1 · 绿 / 橙双组 token
+# S1 · Unslop 桌面端单一品牌强调色（熟芒琥珀橙）+ 纯白 / 石墨双色阶 token
 # ============================================================================
 
-# ---- 品牌主色组（绿）：PrimaryBtn / 聚焦边 / 复选框 / 滑块 / 导航竖线 /
-#      下拉选中 / 滚动条 hover / 文字链 / 绿字 / 绿框 ----
-BRAND_GREEN = "#16A34A"
-BRAND_GREEN_DARK = "#15803D"
-BRAND_GREEN_DEEP = "#166534"
-BRAND_GREEN_SOFT = "#ECFDF5"
-BRAND_GREEN_BORDER = "#86EFAC"
-BRAND_GREEN_PALE = "#DCFCE7"
+# ---- 主强调色组（熟芒琥珀橙）：聚焦边 / 选中标识 / 滑块 / 关键强调 ----
+# 保留旧常量名 BRAND_GREEN* 以兼容既有窗口与单测引用，统一收敛到单一品牌强调色。
+BRAND_GREEN = "#C84B09"
+BRAND_GREEN_DARK = "#AE4007"
+BRAND_GREEN_DEEP = "#9A3412"
+BRAND_GREEN_SOFT = "#FFF7F2"
+BRAND_GREEN_BORDER = "#F2C6AC"
+BRAND_GREEN_PALE = "#FFEDD5"
 
-# ---- 点缀橙组：仅 8 类用途（见模块 docstring），不得扩散 ----
-WARM_ACCENT = "#EA580C"
-WARM_ACCENT_DARK = "#C2410C"
+# ---- 语义成功色（仅用于通道连通状态点与成功徽标，不扩散到通用 chrome） ----
+POSITIVE_LIGHT = "#15803D"
+POSITIVE_DARK = "#4CC38A"
+POSITIVE_SOFT_LIGHT = "#ECFDF5"
+POSITIVE_SOFT_DARK = "rgba(76, 195, 138, 0.14)"
+
+# ---- 点缀橙组（同源熟芒琥珀橙，星标 / 品牌标志 / 划词框选 / 警告） ----
+WARM_ACCENT = "#C84B09"
+WARM_ACCENT_DARK = "#AE4007"
 WARM_ACCENT_DEEP = "#9A3412"
-WARM_ACCENT_SOFT_BG = "#FFF7ED"
+WARM_ACCENT_SOFT_BG = "#FFF7F2"
 WARM_ACCENT_PALE = "#FFEDD5"
-WARM_ACCENT_BORDER = "#FDBA74"
+WARM_ACCENT_BORDER = "#F2C6AC"
 
-# ---- 旧 token 兼容映射：保留名字，重指向绿（现有引用自动变绿） ----
+# ---- 旧 token 兼容映射 ----
 ACCENT = BRAND_GREEN
 ACCENT_DARK = BRAND_GREEN_DARK
 ACCENT_DEEP = BRAND_GREEN_DEEP
@@ -62,93 +70,106 @@ ACCENT_SOFT_BORDER = BRAND_GREEN_BORDER
 ACCENT_PALE = BRAND_GREEN_PALE
 ACCENT_BG = BRAND_GREEN_SOFT
 
-SUCCESS = BRAND_GREEN
-SUCCESS_DARK = BRAND_GREEN_DARK
-SUCCESS_BG = BRAND_GREEN_PALE
-SUCCESS_TEXT = BRAND_GREEN_DEEP
+SUCCESS = POSITIVE_LIGHT
+SUCCESS_DARK = "#166534"
+SUCCESS_BG = POSITIVE_SOFT_LIGHT
+SUCCESS_TEXT = "#166534"
 
-# ---- 中立组：值全部不变，向后兼容 ----
-INK = "#232120"
-SECONDARY = "#8A857C"
+# ---- 中立组（纯白 + 中性石墨灰阶） ----
+INK = "#171717"
+SECONDARY = "#525252"
 
-TEXT = "#232120"
-TEXT_PRIMARY = "#232120"
-TEXT_SECONDARY = "#232120"
-TEXT_MUTED = "#8A857C"
-TEXT_FAINT = "#8A857C"
-TEXT_GRAY600 = "#8A857C"
+TEXT = "#171717"
+TEXT_PRIMARY = "#171717"
+TEXT_SECONDARY = "#525252"
+TEXT_MUTED = "#737373"
+TEXT_FAINT = "#737373"
+TEXT_GRAY600 = "#737373"
 
 BORDER = "#ECECEE"
-BORDER_STRONG = "#ECECEE"
+BORDER_STRONG = "#E4E4E7"
 SURFACE = "#FFFFFF"
-SURFACE_MUTED = "#F7F7F8"
-SURFACE_GRAY = "#F7F7F8"
+SURFACE_MUTED = "#F4F4F5"
+SURFACE_GRAY = "#F4F4F5"
 APP_BG = "#FFFFFF"
 
-# 窗口外轮廓边框：浅色采用清晰 Slate-300 (#CBD5E1) 确保纯白背景下轮廓分明；深色采用 #383A49
-WINDOW_BORDER_LIGHT = "#CBD5E1"
-WINDOW_BORDER_DARK = "#383A49"
+# 窗口外轮廓边框：浅色纯白底上用清晰中性灰 #D4D4D8；深色用 #2E2E33
+WINDOW_BORDER_LIGHT = "#D4D4D8"
+WINDOW_BORDER_DARK = "#2E2E33"
 
 PAPER = "#FFFFFF"
-WARM_GRAY = "#8A857C"
-WARM_FAINT = "#8A857C"
-# HAIRLINE 原为颜色 token，保持值不变以免破坏旧引用；线宽另见 HAIRLINE_WIDTH。
+WARM_GRAY = "#737373"
+WARM_FAINT = "#737373"
 HAIRLINE = "#ECECEE"
-INPUT_FILL = "#F7F7F8"
+INPUT_FILL = "#F4F4F5"
 
 ERROR_BG = "#FEE2E2"
 ERROR_TEXT = "#B91C1C"
-ERROR_BORDER = "#FEB2B2"
+ERROR_BORDER = "#FECACA"
 ERROR_DARK = "#C53030"
 ERROR_BG_LIGHT = "#FFF5F5"
 ERROR_TEXT_DARK = "#742A2A"
 ERROR_HINT_DARK = "#9B2C2C"
-DANGER = "#EF4444"
+DANGER = "#DC2626"
 WARNING_BG = "#FFFBEB"
 WARNING_BORDER = "#FDE68A"
 WARNING_TITLE = "#92400E"
 WARNING_TEXT = "#B45309"
 
-# ---- 星标 / Toast：硬约束，STAR 必须保持橙，STAR_INACTIVE 保持灰 ----
+# ---- 星标 / Toast ----
 STAR = WARM_ACCENT
-STAR_INACTIVE = "#D6D3D1"
-TOAST_TRANSLATING = BRAND_GREEN
+STAR_INACTIVE = "#C4C4C8"
+TOAST_TRANSLATING = "#E86B25"
 TOAST_SUCCESS = "#FFFFFF"
 TOAST_ERROR = "#FFFFFF"
 
-# ---- 深色成组 token（由原孤立 DARK_BG / DARK_PANEL 升级） ----
-DARK_BG = "#1B1C26"
-DARK_PANEL = "#232531"
-DARK_TEXT = "#E8E9EC"
-DARK_BORDER = "rgba(255, 255, 255, 0.08)"
-DARK_MASK = "rgba(91, 100, 114, 0.7)"
-DARK_HINT_BAR = "#1F2430"
-DARK_CHIP = "#111827"
-EXIT_RED = "#EF4444"
+# ---- 深色石墨组 token ----
+DARK_BG = "#141416"
+DARK_PANEL = "#1A1A1D"
+DARK_TEXT = "#EDEDEC"
+DARK_BORDER = "rgba(237, 237, 236, 0.08)"
+DARK_MASK = "rgba(10, 10, 12, 0.56)"
+DARK_HINT_BAR = "#18181B"
+DARK_CHIP = "#232327"
+EXIT_RED = "#E5484D"
 
-FONT_FAMILY = '"Microsoft YaHei", "Segoe UI", sans-serif'
-FONT_MONO = 'Consolas, "Segoe UI", monospace'
+# ---- 平台原生字体族（macOS / Windows / Linux 各自最优） ----
+if IS_MAC:
+    UI_FONT_NAME = "PingFang SC"
+    MONO_FONT_NAME = "SF Mono"
+    FONT_FAMILY = '"PingFang SC", "SF Pro Text", "Hiragino Sans GB", sans-serif'
+    FONT_MONO = '"SF Mono", Menlo, Monaco, monospace'
+elif IS_WINDOWS:
+    UI_FONT_NAME = "Microsoft YaHei UI"
+    MONO_FONT_NAME = "Cascadia Mono"
+    FONT_FAMILY = '"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif'
+    FONT_MONO = '"Cascadia Mono", Consolas, "Segoe UI", monospace'
+else:
+    UI_FONT_NAME = "Noto Sans CJK SC"
+    MONO_FONT_NAME = "JetBrains Mono"
+    FONT_FAMILY = '"Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", sans-serif'
+    FONT_MONO = '"JetBrains Mono", "DejaVu Sans Mono", monospace'
 
-# ---- 圆角 / 字号 / 间距常量（PRD §6.3，禁止在窗口里散落数字） ----
+# ---- 圆角 / 字号 / 间距常量（4px 栅格 + 嵌套圆角） ----
 RADIUS_CARD = 12
 RADIUS_CARD_LARGE = 16
-RADIUS_BTN = 7
+RADIUS_BTN = 8
 RADIUS_PILL = 999
 RADIUS_INPUT = 8
-RADIUS_KBD = 4
+RADIUS_KBD = 5
 
 FS_TITLE = 14       # 标题栏 600
-FS_SECTION = 15     # 分区标题条 700
+FS_SECTION = 15     # 分区标题 600
 FS_HEAD = 13        # 栏头 / 卡片标题 600
-FS_BODY = 15        # 主工作台正文 400（宽松行距）
+FS_BODY = 15        # 主工作台正文 400
 FS_AUX = 12         # 辅助说明 / 副标题
-FS_BADGE = 11       # 徽标 / 胶囊 / 耗时 / kbd
+FS_BADGE = 11       # 徽标 / 耗时 / 键帽
 
-SPACE_WIN = 18      # 窗口外边距
+SPACE_WIN = 20      # 窗口外边距
 SPACE_CARD = 18     # 卡内边距
 SPACE_SECTION = 20  # 分区间距
 SPACE_CTRL = 10     # 控件间距
-HAIRLINE_WIDTH = 1  # 细分隔线宽度（深色版半透明白）
+HAIRLINE_WIDTH = 1  # 细分隔线宽度
 
 
 # ============================================================================
@@ -233,81 +254,105 @@ def toast_stylesheet(status: str) -> str:
 PALETTES: dict[str, dict[str, str]] = {
     "light": {
         "surface": "#FFFFFF",
-        "surface_muted": "#F7F7F8",
+        "surface_muted": "#F4F4F5",
+        "surface_hover": "#ECECEE",
         "border": "#ECECEE",
         "window_border": WINDOW_BORDER_LIGHT,
-        "ink": "#232120",
-        "secondary": "#8A857C",
+        "ink": "#171717",
+        "secondary": "#525252",
+        "muted": "#737373",
         "brand_green": BRAND_GREEN,
         "brand_green_dark": BRAND_GREEN_DARK,
         "brand_green_deep": BRAND_GREEN_DEEP,
         "brand_green_soft": BRAND_GREEN_SOFT,
         "brand_green_border": BRAND_GREEN_BORDER,
         "brand_green_pale": BRAND_GREEN_PALE,
+        "positive": POSITIVE_LIGHT,
+        "positive_soft": POSITIVE_SOFT_LIGHT,
+        "primary_btn_bg": "#171717",
+        "primary_btn_hover": "#2E2E30",
+        "primary_btn_pressed": "#09090B",
+        "primary_btn_fg": "#FFFFFF",
         "card_bg": "#FFFFFF",
-        "card_border": "#ECECEE",
-        "titlebar_bg": "#FFFFFF",
-        "title_text": "#232120",
-        "capsule_bg": BRAND_GREEN_SOFT,
-        "capsule_text": BRAND_GREEN_DEEP,
+        "card_border": "#E4E4E7",
+        "titlebar_bg": "#FAFAFA",
+        "title_text": "#171717",
+        "capsule_bg": "#F4F4F5",
+        "capsule_text": "#525252",
+        "capsule_border": "#E4E4E7",
         "editor_bg": "#FFFFFF",
-        "editor_text": "#232120",
-        "splitter": "#ECECEE",
-        "statusbar_bg": "#F7F7F8",
-        "input_fill": "#F7F7F8",
+        "editor_text": "#171717",
+        "splitter": "#E4E4E7",
+        "statusbar_bg": "#FAFAFA",
+        "input_fill": "#F4F4F5",
         "focus_bg": "#FFFFFF",
-        "selection_bg": BRAND_GREEN_PALE,
-        "selection_text": BRAND_GREEN_DARK,
-        "section_bar_bg": "#F7F7F8",
-        "pill_bg": "#F1F2F4",
-        "scroll_handle": "#D8D3CC",
-        "scroll_hover": BRAND_GREEN,
+        "selection_bg": "#FFF7F2",
+        "selection_text": "#9A3412",
+        "section_bar_bg": "#FAFAFA",
+        "pill_bg": "#F4F4F5",
+        "kbd_bg": "#F7F7F8",
+        "kbd_border": "#DCDCE0",
+        "scroll_handle": "#D4D4D8",
+        "scroll_hover": "#A1A1AA",
         "accent_text": "#FFFFFF",
         "error_bg": "#FEE2E2",
         "error_text": "#B91C1C",
         "danger": DANGER,
-        "nav_pane_bg": "#FAFAFB",
+        "nav_pane_bg": "#FAFAFA",
+        "nav_active_bg": "#FFFFFF",
         "hint_bar_bg": DARK_HINT_BAR,
-        "hint_text": "#FFFFFF",
+        "hint_text": "#EDEDEC",
         "chip_bg": DARK_CHIP,
         "mask": DARK_MASK,
     },
     "dark": {
-        "surface": "#1B1C26",
-        "surface_muted": "#232531",
-        "border": "rgba(255, 255, 255, 0.08)",
+        "surface": "#141416",
+        "surface_muted": "#232327",
+        "surface_hover": "#2A2A2F",
+        "border": "rgba(237, 237, 236, 0.08)",
         "window_border": WINDOW_BORDER_DARK,
-        "ink": "#E8E9EC",
-        "secondary": "#9A9BA6",
-        "brand_green": "#4ADE80",
-        "brand_green_dark": "#22C55E",
-        "brand_green_deep": BRAND_GREEN_DEEP,
-        "brand_green_soft": "rgba(22, 101, 52, 0.28)",
-        "brand_green_border": BRAND_GREEN_BORDER,
-        "brand_green_pale": "rgba(22, 163, 74, 0.18)",
-        "card_bg": "#232531",
-        "card_border": "rgba(255, 255, 255, 0.10)",
-        "titlebar_bg": "#1B1C26",
-        "title_text": "#E8E9EC",
-        "capsule_bg": BRAND_GREEN_DEEP,
-        "capsule_text": "#BBF7D0",
-        "editor_bg": "#232531",
-        "editor_text": "#E8E9EC",
-        "splitter": "rgba(255, 255, 255, 0.08)",
-        "statusbar_bg": "#1B1C26",
-        "input_fill": "#2A2D3A",
-        "focus_bg": "#232531",
-        "selection_bg": "rgba(22, 163, 74, 0.28)",
-        "selection_text": "#BBF7D0",
-        "section_bar_bg": "#2A2D3A",
-        "pill_bg": "#2A2D3A",
-        "scroll_handle": "#3A3E4D",
-        "scroll_hover": "#4ADE80",
+        "ink": "#EDEDEC",
+        "secondary": "#A3A3A8",
+        "muted": "#85858B",
+        "brand_green": "#E86B25",
+        "brand_green_dark": "#F07B38",
+        "brand_green_deep": "#F28546",
+        "brand_green_soft": "rgba(232, 107, 37, 0.14)",
+        "brand_green_border": "rgba(232, 107, 37, 0.34)",
+        "brand_green_pale": "rgba(232, 107, 37, 0.22)",
+        "positive": POSITIVE_DARK,
+        "positive_soft": POSITIVE_SOFT_DARK,
+        "primary_btn_bg": "#EDEDEC",
+        "primary_btn_hover": "#FFFFFF",
+        "primary_btn_pressed": "#D4D4D8",
+        "primary_btn_fg": "#141416",
+        "card_bg": "#1A1A1D",
+        "card_border": "rgba(237, 237, 236, 0.11)",
+        "titlebar_bg": "#101012",
+        "title_text": "#EDEDEC",
+        "capsule_bg": "#232327",
+        "capsule_text": "#A3A3A8",
+        "capsule_border": "rgba(237, 237, 236, 0.10)",
+        "editor_bg": "#1A1A1D",
+        "editor_text": "#EDEDEC",
+        "splitter": "rgba(237, 237, 236, 0.09)",
+        "statusbar_bg": "#101012",
+        "input_fill": "#232327",
+        "focus_bg": "#1A1A1D",
+        "selection_bg": "rgba(232, 107, 37, 0.22)",
+        "selection_text": "#F28546",
+        "section_bar_bg": "#1A1A1D",
+        "pill_bg": "#232327",
+        "kbd_bg": "#202024",
+        "kbd_border": "rgba(237, 237, 236, 0.15)",
+        "scroll_handle": "#38383E",
+        "scroll_hover": "#52525B",
         "accent_text": "#FFFFFF",
-        "error_bg": "rgba(239, 68, 68, 0.16)",
+        "error_bg": "rgba(229, 72, 77, 0.16)",
         "error_text": "#FCA5A5",
-        "danger": DANGER,
-        "nav_pane_bg": "#1F212C",
+        "danger": EXIT_RED,
+        "nav_pane_bg": "#101012",
+        "nav_active_bg": "#232327",
         "hint_bar_bg": DARK_HINT_BAR,
         "hint_text": DARK_TEXT,
         "chip_bg": DARK_CHIP,
@@ -378,7 +423,7 @@ QFrame.CardFrame {{
     padding: {SPACE_CARD}px;
 }}
 QFrame.CardFrame:hover {{
-    border-color: {P.brand_green_border};
+    border-color: {P.card_border};
 }}
 QFrame.VocabularyCard {{
     background-color: {P.card_bg};
@@ -389,17 +434,17 @@ QFrame.VocabularyCard {{
 QFrame.ProviderCard {{
     background-color: {P.card_bg};
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
-    border-radius: {RADIUS_CARD_LARGE}px;
+    border-radius: {RADIUS_CARD}px;
     padding: 0px;
 }}
 QFrame.ProviderCard:hover {{
-    background-color: {P.surface};
-    border: 1.5px solid {P.brand_green};
+    background-color: {P.surface_muted};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
 }}
 QFrame.ProviderCard[selected="true"] {{
-    background-color: {P.brand_green_soft};
-    border: 2px solid {P.brand_green};
-    border-radius: {RADIUS_CARD_LARGE}px;
+    background-color: {P.surface_muted};
+    border: 1.5px solid {P.brand_green};
+    border-radius: {RADIUS_CARD}px;
     padding: 0px;
 }}
 QFrame.HotkeyRow {{
@@ -440,32 +485,35 @@ QLabel.FieldLabel {{
 }}
 QLabel.SectionBar {{
     background-color: transparent;
-    border-left: 3.5px solid {P.brand_green};
-    padding: 2px 0px 2px 10px;
+    border: none;
+    padding: 2px 0px;
     font-size: {FS_HEAD}px;
-    font-weight: 700;
+    font-weight: 600;
     color: {P.ink};
 }}
 QLabel.Kbd {{
-    background-color: {P.surface_muted};
-    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    background-color: {P.kbd_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.kbd_border};
     border-radius: {RADIUS_KBD}px;
-    padding: 1px 6px;
+    padding: 2px 7px;
     font-family: {FONT_MONO};
     font-size: {FS_BADGE}px;
+    font-weight: 500;
     color: {P.secondary};
 }}
 QLabel.StatusCapsule, QLabel#StatusCapsule {{
     background-color: {P.capsule_bg};
     color: {P.capsule_text};
-    border-radius: {RADIUS_PILL}px;
-    padding: 4px 12px;
+    border: {HAIRLINE_WIDTH}px solid {P.capsule_border};
+    border-radius: {RADIUS_BTN}px;
+    padding: 3px 10px;
     font-size: {FS_BADGE}px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 QLabel.StatusCapsule[dark="true"], QLabel#StatusCapsule[dark="true"] {{
     background-color: {P.capsule_bg};
     color: {P.capsule_text};
+    border: {HAIRLINE_WIDTH}px solid {P.capsule_border};
 }}
 QLabel.WarmHint {{
     color: {P.secondary};
@@ -564,14 +612,14 @@ QPushButton {{
     padding: 6px 14px;
 }}
 QPushButton:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
     padding-top: 7px;
     padding-bottom: 5px;
 }}
@@ -583,23 +631,25 @@ QPushButton:disabled {{
 }}
 
 QPushButton.PrimaryBtn {{
-    background-color: {P.brand_green};
-    color: {P.accent_text};
+    background-color: {P.primary_btn_bg};
+    color: {P.primary_btn_fg};
     font-size: {FS_HEAD}px;
     font-weight: 600;
-    border: 1px solid {P.brand_green};
+    border: 1px solid {P.primary_btn_bg};
     border-radius: {RADIUS_BTN}px;
-    padding: 8px 20px;
+    padding: 7px 18px;
 }}
 QPushButton.PrimaryBtn:hover {{
-    background-color: {P.brand_green_dark};
-    border-color: {P.brand_green_dark};
+    background-color: {P.primary_btn_hover};
+    border-color: {P.primary_btn_hover};
+    color: {P.primary_btn_fg};
 }}
 QPushButton.PrimaryBtn:pressed {{
-    background-color: {P.brand_green_deep};
-    border-color: {P.brand_green_deep};
-    padding-top: 9px;
-    padding-bottom: 7px;
+    background-color: {P.primary_btn_pressed};
+    border-color: {P.primary_btn_pressed};
+    color: {P.primary_btn_fg};
+    padding-top: 8px;
+    padding-bottom: 6px;
 }}
 QPushButton.SecondaryBtn {{
     background-color: {P.surface};
@@ -611,14 +661,14 @@ QPushButton.SecondaryBtn {{
     padding: 6px 14px;
 }}
 QPushButton.SecondaryBtn:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton.SecondaryBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
     padding-top: 7px;
     padding-bottom: 5px;
 }}
@@ -637,54 +687,68 @@ QPushButton.PillBtn {{
     background-color: {P.pill_bg};
     color: {P.secondary};
     border: 1px solid transparent;
-    border-radius: {RADIUS_PILL}px;
-    padding: 6px 16px;
+    border-radius: {RADIUS_BTN}px;
+    padding: 5px 12px;
     font-size: {FS_AUX}px;
 }}
 QPushButton.PillBtn:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton.PillBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
-    padding-top: 7px;
-    padding-bottom: 5px;
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
+    padding-top: 6px;
+    padding-bottom: 4px;
 }}
 QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface};
+    color: {P.ink};
+    border-color: {P.card_border};
     font-weight: 600;
 }}
 QPushButton.PillBtn[checked="true"]:hover, QPushButton.PillBtn:checked:hover {{
-    background-color: {P.brand_green_pale};
+    background-color: {P.surface_muted};
 }}
 
 QPushButton#HeaderIconBtn, QPushButton.IconToolBtn {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: {RADIUS_BTN}px;
     padding: 3px;
 }}
 QPushButton#HeaderIconBtn:hover, QPushButton.IconToolBtn:hover {{
-    background-color: {P.brand_green_soft};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    border-color: transparent;
 }}
 QPushButton#HeaderIconBtn:pressed, QPushButton.IconToolBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    border-color: transparent;
     padding-top: 4px;
     padding-bottom: 2px;
 }}
 
-QCheckBox {{
+QCheckBox, QRadioButton {{
     font-size: {FS_HEAD}px;
     color: {P.ink};
     spacing: 8px;
     background: transparent;
+}}
+QRadioButton::indicator {{
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    border: 1.5px solid {P.card_border};
+    background: {P.surface};
+}}
+QRadioButton::indicator:hover {{
+    border-color: {P.brand_green};
+}}
+QRadioButton::indicator:checked {{
+    background: {P.surface};
+    border: 4px solid {P.brand_green};
 }}
 QCheckBox::indicator {{
     width: 18px;
@@ -768,21 +832,22 @@ QWidget#NavPane {{
 }}
 QWidget#NavItemWidget {{
     background: transparent;
+    border: 1px solid transparent;
     border-radius: {RADIUS_INPUT}px;
 }}
 QWidget#NavItemWidget[selected="true"] {{
-    background-color: {P.brand_green_soft};
-    border-left: 3px solid {P.brand_green};
+    background-color: {P.nav_active_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_INPUT}px;
 }}
 QLabel#NavVersion {{
-    color: {P.secondary};
+    color: {P.muted};
+    font-family: {FONT_MONO};
     font-size: 11px;
     font-weight: 500;
-    background-color: {P.surface_muted};
-    border: 1px solid {P.border};
-    border-radius: 10px;
-    padding: 0px 8px;
+    background: transparent;
+    border: none;
+    padding: 0px 4px;
 }}
 QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
     background: transparent;
@@ -809,58 +874,60 @@ QWidget#SettingsWindow {{
     font-family: {FONT_FAMILY};
 }}
 
-/* 导航：选中态为浅绿圆角底 + 左侧 3px 绿竖线 + 绿字加粗 */
+/* 导航：静默表面抬升 + 细描边，不做强色块或粗竖线 */
 QWidget#NavPane {{
     background-color: {P.nav_pane_bg};
     border-right: {HAIRLINE_WIDTH}px solid {P.border};
 }}
 QLabel#NavVersion {{
-    color: {P.secondary};
+    color: {P.muted};
+    font-family: {FONT_MONO};
     font-size: 11px;
     font-weight: 500;
-    background-color: {P.surface_muted};
-    border: 1px solid {P.border};
-    border-radius: 10px;
-    padding: 0px 8px;
+    background: transparent;
+    border: none;
+    padding: 0px 4px;
 }}
 QListWidget#NavList {{
     background-color: transparent;
     border: none;
     outline: none;
-    padding-top: {SPACE_SECTION}px;
+    padding-top: {SPACE_CTRL}px;
 }}
 QListWidget#NavList::item {{
     height: 36px;
-    margin: 2px 12px;
-    padding-left: 12px;
-    border-left: 3px solid transparent;
-    color: {P.ink};
-    font-size: {FS_TITLE}px;
+    margin: 2px 10px;
+    padding-left: 10px;
+    border: 1px solid transparent;
+    border-radius: {RADIUS_INPUT}px;
+    color: {P.secondary};
+    font-size: {FS_HEAD}px;
 }}
 QListWidget#NavList::item:hover {{
     color: {P.ink};
 }}
 QListWidget#NavList::item:selected {{
-    background-color: {P.brand_green_soft};
-    border-left: 3px solid {P.brand_green};
-    color: {P.brand_green_deep};
-    font-weight: bold;
+    background-color: {P.nav_active_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    color: {P.ink};
+    font-weight: 600;
 }}
 /* setItemWidget 后 ::item:selected 不作用于 itemWidget，选中态由属性选择器自绘。 */
 QWidget#NavItemWidget {{
     background: transparent;
+    border: 1px solid transparent;
     border-radius: {RADIUS_INPUT}px;
 }}
 QWidget#NavItemWidget:hover {{
     background-color: {P.surface_muted};
 }}
 QWidget#NavItemWidget[selected="true"] {{
-    background-color: {P.brand_green_soft};
-    border-left: 3px solid {P.brand_green};
+    background-color: {P.nav_active_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_INPUT}px;
 }}
 QWidget#NavItemWidget[selected="true"]:hover {{
-    background-color: {P.brand_green_soft};
+    background-color: {P.nav_active_bg};
 }}
 QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
     background: transparent;
@@ -871,7 +938,7 @@ QWidget#SettingsBody, QWidget#SettingsStack, QScrollArea#CardList {{
 QFrame.CardFrame {{
     background-color: {P.card_bg};
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
-    border-radius: {RADIUS_CARD_LARGE}px;
+    border-radius: {RADIUS_CARD}px;
     padding: 0px;
 }}
 QFrame.CardFrame:hover {{
@@ -886,25 +953,25 @@ QFrame.VocabularyCard {{
 QFrame.ProviderCard {{
     background-color: {P.card_bg};
     border: {HAIRLINE_WIDTH}px solid {P.card_border};
-    border-radius: {RADIUS_CARD_LARGE}px;
+    border-radius: {RADIUS_CARD}px;
     padding: 0px;
 }}
 QFrame.ProviderCard:hover {{
-    background-color: {P.surface};
-    border: 1.5px solid {P.brand_green};
+    background-color: {P.surface_muted};
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
 }}
 QFrame.ProviderCard[selected="true"] {{
-    background-color: {P.brand_green_soft};
-    border: 2px solid {P.brand_green};
-    border-radius: {RADIUS_CARD_LARGE}px;
+    background-color: {P.surface_muted};
+    border: 1.5px solid {P.brand_green};
+    border-radius: {RADIUS_CARD}px;
     padding: 0px;
 }}
 QLabel.SectionBar {{
     background-color: transparent;
-    border-left: 3.5px solid {P.brand_green};
-    padding: 2px 0px 2px 10px;
+    border: none;
+    padding: 2px 0px;
     font-size: {FS_HEAD}px;
-    font-weight: 700;
+    font-weight: 600;
     color: {P.ink};
 }}
 QLabel.SectionHead {{
@@ -931,27 +998,29 @@ QLabel.FieldLabel {{
     background: transparent;
 }}
 QLabel.Kbd {{
-    background-color: {P.surface_muted};
-    border: {HAIRLINE_WIDTH}px solid {P.card_border};
+    background-color: {P.kbd_bg};
+    border: {HAIRLINE_WIDTH}px solid {P.kbd_border};
     border-radius: {RADIUS_KBD}px;
-    padding: 1px 6px;
+    padding: 2px 7px;
     font-family: {FONT_MONO};
     font-size: {FS_BADGE}px;
+    font-weight: 500;
     color: {P.secondary};
 }}
 QLabel.StatusCapsule, QLabel#StatusCapsule {{
     background-color: {P.capsule_bg};
     color: {P.capsule_text};
-    border-radius: {RADIUS_PILL}px;
-    padding: 4px 12px;
+    border: {HAIRLINE_WIDTH}px solid {P.capsule_border};
+    border-radius: {RADIUS_BTN}px;
+    padding: 3px 10px;
     font-size: {FS_BADGE}px;
-    font-weight: 600;
+    font-weight: 500;
 }}
 
-/* 输入框：浅灰底、8px 圆角、2px 整数聚焦绿边（只向内生长，不裁底边） */
+/* 输入框：极浅中性底、8px 圆角、细描边与克制聚焦边 */
 QLineEdit, QComboBox, QSpinBox, QTextEdit {{
     background-color: {P.input_fill};
-    border: {HAIRLINE_WIDTH}px solid transparent;
+    border: {HAIRLINE_WIDTH}px solid {P.card_border};
     border-radius: {RADIUS_INPUT}px;
     padding: 7px 10px;
     font-size: {FS_AUX}px;
@@ -1022,14 +1091,14 @@ QPushButton {{
     padding: 6px 14px;
 }}
 QPushButton:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
     padding-top: 7px;
     padding-bottom: 5px;
 }}
@@ -1041,23 +1110,25 @@ QPushButton:disabled {{
 }}
 
 QPushButton.PrimaryBtn {{
-    background-color: {P.brand_green};
-    color: {P.accent_text};
+    background-color: {P.primary_btn_bg};
+    color: {P.primary_btn_fg};
     font-size: {FS_HEAD}px;
     font-weight: 600;
-    border: 1px solid {P.brand_green};
+    border: 1px solid {P.primary_btn_bg};
     border-radius: {RADIUS_BTN}px;
-    padding: 8px 20px;
+    padding: 7px 18px;
 }}
 QPushButton.PrimaryBtn:hover {{
-    background-color: {P.brand_green_dark};
-    border-color: {P.brand_green_dark};
+    background-color: {P.primary_btn_hover};
+    border-color: {P.primary_btn_hover};
+    color: {P.primary_btn_fg};
 }}
 QPushButton.PrimaryBtn:pressed {{
-    background-color: {P.brand_green_deep};
-    border-color: {P.brand_green_deep};
-    padding-top: 9px;
-    padding-bottom: 7px;
+    background-color: {P.primary_btn_pressed};
+    border-color: {P.primary_btn_pressed};
+    color: {P.primary_btn_fg};
+    padding-top: 8px;
+    padding-bottom: 6px;
 }}
 QPushButton.SecondaryBtn {{
     background-color: {P.surface};
@@ -1069,14 +1140,14 @@ QPushButton.SecondaryBtn {{
     padding: 6px 14px;
 }}
 QPushButton.SecondaryBtn:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton.SecondaryBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
     padding-top: 7px;
     padding-bottom: 5px;
 }}
@@ -1095,54 +1166,68 @@ QPushButton.PillBtn {{
     background-color: {P.pill_bg};
     color: {P.secondary};
     border: 1px solid transparent;
-    border-radius: {RADIUS_PILL}px;
-    padding: 6px 16px;
+    border-radius: {RADIUS_BTN}px;
+    padding: 5px 12px;
     font-size: {FS_AUX}px;
 }}
 QPushButton.PillBtn:hover {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
 }}
 QPushButton.PillBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    color: {P.brand_green_dark};
-    border-color: {P.brand_green};
-    padding-top: 7px;
-    padding-bottom: 5px;
+    background-color: {P.surface_hover};
+    color: {P.ink};
+    border-color: {P.card_border};
+    padding-top: 6px;
+    padding-bottom: 4px;
 }}
 QPushButton.PillBtn[checked="true"], QPushButton.PillBtn:checked {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface};
+    color: {P.ink};
+    border-color: {P.card_border};
     font-weight: 600;
 }}
 QPushButton.PillBtn[checked="true"]:hover, QPushButton.PillBtn:checked:hover {{
-    background-color: {P.brand_green_pale};
+    background-color: {P.surface_muted};
 }}
 
 QPushButton#HeaderIconBtn, QPushButton.IconToolBtn {{
     background-color: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: {RADIUS_BTN}px;
     padding: 3px;
 }}
 QPushButton#HeaderIconBtn:hover, QPushButton.IconToolBtn:hover {{
-    background-color: {P.brand_green_soft};
-    border-color: {P.brand_green_border};
+    background-color: {P.surface_muted};
+    border-color: transparent;
 }}
 QPushButton#HeaderIconBtn:pressed, QPushButton.IconToolBtn:pressed {{
-    background-color: {P.brand_green_pale};
-    border-color: {P.brand_green};
+    background-color: {P.surface_hover};
+    border-color: transparent;
     padding-top: 4px;
     padding-bottom: 2px;
 }}
 
-QCheckBox {{
+QCheckBox, QRadioButton {{
     font-size: {FS_HEAD}px;
     color: {P.ink};
     spacing: 8px;
     background: transparent;
+}}
+QRadioButton::indicator {{
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    border: 1.5px solid {P.card_border};
+    background: {P.surface};
+}}
+QRadioButton::indicator:hover {{
+    border-color: {P.brand_green};
+}}
+QRadioButton::indicator:checked {{
+    background: {P.surface};
+    border: 4px solid {P.brand_green};
 }}
 QCheckBox::indicator {{
     width: 18px;
@@ -1189,7 +1274,7 @@ QFrame#SettingsHeader {{
     border-bottom: {HAIRLINE_WIDTH}px solid {P.border};
 }}
 QFrame#SettingsFooter {{
-    background-color: {P.surface};
+    background-color: {P.statusbar_bg};
     border-top: {HAIRLINE_WIDTH}px solid {P.border};
 }}
 
@@ -1270,8 +1355,8 @@ QMenu::item {{
     font-size: {FS_AUX}px;
 }}
 QMenu::item:selected {{
-    background-color: {P.brand_green_soft};
-    color: {P.brand_green_deep};
+    background-color: {P.surface_muted};
+    color: {P.ink};
 }}
 QMenu::item:disabled {{
     color: {P.secondary};
