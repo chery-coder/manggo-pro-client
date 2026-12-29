@@ -206,7 +206,8 @@ class MacKeyboardHook:
             source = make_source(event)
             if source:
                 state = get_state(source)
-                cg.CFRelease(source)
+                if self._cf is not None:
+                    self._cf.CFRelease(source)
                 if state not in (0, 1):
                     return event
 
@@ -264,7 +265,7 @@ class MacKeyboardHook:
         cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
         cg.CGEventCreateSourceFromEvent.restype = ctypes.c_void_p
         cg.CGEventCreateSourceFromEvent.argtypes = [ctypes.c_void_p]
-        cg.CGEventSourceGetSourceStateID.restype = ctypes.c_uint64
+        cg.CGEventSourceGetSourceStateID.restype = ctypes.c_int32
         cg.CGEventSourceGetSourceStateID.argtypes = [ctypes.c_void_p]
         cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
         cg.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p

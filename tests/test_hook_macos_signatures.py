@@ -21,6 +21,7 @@ _PATH = os.path.join(
 
 _POINTER_FUNCS = (
     "CGEventTapCreate", "CGEventGetIntegerValueField", "CGEventGetFlags",
+    "CGEventCreateSourceFromEvent", "CGEventSourceGetSourceStateID",
     "CGEventTapEnable", "CFMachPortCreateRunLoopSource",
     "CFMachPortInvalidate", "CFRunLoopGetCurrent", "CFRunLoopAddSource",
     "CFRunLoopRun", "CFRunLoopStop", "CFRelease",
@@ -47,6 +48,50 @@ class SignaturesTest(unittest.TestCase):
     def test_cfrelease_declared_on_both_handles(self):
         # start() 的 self._cf 与 post_key 的 _cf_lib() 各一份，缺一不可。
         self.assertGreaterEqual(self.src.count("CFRelease.argtypes"), 2)
+
+    def test_cfrelease_never_called_on_cg_handle(self):
+        # 2026-12-29 实测 5 连崩：_tap_callback_inner 调用 cg.CFRelease(source)
+        # 时 cg 未声明 CFRelease.argtypes，64 位指针被截成 32 位 c_int 导致 SIGSEGV。
+        self.assertNotIn("cg.CFRelease(", self.src)
+        self.assertNotIn("self._cg.CFRelease(", self.src)
+
+    def test_source_state_id_restype_is_int32(self):
+        # Apple CGEventSourceStateID 是 int32_t（-1/0/1）；声明 uint64 在 arm64
+        # 会读到 x0 高 32 位垃圾值导致热键被误判为私有事件而丢弃。
+        self.assertIn("CGEventSourceGetSourceStateID.restype = ctypes.c_int32", self.src)
+
+
+class TapCallbackCFReleaseTest(unittest.TestCase):
+    """验证事件抽头回调通过 self._cf.CFRelease 释放 source，绝不走未声明签名的 self._cg。"""
+
+    def test_tap_callback_releases_source_via_cf(self):
+        from core.hook_macos import MacKeyboardHook, kCGEventKeyDown
+
+        released = []
+
+        class _FakeCG:
+            def CGEventCreateSourceFromEvent(self, event):
+                return 0x600001234568
+
+            def CGEventSourceGetSourceStateID(self, source):
+                return 1
+
+            def CGEventGetIntegerValueField(self, event, field):
+                return 0
+
+            def CGEventGetFlags(self, event):
+                return 0
+
+        class _FakeCF:
+            def CFRelease(self, ref):
+                released.append(ref)
+
+        hook = MacKeyboardHook()
+        hook._cg = _FakeCG()
+        hook._cf = _FakeCF()
+        ev = object()
+        self.assertIs(hook._tap_callback_inner(None, kCGEventKeyDown, ev), ev)
+        self.assertEqual(released, [0x600001234568])
 
 
 class ThreadTargetTest(unittest.TestCase):
