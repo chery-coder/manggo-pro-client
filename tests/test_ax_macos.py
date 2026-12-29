@@ -83,10 +83,49 @@ class PlanReplaceTest(unittest.TestCase):
         self.assertEqual(s("hello.  ", auto_period_enabled=True), "hello")
         self.assertEqual(s("hello. ", auto_period_enabled=True), "hello")
         self.assertEqual(s("hello.   ", auto_period_enabled=True), "hello.")
+        self.assertEqual(s("撞车道具 。", auto_period_enabled=True), "撞车道具")
+        self.assertEqual(s("撞车道具 。 ", auto_period_enabled=True), "撞车道具")
         self.assertEqual(s("等等..", auto_period_enabled=True), "等等..")
         self.assertEqual(s("等等...", auto_period_enabled=True), "等等...")
         self.assertEqual(s("撞车。。", auto_period_enabled=True), "撞车。。")
         self.assertEqual(s("撞车。", auto_period_enabled=False), "撞车。")
+
+
+class AppKindAndWebAreaTest(unittest.TestCase):
+    def test_nested_electron_helper_detected_as_electron(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fw = os.path.join(
+                tmp, "Demo.app", "Contents", "Frameworks", "Electron Framework.framework"
+            )
+            os.makedirs(fw)
+            helper_exe = os.path.join(
+                tmp, "Demo.app", "Contents", "Frameworks",
+                "Demo Helper (Renderer).app", "Contents", "MacOS",
+                "Demo Helper (Renderer)",
+            )
+            ax_macos._KIND_CACHE.pop(helper_exe, None)
+            self.assertEqual(ax_macos._kind_for_exe_path(helper_exe), "electron")
+
+    def test_web_area_ancestor_detected(self):
+        class _FakeAx:
+            def __init__(self, roles):
+                self._roles = roles
+
+            def get_attr(self, el, name):
+                idx = el + 1
+                if idx < len(self._roles):
+                    return 0, idx
+                return -25212, None
+
+            def read_role(self, el):
+                return self._roles[el]
+
+        s_web = _FakeAx(["AXTextArea", "AXGroup", "AXWebArea", "AXScrollArea"])
+        self.assertTrue(ax_macos._has_web_area_ancestor(s_web, 0))
+        s_native = _FakeAx(["AXTextArea", "AXScrollArea", "AXWindow"])
+        self.assertFalse(ax_macos._has_web_area_ancestor(s_native, 0))
 
 
 class SignatureGuardTest(unittest.TestCase):

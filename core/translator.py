@@ -594,7 +594,7 @@ class FreeTranslator(BaseTranslator):
     # 后约 400ms），窗口内直接返回只发 1 个请求；首选卡住或失败就立即并发
     # 其余通道，避免「A 超时 3.5s 才轮到 B 等 1.8s」的串行耗时叠加。
     _PRIMARY_GRACE_S = 0.6
-    _RACE_MAX_WAIT_S = 6.0
+    _RACE_MAX_WAIT_S = 7.5
     _KEEPWARM_INTERVAL_S = 30.0
 
     def __init__(self):
@@ -668,7 +668,7 @@ class FreeTranslator(BaseTranslator):
         )
         req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
         try:
-            with _urlopen(req, timeout=2.5) as resp:
+            with _urlopen(req, timeout=4.0) as resp:
                 resp.read()
             return True
         except Exception:
@@ -805,7 +805,7 @@ class FreeTranslator(BaseTranslator):
                     "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
                 },
             )
-            with _urlopen(req, timeout=2.5) as resp:
+            with _urlopen(req, timeout=5.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 result = "".join([segment[0] for segment in data[0] if segment[0]])
                 if result:

@@ -112,23 +112,29 @@ def _ps_comm(pid) -> str:
 
 
 def _kind_for_exe_path(path: str) -> str:
-    """按可执行文件路径判应用类型：安装包的 Frameworks 里有
-    Electron / CEF 框架就是 'electron'，否则 'native'。
-    不靠应用名单——新出的 Electron 应用也自动覆盖。"""
+    """按可执行文件路径判应用类型：沿路径检查所在 .app（含嵌套 Helper.app
+    的外层宿主 .app）的 Frameworks 里有 Electron / CEF 框架就是 'electron'，
+    否则 'native'。不靠应用名单——新出的 Electron 应用及 Renderer 进程也自动覆盖。"""
     if not path:
         return "native"
     if path in _KIND_CACHE:
         return _KIND_CACHE[path]
     kind = "native"
-    marker = "/Contents/MacOS/"
-    if marker in path:
-        frameworks = os.path.join(
-            path.split(marker)[0], "Contents", "Frameworks")
+    # 沿路径向上找所有 .app 包（Antigravity Helper (Renderer).app 位于
+    # Antigravity.app/Contents/Frameworks/ 下，必须检查到外层宿主 .app）。
+    cur = path
+    while ".app/" in cur:
+        idx = cur.rfind(".app/")
+        app_root = cur[: idx + 4]
+        frameworks = os.path.join(app_root, "Contents", "Frameworks")
         for name in ("Electron Framework.framework",
                      "Chromium Embedded Framework.framework"):
             if os.path.isdir(os.path.join(frameworks, name)):
                 kind = "electron"
                 break
+        if kind == "electron":
+            break
+        cur = app_root[:-4]
     _KIND_CACHE[path] = kind
     return kind
 
@@ -377,6 +383,18 @@ def is_mac_auto_period_enabled() -> bool:
     return enabled
 
 
+def _has_web_area_ancestor(s, el, max_hops: int = 16) -> bool:
+    """判断焦点元素是否位于 AXWebArea 内（WKWebView / Tauri / Chromium / Safari 等）。
+
+    Web 富文本/React/Lexical/ProseMirror 编辑器不认裸 AXValue / AXSelectedText
+    写入（即使回读短暂一致，JS 受控状态也会吞掉或回弹），必须走真实 Cmd+V 粘贴链路。
+    """
+    for node in _element_chain(s, el, max_hops=max_hops):
+        if s.read_role(node) == "AXWebArea":
+            return True
+    return False
+
+
 def strip_mac_double_space_period(
     raw_text: str,
     *,
@@ -389,8 +407,8 @@ def strip_mac_double_space_period(
     - 若末尾句号（「。」或「.」）后仍跟着 >= 3 个普通空格（如「你好。   」/「hello.   」），
       说明三次空格都未被系统替换，该句号是用户主动输入的，保留；
     - 若末尾单个句号后只有 0~2 个空格（如中文输入法首下上屏+后两下变「撞车。」、
-      「撞车。 」，或英文输入法变「hello.  」/「hello. 」），且句号前不是空白或省略号/标点，
-      则该句号是双击空格副作用，剥离后再 strip。
+      「撞车。 」、「撞车 。」，或英文输入法变「hello.  」/「hello. 」），
+      且句号前不是省略号/标点，则该句号是双击空格副作用，剥离后再 strip。
     """
     if not raw_text:
         return ""
@@ -405,7 +423,13 @@ def strip_mac_double_space_period(
     trailing_spaces = len(raw_text) - len(body)
     if trailing_spaces >= 3:
         return cleaned
-    if len(body) >= 2 and body[-1] in ("。", "."):
+    if len(body) >= 2 and body[-1] == "。":
+        prefix = body[:-1].rstrip(" ")
+        if prefix and prefix[-1] not in _PREV_PUNCT_FOR_PERIOD:
+            stripped = prefix.strip()
+            if stripped:
+                return stripped
+    elif len(body) >= 2 and body[-1] == ".":
         prev = body[-2]
         if not prev.isspace() and prev not in _PREV_PUNCT_FOR_PERIOD:
             stripped = body[:-1].strip()
@@ -610,7 +634,9 @@ def try_replace_focused(translate_func: Callable[[str], str],
             return None
         start, length = plan["start"], plan["length"]
         expected = value[:start] + translated + value[start + length:]
-        if detect_app_kind(s.get_pid(el0)) == "electron":
+        app_kind = detect_app_kind(s.get_pid(el0))
+        is_web = _has_web_area_ancestor(s, el0)
+        if app_kind == "electron" or is_web:
             return _hybrid_paste(
                 s, el, start, length, translated, value, expected, app)
         # 写入一：把选区设到目标区段，再写 AXSelectedText（等价于对
@@ -644,9 +670,14 @@ def try_replace_focused(translate_func: Callable[[str], str],
         caret_ref = s.make_range(start + len(translated), 0)
         if caret_ref:
             s.set_attr(el, _ATTR_SELECTED_RANGE, caret_ref)
-        _log_info("AX", f"ax replaced {length} chars with {len(translated)} chars (silent)")
+        _log_info(
+            "AX",
+            f"ax replaced {length} chars with {len(translated)} chars (silent, app={app})",
+        )
         return True
     except Exception as e:
+        if e.__class__.__name__ == "TranslationError":
+            raise
         _log_info("AX", f"ax attempt raised: {e}")
         return False
     finally:

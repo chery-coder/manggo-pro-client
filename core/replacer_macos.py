@@ -155,6 +155,8 @@ class MacReplacer:
                     return
                 _log_info("REPLACER", "mac AX path not applicable, clipboard flow")
             except Exception as e:
+                if e.__class__.__name__ == "TranslationError":
+                    raise
                 _log_debug("REPLACER", f"mac AX attempt raised, clipboard flow: {e}")
             try:
                 original_clipboard = self._paste()
