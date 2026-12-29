@@ -39,6 +39,7 @@ from core.hook_macos import (
 )
 from core.logging import debug as _log_debug, error as _log_error, info as _log_info
 from core.actions import Action, decide_action
+from core.ax_macos import is_mac_auto_period_enabled, strip_mac_double_space_period
 from core.styles import resolve_style
 
 
@@ -183,7 +184,11 @@ class MacReplacer:
             # 全文抓取必须至少覆盖行抓取的结果：个别应用（Typora
             # 实测）的 Cmd+A 复制会给出 1 个字符的残缺结果，短于行
             # 结果时不可信，宁可走行策略。
-            if captured_all and len(captured_all) >= len(captured) and self._is_translatable(captured_all, process_name):
+            if (
+                captured_all
+                and len(captured_all) >= len(captured)
+                and self._is_translatable(strip_mac_double_space_period(captured_all), process_name)
+            ):
                 if len(captured_all) < 2000:
                     captured = captured_all
                     use_all = True
@@ -197,7 +202,15 @@ class MacReplacer:
                     self._maybe_restore(have_backup, original_clipboard, last_flow_clipboard)
                     return
 
-            clean_text = captured.strip() if captured else ""
+            # proof_text 保留输入框里的真实文本（含 macOS 双击空格可能插入的「。」/「.」），
+            # 用于粘贴前的选区回读证明与粘后对账；clean_text 剥离该假句号后再送去翻译。
+            proof_text = captured.strip() if captured else ""
+            clean_text = strip_mac_double_space_period(captured) if captured else ""
+            if proof_text and clean_text and clean_text != proof_text:
+                _log_info(
+                    "REPLACER",
+                    f"mac stripped double-space period: {proof_text[-12:]!r} -> {clean_text[-12:]!r}",
+                )
             decision = decide_action(clean_text, self.config, process_name)
             if not clean_text or decision.action not in (Action.TRANSLATE, Action.POLISH):
                 post_right()
@@ -219,12 +232,12 @@ class MacReplacer:
 
             if use_all:
                 pasted = self._paste_all_verified(
-                    translated_en, clean_text,
+                    translated_en, proof_text,
                     have_backup, original_clipboard, captured,
                 )
             else:
                 pasted = self._paste_line_verified(
-                    translated_en, clean_text,
+                    translated_en, proof_text,
                     have_backup, original_clipboard,
                 )
             if pasted:

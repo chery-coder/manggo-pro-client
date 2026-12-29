@@ -59,6 +59,35 @@ class PlanReplaceTest(unittest.TestCase):
         plan = ax_macos.plan_replace("测试", 99, 0, HAS_CN)
         self.assertEqual(plan["clean"], "测试")
 
+    def test_double_space_period_stripped_but_replacement_length_covers_it(self):
+        # 中文输入法：首下上屏 + 后两下空格被系统变成「。」，或前两下变「。」+第三下空格
+        for raw in ("撞车。", "撞车。 ", "撞车。  "):
+            with self.subTest(raw=raw):
+                plan = ax_macos.plan_replace(
+                    raw, len(raw), 0, HAS_CN, auto_period_enabled=True
+                )
+                self.assertEqual(plan["start"], 0)
+                self.assertEqual(plan["length"], len(raw))
+                self.assertEqual(plan["clean"], "撞车")
+
+    def test_intentional_period_with_three_spaces_preserved(self):
+        # 用户主动输入「。」后再按三次空格，三个空格原样保留 -> 保留句号
+        raw = "你好。   "
+        plan = ax_macos.plan_replace(
+            raw, len(raw), 0, HAS_CN, auto_period_enabled=True
+        )
+        self.assertEqual(plan["clean"], "你好。")
+
+    def test_english_double_space_period_and_ellipsis_and_disabled(self):
+        s = ax_macos.strip_mac_double_space_period
+        self.assertEqual(s("hello.  ", auto_period_enabled=True), "hello")
+        self.assertEqual(s("hello. ", auto_period_enabled=True), "hello")
+        self.assertEqual(s("hello.   ", auto_period_enabled=True), "hello.")
+        self.assertEqual(s("等等..", auto_period_enabled=True), "等等..")
+        self.assertEqual(s("等等...", auto_period_enabled=True), "等等...")
+        self.assertEqual(s("撞车。。", auto_period_enabled=True), "撞车。。")
+        self.assertEqual(s("撞车。", auto_period_enabled=False), "撞车。")
+
 
 class SignatureGuardTest(unittest.TestCase):
     SRC = _read("core", "ax_macos.py")

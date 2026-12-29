@@ -27,6 +27,7 @@ NSTextView 最稳，Electron/Chromium 看版本）。所以本模块只做
 import ctypes
 import ctypes.util
 import os
+import subprocess
 import sys
 import time
 from typing import Callable, Optional
@@ -340,14 +341,88 @@ def _element_chain(s, el, max_hops=4):
     return chain
 
 
+# macOS 系统默认开启「按两下空格键插入句号」（NSAutomaticPeriodSubstitutionEnabled）：
+# 触发三次空格时，前两次空格（或首下提交输入法候选 + 后两下空格）会被系统替换成
+# 句号「。」（中文输入法）或「. 」（英文输入法），导致原文末尾多出一个意外句号
+# （实机日志 2026-12-29：飞书输入「撞车」连按三次空格被抓成 '撞车。' -> 'Crash.'）。
+_AUTO_PERIOD_CACHE: tuple[float, bool] = (0.0, True)
+_AUTO_PERIOD_TTL_S = 30.0
+_PREV_PUNCT_FOR_PERIOD = frozenset(".。…?!？！,，、;；:：")
+
+
+def is_mac_auto_period_enabled() -> bool:
+    """读取 macOS 全局「连按两次空格插入句号」开关（默认开启，30s 缓存）。"""
+    global _AUTO_PERIOD_CACHE
+    if sys.platform != "darwin":
+        return False
+    now = time.monotonic()
+    cached_at, cached_val = _AUTO_PERIOD_CACHE
+    if cached_at > 0 and now - cached_at < _AUTO_PERIOD_TTL_S:
+        return cached_val
+    enabled = True  # macOS 未显式写入该键时系统默认为开启
+    try:
+        out = subprocess.run(
+            ["defaults", "read", "NSGlobalDomain", "NSAutomaticPeriodSubstitutionEnabled"],
+            capture_output=True, text=True, timeout=0.5,
+        )
+        if out.returncode == 0:
+            val = out.stdout.strip().lower()
+            if val in ("0", "false", "no"):
+                enabled = False
+            elif val in ("1", "true", "yes"):
+                enabled = True
+    except Exception:
+        pass
+    _AUTO_PERIOD_CACHE = (now, enabled)
+    return enabled
+
+
+def strip_mac_double_space_period(
+    raw_text: str,
+    *,
+    auto_period_enabled: Optional[bool] = None,
+) -> str:
+    """清理 macOS 三次空格触发时被系统「双击空格出句号」插入的末尾假句号。
+
+    判定依据：
+    - 若系统关闭了双击空格插入句号，原样 strip 返回；
+    - 若末尾句号（「。」或「.」）后仍跟着 >= 3 个普通空格（如「你好。   」/「hello.   」），
+      说明三次空格都未被系统替换，该句号是用户主动输入的，保留；
+    - 若末尾单个句号后只有 0~2 个空格（如中文输入法首下上屏+后两下变「撞车。」、
+      「撞车。 」，或英文输入法变「hello.  」/「hello. 」），且句号前不是空白或省略号/标点，
+      则该句号是双击空格副作用，剥离后再 strip。
+    """
+    if not raw_text:
+        return ""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return ""
+    enabled = is_mac_auto_period_enabled() if auto_period_enabled is None else bool(auto_period_enabled)
+    if not enabled:
+        return cleaned
+
+    body = raw_text.rstrip(" ")
+    trailing_spaces = len(raw_text) - len(body)
+    if trailing_spaces >= 3:
+        return cleaned
+    if len(body) >= 2 and body[-1] in ("。", "."):
+        prev = body[-2]
+        if not prev.isspace() and prev not in _PREV_PUNCT_FOR_PERIOD:
+            stripped = body[:-1].strip()
+            if stripped:
+                return stripped
+    return cleaned
+
+
 def plan_replace(value: str, sel_loc: int, sel_len: int,
-                 contains_chinese: Callable[[str], bool]):
+                 contains_chinese: Callable[[str], bool],
+                 *, auto_period_enabled: Optional[bool] = None):
     """纯逻辑：决定替换区段与待译文本（与剪贴板流程同语义）。
 
     优先全文（短于 2000 字且含中文时整段替换，与剪贴板流程的最终
     偏好一致）；否则用光标所在行（行首到光标）。替换区段包含区段
-    内的空格——触发用的三个空格在区段内，会被译文一并顶掉，与
-    粘贴替换的效果一致。无中文可译时返回 None。
+    内的空格与 macOS 双击空格可能插入的末尾句号，替换时会被译文
+    一并顶掉；clean 字段剥离该假句号后再送去翻译。无中文可译时返回 None。
     """
     caret = sel_loc + max(sel_len, 0)
     caret = min(max(caret, 0), len(value))
@@ -357,7 +432,7 @@ def plan_replace(value: str, sel_loc: int, sel_len: int,
         line_start = value.rfind("\n", 0, caret) + 1
         start, length = line_start, caret - line_start
         text = value[line_start:caret]
-    clean = text.strip()
+    clean = strip_mac_double_space_period(text, auto_period_enabled=auto_period_enabled)
     if not clean or not contains_chinese(clean):
         return None
     return {"start": start, "length": length, "clean": clean}

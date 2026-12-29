@@ -86,3 +86,10 @@ class AbortAndProofHardeningTest(unittest.TestCase):
 
     def test_use_all_length_guard(self):
         self.assertIn("len(captured_all) >= len(captured)", REPLACER)
+
+    def test_double_space_period_keeps_proof_text_separate_from_clean_text(self):
+        # 剥离 macOS 双击空格假句号后，选区证明仍必须用含假句号的 proof_text
+        # 比对输入框真实内容，否则 _poll_until 永远判错放弃替换。
+        self.assertIn("strip_mac_double_space_period", REPLACER)
+        self.assertIn("proof_text = captured.strip()", REPLACER)
+        self.assertIn("translated_en, proof_text,", REPLACER)
