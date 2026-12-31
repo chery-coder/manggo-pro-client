@@ -10,12 +10,13 @@ import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/translation_service.dart';
 import 'package:manggo_pro/services/triple_space_detector.dart';
 import 'package:manggo_pro/services/vocab_store.dart';
+import 'package:manggo_pro/widgets/app_brand_mark.dart';
 import 'package:manggo_pro/widgets/ios_keyboard_guide_sheet.dart';
 import 'package:manggo_pro/widgets/language_chip.dart';
 import 'package:manggo_pro/widgets/translate_card.dart';
 
 class TranslateScreen extends StatefulWidget {
-  /// 点右上角相机时切到「拍照」Tab（由 main.dart 注入）
+  /// 切到「拍照」Tab（由 main.dart 注入）
   final VoidCallback? onOpenCamera;
 
   /// 从历史页 / 拍照页点条目复用：把原文/译文送回翻译页（由 main.dart 注入）
@@ -47,7 +48,9 @@ class _TranslateScreenState extends State<TranslateScreen>
   late Language _src = AppSettings.defaultFromLang.value;
   late Language _dst = AppSettings.defaultToLang.value;
   final _srcController = TextEditingController();
+  final _srcFocus = FocusNode();
   String _dstText = '';
+  int? _lastLatencyMs;
   bool _translating = false;
   bool _listening = false;
   bool _pipBusy = false;
@@ -62,9 +65,6 @@ class _TranslateScreenState extends State<TranslateScreen>
   /// 上次翻译的错误信息；非空时译文卡显示错误而不是空白
   String? _dstErr;
 
-  /// 星标状态直接从生词本推导，与生词本页面保持单一数据源
-  bool get _favSrc => VocabStore.contains(_srcController.text);
-
   bool get _favDst => VocabStore.contains(_dstText);
 
   /// 兼容 iOS 句号快捷键（双击空格插「。」/「. 」）的三连空格检测器
@@ -75,6 +75,7 @@ class _TranslateScreenState extends State<TranslateScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _srcController.addListener(_onInputChanged);
+    _srcFocus.addListener(_onFocusChanged);
     VocabStore.entries.addListener(_onStoreChanged);
     AppSettings.defaultFromLang.addListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.addListener(_onDefaultLangChanged);
@@ -116,9 +117,15 @@ class _TranslateScreenState extends State<TranslateScreen>
     AppSettings.defaultFromLang.removeListener(_onDefaultLangChanged);
     AppSettings.defaultToLang.removeListener(_onDefaultLangChanged);
     VocabStore.entries.removeListener(_onStoreChanged);
+    _srcFocus.removeListener(_onFocusChanged);
+    _srcFocus.dispose();
     _srcController.removeListener(_onInputChanged);
     _srcController.dispose();
     super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -249,6 +256,7 @@ class _TranslateScreenState extends State<TranslateScreen>
       }
       _dstText = seed.dst;
       _dstErr = null;
+      _lastLatencyMs = null;
     });
     _toast('已载入翻译内容');
   }
@@ -260,9 +268,11 @@ class _TranslateScreenState extends State<TranslateScreen>
   void _onInputChanged() {
     if (_spaceGuard) return;
     final match = _tripleSpaceDetector.feed(_srcController.value);
-    if (match == null) return;
+    if (match == null) {
+      if (mounted) setState(() {});
+      return;
+    }
     _spaceGuard = true;
-    // 吃掉触发用的空格以及 iOS 句号快捷键自动插入的句号，避免混进译文内容
     _srcController.value = TextEditingValue(
       text: match.cleanedText,
       selection: TextSelection.collapsed(offset: match.cursorOffset),
@@ -272,7 +282,20 @@ class _TranslateScreenState extends State<TranslateScreen>
     _translate();
   }
 
+  void _clearInput() {
+    _spaceGuard = true;
+    _srcController.clear();
+    _tripleSpaceDetector.reset(_srcController.value);
+    _spaceGuard = false;
+    setState(() {
+      _dstText = '';
+      _dstErr = null;
+      _lastLatencyMs = null;
+    });
+  }
+
   Future<void> _translate() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final src = _srcController.text.trim();
     if (src.isEmpty) {
       _toast('先输入要翻译的内容');
@@ -289,6 +312,7 @@ class _TranslateScreenState extends State<TranslateScreen>
       _dstErr = null;
     });
 
+    final sw = Stopwatch()..start();
     final fromCode = dir.from.code;
     final toCode = dir.to.code;
     final r = await TranslationService.translate(
@@ -296,15 +320,17 @@ class _TranslateScreenState extends State<TranslateScreen>
       from: fromCode,
       to: toCode,
     );
+    sw.stop();
     if (!mounted) return;
     setState(() {
       _translating = false;
       if (r.isOk) {
         _dstText = r.text!;
         _dstErr = null;
+        _lastLatencyMs = sw.elapsedMilliseconds;
       } else {
-        // 失败就明确报错，绝不用「[EN] 原文」冒充译文
         _dstErr = r.error;
+        _lastLatencyMs = null;
       }
     });
     if (r.isOk) {
@@ -402,7 +428,7 @@ class _TranslateScreenState extends State<TranslateScreen>
     }
 
     setState(() => _listening = true);
-    _toast('正在聆听（${_src.name}），说完后再次点击麦克风停止');
+    _toast('正在聆听（${_src.name}），说完后再次点击停止');
   }
 
   Future<void> _showPermissionDialog({
@@ -431,8 +457,6 @@ class _TranslateScreenState extends State<TranslateScreen>
     );
   }
 
-  // ---------------- 按钮实际行为 ----------------
-
   void _toast(String message) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -450,7 +474,6 @@ class _TranslateScreenState extends State<TranslateScreen>
       return;
     }
     await Clipboard.setData(ClipboardData(text: text));
-    // 同步自身复制后的 changeCount，避免回到页面时把自己刚复制的内容当成外部剪贴板提醒
     final peek = await PlatformService.peekClipboard();
     if (peek != null) {
       AppSettings.setLastHandledClipboardCount(peek.changeCount);
@@ -485,9 +508,12 @@ class _TranslateScreenState extends State<TranslateScreen>
   }
 
   Future<void> _share() async {
-    final ok = await PlatformService.share(
-      '${_srcController.text.trim()}\n$_dstText',
-    );
+    final src = _srcController.text.trim();
+    if (src.isEmpty && _dstText.isEmpty) {
+      _toast('没有可分享的内容');
+      return;
+    }
+    final ok = await PlatformService.share('$src\n$_dstText'.trim());
     if (!ok && mounted) _toast('当前设备不支持分享');
   }
 
@@ -511,32 +537,33 @@ class _TranslateScreenState extends State<TranslateScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.clear_all_rounded),
-              title: const Text('清空输入'),
+              leading: const Icon(Icons.share_outlined, size: 20),
+              title: const Text('分享原文与译文'),
               onTap: () {
                 Navigator.pop(sheetContext);
-                _spaceGuard = true;
-                _srcController.clear();
-                _tripleSpaceDetector.reset(_srcController.value);
-                _spaceGuard = false;
-                setState(() {
-                  _dstText = '';
-                  _dstErr = null;
-                });
+                _share();
               },
             ),
             ListTile(
-              leading: const Icon(Icons.swap_horiz_rounded),
-              title: const Text('交换语言'),
+              leading: const Icon(Icons.swap_horiz_rounded, size: 20),
+              title: const Text('交换源语言与目标语言'),
               onTap: () {
                 Navigator.pop(sheetContext);
                 _swap();
               },
             ),
             ListTile(
-              leading: const Icon(Icons.keyboard_alt_outlined),
+              leading: const Icon(Icons.clear_all_rounded, size: 20),
+              title: const Text('清空当前输入'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _clearInput();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.keyboard_alt_outlined, size: 20),
               title: const Text('Manggo 翻译输入法'),
-              subtitle: const Text('启用后，任意 App 里连按三次空格即可翻译'),
+              subtitle: const Text('任意 App 输入框连按三次空格原地转译'),
               onTap: () {
                 Navigator.pop(sheetContext);
                 _openImeAction();
@@ -551,298 +578,409 @@ class _TranslateScreenState extends State<TranslateScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    // 顶部留出状态栏高度，内容可从状态栏下方滚过，由全局渐隐遮罩收边
     final topInset = MediaQuery.of(context).padding.top;
+    final accent = Manggo.accentOf(isDark);
+    final accentInk = Manggo.accentInkOf(isDark);
+    final muted = Manggo.textMutedOf(isDark);
+    final secondary = Manggo.textSecondaryOf(isDark);
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final pipLabel = isAndroid
+        ? (_pipActive ? '悬浮窗已开' : '悬浮窗')
+        : (_pipActive ? '画中画已开' : '画中画');
+    final charCount = _srcController.text.length;
+
     return SingleChildScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.fromLTRB(16, 8 + topInset, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 8 + topInset, 16, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 顶部标题栏
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('翻译',
+          // 顶部品牌栏：方案 A 品牌标 + Manggo Pro | 画中画状态按钮 + 更多
+          SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                const AppBrandMark(size: 24),
+                const SizedBox(width: 8),
+                Text(
+                  'Manggo Pro',
                   style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.2,
-                      height: 1.2)),
-              Row(
-                children: [
-                  _topAction(
-                    _pipActive
-                        ? Icons.picture_in_picture_alt_rounded
-                        : Icons.picture_in_picture_alt_outlined,
-                    tooltip: _pipActive ? '关闭悬浮翻译小窗' : '画中画悬浮翻译小窗',
-                    active: _pipActive,
-                    onTap: _togglePipWindow,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: Manggo.textPrimaryOf(isDark),
                   ),
-                  _topAction(
-                    _listening ? Icons.mic_rounded : Icons.mic_none_rounded,
-                    tooltip: _listening ? '停止语音输入' : '语音输入',
-                    active: _listening,
-                    onTap: _toggleSpeechInput,
-                  ),
-                  _topAction(Icons.camera_alt_outlined,
-                      tooltip: '拍照取词',
-                      onTap: () => widget.onOpenCamera?.call()),
-                  _topAction(Icons.more_horiz_rounded,
-                      tooltip: '更多', onTap: _showMore),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // 语言选择条 + 交换
-          Row(
-            children: [
-              LanguageChip(label: _src.name, onTap: () => _pick(true)),
-              const SizedBox(width: 8),
-              InkWell(
-                onTap: _swap,
-                child: Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF0E2419)
-                        : const Color(0xFFEAFBF0),
-                    border: Border.all(
-                      color: isDark
-                          ? const Color(0x1AFFFFFF)
-                          : const Color(0x14000000),
-                    ),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.swap_vert_rounded,
-                      color: Manggo.primary),
                 ),
-              ),
-              const SizedBox(width: 8),
-              LanguageChip(label: _dst.name, onTap: () => _pick(false)),
-            ],
+                const Spacer(),
+                Tooltip(
+                  message: _pipActive ? '关闭悬浮翻译小窗' : '画中画悬浮翻译小窗',
+                  child: Material(
+                    color: _pipActive
+                        ? Manggo.accentSoftOf(isDark)
+                        : Manggo.raisedBgOf(isDark),
+                    borderRadius: BorderRadius.circular(Manggo.radiusChip),
+                    child: InkWell(
+                      onTap: _togglePipWindow,
+                      borderRadius: BorderRadius.circular(Manggo.radiusChip),
+                      child: Container(
+                        height: 32,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: _pipActive
+                                ? Manggo.accentBorderOf(isDark)
+                                : Manggo.lineOf(isDark),
+                          ),
+                          borderRadius:
+                              BorderRadius.circular(Manggo.radiusChip),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_pipActive) ...[
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Text(
+                              pipLabel,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: _pipActive ? accentInk : secondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: '更多',
+                  child: InkWell(
+                    onTap: _showMore,
+                    borderRadius: BorderRadius.circular(Manggo.radiusChip),
+                    child: SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: Icon(
+                        Icons.more_horiz_rounded,
+                        size: 20,
+                        color: secondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+
+          const SizedBox(height: 12),
+
+          // 44px 分段轨道式语言栏（与设计稿一致）
+          Container(
+            height: 44,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Manggo.raisedBgOf(isDark),
+              border: Border.all(color: Manggo.lineOf(isDark)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                LanguageChip(label: _src.name, onTap: () => _pick(true)),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: '交换语言',
+                  child: InkWell(
+                    onTap: _swap,
+                    borderRadius: BorderRadius.circular(Manggo.radiusChip),
+                    child: SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 18,
+                        color: secondary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                LanguageChip(label: _dst.name, onTap: () => _pick(false)),
+              ],
+            ),
+          ),
+
+          // 语音实时聆听条（克制单点琥珀橙，无呼吸光晕）
           if (_listening) ...[
             const SizedBox(height: 12),
             GestureDetector(
               onTap: _toggleSpeechInput,
               child: Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
-                  color: Manggo.accent.withValues(alpha: isDark ? 0.2 : 0.12),
-                  border: Border.all(
-                      color: Manggo.accent.withValues(alpha: 0.5)),
-                  borderRadius: BorderRadius.circular(Manggo.radiusSm),
+                  color: Manggo.accentSoftOf(isDark),
+                  border: Border.all(color: Manggo.accentBorderOf(isDark)),
+                  borderRadius: BorderRadius.circular(Manggo.radiusControl),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.graphic_eq_rounded,
-                        size: 18, color: Manggo.accent),
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '正在聆听 · ${_src.name}… 点击停止并翻译',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: Manggo.accent,
+                        '正在聆听 · ${_src.name}，点击停止并翻译',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: accentInk,
                         ),
                       ),
                     ),
-                    const Icon(Icons.stop_circle_outlined,
-                        size: 18, color: Manggo.accent),
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 18,
+                      color: accent,
+                    ),
                   ],
                 ),
               ),
             ),
           ],
+
+          // 剪贴板单行轻询问条
           if (_showClipboardPrompt) ...[
             const SizedBox(height: 12),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1C1E22) : Colors.white,
-                border: Border.all(
-                  color: Manggo.primary.withValues(alpha: 0.45),
-                ),
-                borderRadius: BorderRadius.circular(Manggo.radiusSm),
+                color: Manggo.subtleBgOf(isDark),
+                border: Border.all(color: Manggo.lineStrongOf(isDark)),
+                borderRadius: BorderRadius.circular(Manggo.radiusControl),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.content_paste_go_rounded,
-                      size: 18, color: Manggo.primary),
+                  Icon(
+                    Icons.content_paste_outlined,
+                    size: 15,
+                    color: muted,
+                  ),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '检测到剪贴板有新内容，是否翻译？',
-                      style:
-                          TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                      '剪贴板有新内容',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: secondary,
+                      ),
                     ),
                   ),
-                  TextButton(
-                    onPressed: _dismissClipboardPrompt,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(0, 30),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  Material(
+                    color: Manggo.accentSoftOf(isDark),
+                    borderRadius: BorderRadius.circular(6),
+                    child: InkWell(
+                      onTap: _translateFromClipboard,
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        child: Text(
+                          '翻译剪贴板',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: accentInk,
+                          ),
+                        ),
+                      ),
                     ),
-                    child: const Text('忽略',
-                        style:
-                            TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
                   ),
                   const SizedBox(width: 4),
-                  FilledButton(
-                    onPressed: _translateFromClipboard,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Manggo.primary,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      minimumSize: const Size(0, 30),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  Tooltip(
+                    message: '忽略',
+                    child: InkWell(
+                      onTap: _dismissClipboardPrompt,
+                      borderRadius: BorderRadius.circular(6),
+                      child: SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: Icon(Icons.close_rounded, size: 15, color: muted),
+                      ),
                     ),
-                    child: const Text('翻译', style: TextStyle(fontSize: 13)),
                   ),
                 ],
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          // 双卡片，翻译按钮骑在缝隙上
-          Column(
-            children: [
-              TranslateCard(
-                header: '源语言 · ${_src.name}',
-                text: '',
-                editable: true,
-                controller: _srcController,
-                onSpeak: () => _speak(_srcController.text, _src),
-                onCopy: () => _copy(_srcController.text),
-                onFavorite: () => _toggleFav(true),
-                favorited: _favSrc,
-              ),
-              SizedBox(
-                height: 36,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.center,
+
+          const SizedBox(height: 12),
+
+          // 源文纸面卡
+          TranslateCard(
+            header: '原文 · ${_src.name}',
+            text: '',
+            editable: true,
+            focused: _srcFocus.hasFocus || _listening,
+            controller: _srcController,
+            focusNode: _srcFocus,
+            onSpeak: () => _speak(_srcController.text, _src),
+            onClear: charCount > 0 ? _clearInput : null,
+            footer: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '$charCount 字',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    GestureDetector(
-                      onTap: _translate,
-                      child: Container(
-                        width: 48,
-                        height: 48,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          gradient: Manggo.fabGradient,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.25),
-                              blurRadius: 12,
-                              offset: const Offset(0, 6),
-                            ),
-                          ],
-                        ),
-                        child: _translating
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Icon(Icons.translate_rounded,
-                                color: Colors.white, size: 24),
-                      ),
+                    const KeycapBadge(label: 'Space ×3'),
+                    const SizedBox(width: 6),
+                    Text(
+                      '就地转译',
+                      style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
                 ),
-              ),
-              TranslateCard(
-                header: '译文 · ${_dst.name}',
-                text: _translating ? '翻译中…' : _dstText,
-                error: _translating ? null : _dstErr,
-                onSpeak: () => _speak(_dstText, _dst),
-                onCopy: () => _copy(_dstText),
-                onFavorite: () => _toggleFav(false),
-                favorited: _favDst,
-              ),
-            ],
+              ],
+            ),
           ),
+
+          const SizedBox(height: 12),
+
+          // 译文纸面卡（移除旧版跨卡渐变球与卡片下方重复 4 按钮）
+          TranslateCard(
+            header: '译文 · ${_dst.name}',
+            text: _translating ? '翻译中…' : _dstText,
+            error: _translating ? null : _dstErr,
+            subtleSurface: true,
+            onSpeak: () => _speak(_dstText, _dst),
+            onCopy: () => _copy(_dstText),
+            onFavorite: () => _toggleFav(false),
+            favorited: _favDst,
+            footer: (_dstText.isNotEmpty && _dstErr == null && !_translating)
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '内置通道 · 已存入历史',
+                        style: TextStyle(fontSize: 11.5, color: muted),
+                      ),
+                      if (_lastLatencyMs != null)
+                        Text(
+                          '$_lastLatencyMs ms',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: muted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  )
+                : null,
+          ),
+
           const SizedBox(height: 16),
-          // 快捷操作
+
+          // 拇指热区主操作行：44×44 语音键 + 主按钮「立即翻译」
           Row(
             children: [
-              _quickBtn(
-                  '复制', Icons.content_copy_outlined, () => _copy(_dstText)),
-              _quickBtn(
-                  '语音', Icons.volume_up_outlined, () => _speak(_dstText, _dst)),
-              _quickBtn(
-                  '收藏',
-                  _favDst ? Icons.star_rounded : Icons.star_border_rounded,
-                  () => _toggleFav(false)),
-              _quickBtn('分享', Icons.share_outlined, _share),
+              Tooltip(
+                message: _listening ? '停止语音输入' : '语音输入',
+                child: Material(
+                  color: _listening
+                      ? Manggo.accentSoftOf(isDark)
+                      : Manggo.raisedBgOf(isDark),
+                  borderRadius: BorderRadius.circular(Manggo.radiusControl),
+                  child: InkWell(
+                    onTap: _toggleSpeechInput,
+                    borderRadius: BorderRadius.circular(Manggo.radiusControl),
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: _listening
+                              ? Manggo.accentBorderOf(isDark)
+                              : Manggo.lineStrongOf(isDark),
+                        ),
+                        borderRadius:
+                            BorderRadius.circular(Manggo.radiusControl),
+                      ),
+                      child: Icon(
+                        _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+                        size: 20,
+                        color: _listening
+                            ? accent
+                            : Manggo.textPrimaryOf(isDark),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    onPressed: _translating ? null : _translate,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Manggo.primaryBtnBgOf(isDark),
+                      foregroundColor: Manggo.primaryBtnFgOf(isDark),
+                      disabledBackgroundColor:
+                          Manggo.primaryBtnBgOf(isDark).withValues(alpha: 0.6),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(Manggo.radiusControl),
+                      ),
+                    ),
+                    child: _translating
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Manggo.primaryBtnFgOf(isDark),
+                            ),
+                          )
+                        : const Text(
+                            '立即翻译',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                  ),
+                ),
+              ),
             ],
           ),
         ],
       ),
     );
   }
-
-  Widget _topAction(
-    IconData icon, {
-    String? tooltip,
-    VoidCallback? onTap,
-    bool active = false,
-  }) =>
-      Tooltip(
-        message: tooltip ?? '',
-        child: InkResponse(
-          onTap: onTap,
-          radius: 22,
-          child: Container(
-            width: 34,
-            height: 34,
-            margin: const EdgeInsets.only(left: 6),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: active ? Manggo.accent.withValues(alpha: 0.16) : null,
-            ),
-            child: Icon(
-              icon,
-              size: 22,
-              color: active ? Manggo.accent : Theme.of(context).iconTheme.color,
-            ),
-          ),
-        ),
-      );
-
-  Widget _quickBtn(String label, IconData icon, VoidCallback onTap) => Expanded(
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(Manggo.radiusSm),
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 5),
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              border: Border.all(
-                color: Theme.of(context).dividerColor,
-              ),
-              borderRadius: BorderRadius.circular(Manggo.radiusSm),
-            ),
-            child: Column(
-              children: [
-                Icon(icon, size: 20, color: Theme.of(context).iconTheme.color),
-                const SizedBox(height: 4),
-                Text(label, style: const TextStyle(fontSize: 11.5)),
-              ],
-            ),
-          ),
-        ),
-      );
 }

@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QFont,
     QIcon,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
@@ -34,31 +35,74 @@ ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 # 旧函数：签名与行为一字不改
 # ============================================================================
 
+def create_brand_mark_pixmap(size: int = 24, dark: bool = False) -> QPixmap:
+    """绘制新版品牌标志（方案 A · 几何 M 徽章 + 芒果叶角），与移动端 100% 同源。
+
+    坐标系对齐 24×24 设计稿：
+    - 熟芒琥珀橙圆角方徽（浅色 #C84B09 / 深色 #E86B25）
+    - 白色几何 M 折线（圆头圆角）
+    - 右上角白色芒果叶角切形
+    """
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    scale = size / 24.0
+    accent = "#E86B25" if dark else "#C84B09"
+
+    # 圆角方徽底板
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(accent))
+    painter.drawRoundedRect(
+        QRectF(1.5 * scale, 1.5 * scale, 21.0 * scale, 21.0 * scale),
+        6.5 * scale,
+        6.5 * scale,
+    )
+
+    # 白色几何 M
+    m_path = QPainterPath()
+    m_path.moveTo(6.8 * scale, 16.6 * scale)
+    m_path.lineTo(6.8 * scale, 8.3 * scale)
+    m_path.lineTo(12.0 * scale, 13.5 * scale)
+    m_path.lineTo(17.2 * scale, 8.3 * scale)
+    m_path.lineTo(17.2 * scale, 16.6 * scale)
+    m_pen = QPen(QColor("#FFFFFF"))
+    m_pen.setWidthF(max(1.4, 2.0 * scale))
+    m_pen.setCapStyle(Qt.RoundCap)
+    m_pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(m_pen)
+    painter.setBrush(Qt.NoBrush)
+    painter.drawPath(m_path)
+
+    # 右上角白色芒果叶角
+    leaf = QPainterPath()
+    leaf.moveTo(15.8 * scale, 4.4 * scale)
+    leaf.cubicTo(
+        17.4 * scale, 4.2 * scale,
+        18.8 * scale, 5.1 * scale,
+        19.3 * scale, 6.5 * scale,
+    )
+    leaf.cubicTo(
+        17.8 * scale, 6.8 * scale,
+        16.4 * scale, 5.9 * scale,
+        15.8 * scale, 4.4 * scale,
+    )
+    leaf.closeSubpath()
+    painter.setPen(Qt.NoPen)
+    leaf_color = QColor("#FFFFFF")
+    leaf_color.setAlphaF(0.90)
+    painter.setBrush(leaf_color)
+    painter.drawPath(leaf)
+
+    painter.end()
+    return pixmap
+
+
 def create_mango_icon() -> QIcon:
     if os.path.exists(ICON_PATH):
         return QIcon(ICON_PATH)
-
-    pixmap = QPixmap(32, 32)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing)
-
-    # 芒果金黄主体
-    painter.setBrush(QColor(255, 165, 0))
-    painter.setPen(Qt.NoPen)
-    painter.drawEllipse(4, 6, 24, 22)
-
-    # 嫩绿叶片
-    painter.setBrush(QColor(46, 204, 113))
-    painter.drawEllipse(16, 2, 8, 6)
-
-    # 标识字符 M
-    painter.setPen(QColor(255, 255, 255))
-    painter.setFont(QFont("Arial", 11, QFont.Bold))
-    painter.drawText(pixmap.rect(), Qt.AlignCenter, "M")
-
-    painter.end()
-    return QIcon(pixmap)
+    return QIcon(create_brand_mark_pixmap(32, dark=False))
 
 
 def create_swap_icon(color: str = "#78716C") -> QIcon:

@@ -30,6 +30,7 @@ class ManggoApp extends StatefulWidget {
 }
 
 class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
+  /// Tab 顺序：0 翻译 · 1 拍照 · 2 历史 · 3 生词本 · 4 设置
   int _tab = 0;
 
   /// 历史页 / 拍照页 → 翻译页的文本回填通道
@@ -87,6 +88,7 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final themeMode = AppSettings.themeMode.value;
+    final isOcrTab = _tab == 1;
     return MaterialApp(
       title: 'Manggo Pro',
       debugShowCheckedModeBanner: false,
@@ -99,8 +101,6 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
         onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
         child: child,
       ),
-      // 接入 Flutter 官方多语言代理（含 Cupertino 文本长按菜单：拷贝/粘贴/全选等），
-      // 不写死 locale，运行时自动跟随系统语言动态切换。
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -121,14 +121,13 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
         Locale('ru'),
       ],
       home: AnnotatedRegion<SystemUiOverlayStyle>(
-        // 状态栏图标明暗跟随主题，避免浅色底上白字看不清
-        value: _isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+        value: (_isDark || isOcrTab)
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
         child: Builder(
           builder: (innerContext) {
             final bg = Theme.of(innerContext).scaffoldBackgroundColor;
             return Scaffold(
-              // 安全区由各屏幕自己处理：浅色页用 SafeArea 避让状态栏，
-              // OCR 页需要深色背景全屏铺到状态栏之后，故不在此统一加。
               body: Stack(
                 children: [
                   IndexedStack(
@@ -136,10 +135,21 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
                     children: [
                       TranslateScreen(
                         seed: _seed,
-                        onOpenCamera: () => setState(() => _tab = 4),
+                        onOpenCamera: () => setState(() => _tab = 1),
+                      ),
+                      OcrScreen(
+                        active: isOcrTab,
+                        onOpenTranslate: (src, dst, fromCode, toCode) =>
+                            _openInTranslate(
+                          src,
+                          dst,
+                          fromCode: fromCode,
+                          toCode: toCode,
+                        ),
                       ),
                       HistoryScreen(
-                        onOpen: (src, dst, fromCode, toCode) => _openInTranslate(
+                        onOpen: (src, dst, fromCode, toCode) =>
+                            _openInTranslate(
                           src,
                           dst,
                           fromCode: fromCode,
@@ -151,21 +161,10 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
                         themeMode: themeMode,
                         onThemeModeChanged: AppSettings.setThemeMode,
                       ),
-                      OcrScreen(
-                        active: _tab == 4,
-                        onOpenTranslate: (src, dst, fromCode, toCode) =>
-                            _openInTranslate(
-                          src,
-                          dst,
-                          fromCode: fromCode,
-                          toCode: toCode,
-                        ),
-                      ),
                     ],
                   ),
-                  // 顶部渐隐遮罩：列表从状态栏下方滚过时柔和淡出，
-                  // 避免出现被硬裁掉的半行文字。OCR 页自带深色底，无需遮罩。
-                  if (_tab != 4)
+                  // 顶部渐隐遮罩：浅/深列表从状态栏下方滚过时柔和淡出（OCR 全屏黑底无需遮罩）
+                  if (!isOcrTab)
                     Positioned(
                       top: 0,
                       left: 0,
@@ -192,6 +191,7 @@ class _ManggoAppState extends State<ManggoApp> with WidgetsBindingObserver {
               ),
               bottomNavigationBar: AppDock(
                 currentIndex: _tab,
+                darkOverride: isOcrTab,
                 onTap: (i) {
                   FocusManager.instance.primaryFocus?.unfocus();
                   setState(() => _tab = i);

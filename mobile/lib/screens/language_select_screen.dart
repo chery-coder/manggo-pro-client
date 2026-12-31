@@ -3,12 +3,8 @@ import 'package:manggo_pro/app_theme.dart';
 import 'package:manggo_pro/models/language.dart';
 import 'package:manggo_pro/widgets/flag.dart';
 
-/// 语言选择页。
-///
-/// 之前的「搜索语言」只是一个静态 Row，既没有输入框也没有点击响应——
-/// 点了没反应，等于死控件。这里换成真正的 TextField，实时按名称/语言码过滤。
+/// 语言选择页（同步 Unslop 纯白/纯石墨 + 熟芒橙单强调色令牌）。
 class LanguageSelectScreen extends StatefulWidget {
-  /// 当前已选语言码，用于打勾
   final String? current;
 
   const LanguageSelectScreen({super.key, this.current});
@@ -37,86 +33,106 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
         .toList();
   }
 
-  Widget _row(BuildContext context, Language lang) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget _row(BuildContext context, Language lang, bool isDark, bool isLast) {
+    final selected = lang.code == widget.current;
     return InkWell(
       onTap: () => Navigator.of(context).pop(lang),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-                color:
-                    isDark ? const Color(0x0AFFFFFF) : const Color(0x0A000000)),
-          ),
+          border: isLast
+              ? null
+              : Border(bottom: BorderSide(color: Manggo.lineOf(isDark))),
         ),
         child: Row(
           children: [
-            Flag(lang.flag, size: 24),
+            Flag(lang.flag, size: 22),
             const SizedBox(width: 12),
             Expanded(
-                child: Text(lang.name, style: const TextStyle(fontSize: 15.5))),
-            if (lang.code == widget.current)
-              const Icon(Icons.check_rounded, color: Manggo.primary, size: 20),
+              child: Text(
+                lang.name,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: Manggo.textPrimaryOf(isDark),
+                ),
+              ),
+            ),
+            if (selected)
+              Icon(
+                Icons.check_rounded,
+                color: Manggo.accentOf(isDark),
+                size: 18,
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _section(String title) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-        child: Text(title,
-            style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF8A9099))),
+  Widget _section(String title, bool isDark) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+        child: Text(
+          title,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: Manggo.textMutedOf(isDark),
+          ),
+        ),
       );
 
-  Widget _group(BuildContext context, List<Language> items) => Container(
+  Widget _group(BuildContext context, List<Language> items, bool isDark) =>
+      Container(
         margin: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardColor,
-          border: Border.all(color: Theme.of(context).dividerColor),
-          borderRadius: BorderRadius.circular(Manggo.radiusMd),
+          color: Manggo.cardBgOf(isDark),
+          border: Border.all(color: Manggo.lineOf(isDark)),
+          borderRadius: BorderRadius.circular(Manggo.radiusCard),
         ),
-        child: Column(children: items.map((l) => _row(context, l)).toList()),
+        child: Column(
+          children: List.generate(
+            items.length,
+            (i) => _row(context, items[i], isDark, i == items.length - 1),
+          ),
+        ),
       );
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Manggo.textMutedOf(isDark);
     final common = _filter(Language.common);
     final others = _filter(Language.others);
     final none = common.isEmpty && others.isEmpty;
+
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text('选择语言',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        title: const Text(
+          '选择语言',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        ),
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color:
-                    isDark ? const Color(0xFF262A2F) : const Color(0xFFF4F6F7),
-                border: Border.all(
-                    color: isDark
-                        ? const Color(0x1AFFFFFF)
-                        : const Color(0x14000000)),
-                borderRadius: BorderRadius.circular(13),
+                color: Manggo.raisedBgOf(isDark),
+                border: Border.all(color: Manggo.lineOf(isDark)),
+                borderRadius: BorderRadius.circular(Manggo.radiusControl),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.search, size: 18, color: Color(0xFF8A9099)),
-                  const SizedBox(width: 9),
+                  Icon(Icons.search_rounded, size: 17, color: muted),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _controller,
@@ -124,14 +140,15 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
                       keyboardAppearance:
                           isDark ? Brightness.dark : Brightness.light,
                       onChanged: (v) => setState(() => _query = v),
-                      style: const TextStyle(fontSize: 14),
-                      decoration: const InputDecoration(
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: Manggo.textPrimaryOf(isDark),
+                      ),
+                      decoration: InputDecoration(
                         hintText: '搜索语言',
-                        hintStyle:
-                            TextStyle(color: Color(0xFF8A9099), fontSize: 14),
-                        isDense: true,
+                        hintStyle: TextStyle(color: muted, fontSize: 13.5),
+                        isCollapsed: true,
                         border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 12),
                       ),
                     ),
                   ),
@@ -141,8 +158,7 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
                         _controller.clear();
                         setState(() => _query = '');
                       },
-                      child: const Icon(Icons.cancel,
-                          size: 17, color: Color(0xFF8A9099)),
+                      child: Icon(Icons.close_rounded, size: 16, color: muted),
                     ),
                 ],
               ),
@@ -150,24 +166,25 @@ class _LanguageSelectScreenState extends State<LanguageSelectScreen> {
           ),
           Expanded(
             child: none
-                ? const Center(
-                    child: Text('没有匹配的语言',
-                        style:
-                            TextStyle(color: Color(0xFF8A9099), fontSize: 13)),
+                ? Center(
+                    child: Text(
+                      '没有匹配的语言',
+                      style: TextStyle(color: muted, fontSize: 13.5),
+                    ),
                   )
                 : ListView(
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (common.isNotEmpty) ...[
-                        _section('常用'),
-                        _group(context, common),
+                        _section('常用', isDark),
+                        _group(context, common, isDark),
                       ],
                       if (others.isNotEmpty) ...[
-                        _section('其他'),
-                        _group(context, others),
+                        _section('其他', isDark),
+                        _group(context, others, isDark),
                       ],
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 20),
                     ],
                   ),
           ),

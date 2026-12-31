@@ -11,17 +11,48 @@ import Vision
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var platformBridge: ManggoPlatformBridge?
+  private var pendingIncomingURL: URL?
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    if let url = launchOptions?[.url] as? URL {
+      pendingIncomingURL = url
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if handleIncomingURL(url) {
+      return true
+    }
+    return super.application(app, open: url, options: options)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     platformBridge = ManggoPlatformBridge(registrar: engineBridge.applicationRegistrar)
+    if let url = pendingIncomingURL {
+      pendingIncomingURL = nil
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        _ = self?.handleIncomingURL(url)
+      }
+    }
+  }
+
+  @discardableResult
+  func handleIncomingURL(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "manggopro" else { return false }
+    guard let bridge = platformBridge else {
+      pendingIncomingURL = url
+      return true
+    }
+    return bridge.handleIncomingURL(url)
   }
 }
 
@@ -454,6 +485,8 @@ final class ManggoPlatformBridge: NSObject {
     case "pipStart":
       let isDark = (args["isDark"] as? Bool) ?? true
       let autoTranslate = (args["autoTranslate"] as? Bool) ?? false
+      UserDefaults.standard.set(isDark, forKey: "manggo_pip_is_dark")
+      UserDefaults.standard.set(autoTranslate, forKey: "manggo_pip_auto_translate")
       pipTranslator.start(isDark: isDark, autoTranslate: autoTranslate, completion: result)
 
     case "pipStop":
@@ -470,12 +503,44 @@ final class ManggoPlatformBridge: NSObject {
     case "pipUpdateOptions":
       let isDark = (args["isDark"] as? Bool) ?? true
       let autoTranslate = (args["autoTranslate"] as? Bool) ?? false
+      UserDefaults.standard.set(isDark, forKey: "manggo_pip_is_dark")
+      UserDefaults.standard.set(autoTranslate, forKey: "manggo_pip_auto_translate")
       pipTranslator.updateOptions(isDark: isDark, autoTranslate: autoTranslate)
       result(true)
 
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  /// 处理来自键盘扩展的 `manggopro://pip/start` 或 `manggopro://pip/toggle` 快捷拉起请求。
+  @discardableResult
+  func handleIncomingURL(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "manggopro",
+          url.host?.lowercased() == "pip" else {
+      return false
+    }
+    let action = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+    let defaults = UserDefaults.standard
+    let isDark: Bool
+    if let saved = defaults.object(forKey: "manggo_pip_is_dark") as? Bool {
+      isDark = saved
+    } else {
+      isDark = UITraitCollection.current.userInterfaceStyle == .dark
+    }
+    let autoTranslate = (defaults.object(forKey: "manggo_pip_auto_translate") as? Bool) ?? false
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+      guard let self = self else { return }
+      if action == "stop" {
+        self.pipTranslator.stop()
+      } else if action == "toggle", self.pipTranslator.isActive {
+        self.pipTranslator.stop()
+      } else {
+        self.pipTranslator.start(isDark: isDark, autoTranslate: autoTranslate) { _ in }
+      }
+    }
+    return true
   }
 
   // MARK: - 语音播报（AVSpeechSynthesizer）

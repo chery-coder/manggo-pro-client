@@ -2,11 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:manggo_pro/app_theme.dart';
 import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/update_service.dart';
+import 'package:manggo_pro/widgets/app_brand_mark.dart';
 
-/// 发现新版本后的确认/下载弹窗。
-///
-/// 下载过程全程在弹窗内反馈进度与**当前使用的加速镜像**——国内直连 GitHub
-/// 经常失败，用户需要知道现在是走哪家镜像、有没有在回退重试。
+/// 发现新版本后的确认/下载弹窗（同步 Unslop 纯白/纯石墨 + 熟芒橙令牌）。
 class UpdateDialog extends StatefulWidget {
   final UpdateCheck check;
 
@@ -21,15 +19,11 @@ class _UpdateDialogState extends State<UpdateDialog> {
   double _progress = 0;
   String _mirror = '';
   String? _error;
-
-  /// 已下好的安装包路径。授权「安装未知应用」后点重试时会复用它，
-  /// 不再把几十 MB 重新下一遍。
   String? _localPath;
 
   UpdateInfo get _info => widget.check.info!;
 
   Future<void> _start() async {
-    // 之前已经下载完（比如卡在权限那一步），直接重试安装
     if (_localPath != null) {
       await _install(_localPath!);
       return;
@@ -94,8 +88,21 @@ class _UpdateDialogState extends State<UpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Manggo.textMutedOf(isDark);
+
     return AlertDialog(
-      title: Text('发现新版本 ${_info.versionName}'),
+      title: Row(
+        children: [
+          const AppBrandMark(size: 22),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '发现新版本 ${_info.versionName}',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -103,28 +110,42 @@ class _UpdateDialogState extends State<UpdateDialog> {
           children: [
             Text(
               '当前 ${widget.check.currentName} (${widget.check.currentCode})'
-              '  →  最新 ${_info.versionName} (${_info.versionCode})',
-              style: const TextStyle(fontSize: 13, color: Color(0xFF8A9099)),
+              ' → 最新 ${_info.versionName} (${_info.versionCode})',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: muted,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
             if (_info.sizeText.isNotEmpty) ...[
               const SizedBox(height: 4),
-              Text('安装包 ${_info.sizeText}',
-                  style:
-                      const TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
+              Text(
+                '安装包 ${_info.sizeText}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: muted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
             ],
             if (_info.notes.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0x14FFFFFF)
-                      : const Color(0x08000000),
+                  color: Manggo.raisedBgOf(isDark),
+                  border: Border.all(color: Manggo.lineOf(isDark)),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(_info.notes,
-                    style: const TextStyle(fontSize: 13, height: 1.5)),
+                child: Text(
+                  _info.notes,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.55,
+                    color: Manggo.textSecondaryOf(isDark),
+                  ),
+                ),
               ),
             ],
             if (_downloading) ...[
@@ -134,25 +155,27 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 child: LinearProgressIndicator(
                   value: _progress == 0 ? null : _progress,
                   minHeight: 6,
-                  backgroundColor: isDark
-                      ? const Color(0x1FFFFFFF)
-                      : const Color(0x14000000),
+                  backgroundColor: Manggo.raisedBgOf(isDark),
                   valueColor:
-                      const AlwaysStoppedAnimation<Color>(Manggo.primary),
+                      AlwaysStoppedAnimation<Color>(Manggo.accentOf(isDark)),
                 ),
               ),
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('${(_progress * 100).toStringAsFixed(0)}%',
-                      style: const TextStyle(fontSize: 12)),
+                  Text(
+                    '${(_progress * 100).toStringAsFixed(0)}%',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
                   Flexible(
                     child: Text(
                       _mirror.isEmpty ? '连接中…' : '加速源：$_mirror',
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 12, color: Color(0xFF8A9099)),
+                      style: TextStyle(fontSize: 12, color: muted),
                     ),
                   ),
                 ],
@@ -160,9 +183,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(_error!,
-                  style:
-                      const TextStyle(fontSize: 13, color: Color(0xFFE5484D))),
+              Text(
+                _error!,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Manggo.dangerOf(isDark),
+                ),
+              ),
             ],
           ],
         ),
@@ -175,7 +202,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
         ),
         if (!_downloading)
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Manggo.primary),
+            style: FilledButton.styleFrom(
+              backgroundColor: Manggo.primaryBtnBgOf(isDark),
+              foregroundColor: Manggo.primaryBtnFgOf(isDark),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
             onPressed: _start,
             child: Text(_error == null ? '立即更新' : '重试'),
           ),

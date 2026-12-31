@@ -6,6 +6,7 @@ import 'package:manggo_pro/screens/language_select_screen.dart';
 import 'package:manggo_pro/services/app_settings.dart';
 import 'package:manggo_pro/services/platform_service.dart';
 import 'package:manggo_pro/services/update_service.dart';
+import 'package:manggo_pro/widgets/app_brand_mark.dart';
 import 'package:manggo_pro/widgets/ios_keyboard_guide_sheet.dart';
 import 'package:manggo_pro/widgets/update_dialog.dart';
 
@@ -24,7 +25,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  /// 当前安装包版本（从原生侧读取，避免和 pubspec 写死的数字不一致）
   int _verCode = 0;
   String _verName = '';
   bool _checkingUpdate = false;
@@ -76,7 +76,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _iosKeyboardEnabled = enabled);
   }
 
-  /// 检查在线更新。国内网络下会并发尝试多个加速镜像，具体逻辑在 UpdateService。
   Future<void> _checkUpdate() async {
     if (_checkingUpdate) return;
     setState(() => _checkingUpdate = true);
@@ -124,7 +123,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ));
   }
 
-  /// 跳到系统输入法管理页，或在 iOS 上展示启用引导与现场测试面板
   Future<void> _openImeSettings() async {
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       await showIosKeyboardGuideSheet(context);
@@ -175,7 +173,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _toggleFloatingPip() =>
       _setFloatingPipEnabled(!PlatformService.pipActive.value);
 
-  /// 选择默认翻译语言：先选源语言再选目标语言
   Future<void> _pickDefaultLanguages() async {
     final from = await Navigator.of(context).push<Language>(
       MaterialPageRoute(
@@ -196,24 +193,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showAbout() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final version = _verName.isEmpty
         ? '版本未知'
-        : '版本 $_verName${_verCode > 0 ? ' ($_verCode)' : ''}';
+        : 'v$_verName${_verCode > 0 ? ' ($_verCode)' : ''}';
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('关于 Manggo Pro'),
+        title: const Row(
+          children: [
+            AppBrandMark(size: 24),
+            SizedBox(width: 8),
+            Text('关于 Manggo Pro'),
+          ],
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(version),
+            Text(
+              version,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: Manggo.textPrimaryOf(isDark),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
             const SizedBox(height: 8),
-            const Text('文本翻译 · 拍照取词 · 语音输入 · 生词本 · 翻译输入法',
-                style: TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
-            const SizedBox(height: 8),
-            const Text('连按三次空格即可在任意 App 内翻译并替换当前行',
-                style: TextStyle(fontSize: 13, color: Color(0xFF8A9099))),
+            Text(
+              '文本翻译 · 拍照取词 · 语音输入 · 生词本 · 三连空格输入法',
+              style: TextStyle(
+                  fontSize: 13, color: Manggo.textSecondaryOf(isDark)),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '历史记录与生词本仅保存在本机，不上传云端。',
+              style:
+                  TextStyle(fontSize: 12.5, color: Manggo.textMutedOf(isDark)),
+            ),
           ],
         ),
         actions: [
@@ -228,61 +246,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _themeLabel(ThemeMode mode) {
     switch (mode) {
-      case ThemeMode.system:
-        return '跟随系统';
       case ThemeMode.light:
         return '浅色';
       case ThemeMode.dark:
         return '深色';
+      case ThemeMode.system:
+        return '跟随系统';
     }
   }
 
-  Widget _themeSelector(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    const modes = <ThemeMode>[ThemeMode.system, ThemeMode.light, ThemeMode.dark];
-
+  Widget _themeSelector(BuildContext context, bool isDark) {
+    const modes = <ThemeMode>[ThemeMode.light, ThemeMode.dark, ThemeMode.system];
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF262A2F) : const Color(0xFFF2F4F6),
-        borderRadius: BorderRadius.circular(10),
+        color: Manggo.raisedBgOf(isDark),
+        border: Border.all(color: Manggo.lineOf(isDark)),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: modes.map((mode) {
           final selected = widget.themeMode == mode;
-          return Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => widget.onThemeModeChanged(mode),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => widget.onThemeModeChanged(mode),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: const Cubic(0.22, 1, 0.36, 1),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: selected ? Manggo.cardBgOf(isDark) : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                boxShadow: selected && !isDark
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.06),
+                          blurRadius: 2,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Text(
+                _themeLabel(mode),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   color: selected
-                      ? (isDark ? const Color(0xFF1C1E22) : Colors.white)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: Colors.black
-                                .withValues(alpha: isDark ? 0.28 : 0.08),
-                            blurRadius: 4,
-                            offset: const Offset(0, 1),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Text(
-                  _themeLabel(mode),
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                    color: selected
-                        ? Manggo.primary
-                        : (isDark ? Colors.white70 : const Color(0xFF5B626B)),
-                  ),
+                      ? Manggo.textPrimaryOf(isDark)
+                      : Manggo.textSecondaryOf(isDark),
                 ),
               ),
             ),
@@ -292,47 +305,87 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _groupTitle(String title, bool isDark) => Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 6),
+        child: Text(
+          title,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: Manggo.textMutedOf(isDark),
+          ),
+        ),
+      );
+
+  Widget _groupCard(bool isDark, List<Widget> rows) => Container(
+        decoration: BoxDecoration(
+          color: Manggo.cardBgOf(isDark),
+          border: Border.all(color: Manggo.lineOf(isDark)),
+          borderRadius: BorderRadius.circular(Manggo.radiusCard),
+        ),
+        child: Column(children: rows),
+      );
+
   Widget _row({
+    required IconData icon,
     required String title,
     String? subtitle,
     Widget? trailing,
     VoidCallback? onTap,
     bool showDivider = true,
+    required bool isDark,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        constraints: const BoxConstraints(minHeight: 50),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           border: showDivider
-              ? Border(
-                  bottom: BorderSide(
-                    color: isDark
-                        ? const Color(0x14FFFFFF)
-                        : const Color(0x0A000000),
-                  ),
-                )
+              ? Border(bottom: BorderSide(color: Manggo.lineOf(isDark)))
               : null,
         ),
         child: Row(
           children: [
+            SizedBox(
+              width: 24,
+              child: Icon(
+                icon,
+                size: 18,
+                color: Manggo.textSecondaryOf(isDark),
+              ),
+            ),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: const TextStyle(fontSize: 15.5)),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: Manggo.textPrimaryOf(isDark),
+                    ),
+                  ),
                   if (subtitle != null)
                     Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(subtitle,
-                          style: const TextStyle(
-                              fontSize: 12, color: Color(0xFF8A9099))),
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: Manggo.textMutedOf(isDark),
+                        ),
+                      ),
                     ),
                 ],
               ),
             ),
-            if (trailing != null) trailing,
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing,
+            ],
           ],
         ),
       ),
@@ -351,159 +404,231 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
     final pipOn = PlatformService.pipActive.value;
-    final pipTitle = isAndroid ? '全局悬浮翻译小窗' : '画中画悬浮翻译小窗';
+    final pipTitle = isAndroid ? '全局悬浮翻译小窗' : '画中画译窗';
     final pipSubtitle = _pipBusy
-        ? '正在唤起系统画中画悬浮窗…'
+        ? '正在唤起系统悬浮窗…'
         : (pipOn
-            ? '已开启 · 可切到任意 App 复制文本后点 ▶ 翻译'
-            : (isAndroid
-                ? '常驻任意 App 上方自由拖拽，支持滚动查看完整译文与剪贴板翻译'
-                : '以系统直播小窗常驻任意 App 上方，复制后点小窗 ▶ 即可翻译'));
+            ? '已开启 · 切出后保持前台悬浮'
+            : (isAndroid ? '常驻任意 App 上方自由拖拽' : '切出应用后保持前台画中画悬浮'));
     final imeSubtitle = defaultTargetPlatform == TargetPlatform.iOS
         ? (_iosKeyboardEnabled == true
-            ? '已开启 · 任意 App 切到 Manggo 键盘连按三次空格翻译'
-            : '连按三次空格原地翻译 · 点击查看启用步骤并前往设置')
-        : '支持中英拼音输入、剪贴板翻译与三连空格原地替换';
+            ? '本地 57,000 词库 · 已启用'
+            : '本地 57,000 词库 · 点击查看开启步骤')
+        : '中英拼音与三连空格原地转译';
+    final versionTag = _verName.isNotEmpty
+        ? 'v$_verName${_verCode > 0 ? ' ($_verCode)' : ''}'
+        : '';
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(16, 16 + topInset, 16, 16),
+      padding: EdgeInsets.fromLTRB(16, 12 + topInset, 16, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('设置',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 14),
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              border: Border.all(color: Theme.of(context).dividerColor),
-              borderRadius: BorderRadius.circular(Manggo.radiusMd),
-            ),
-            child: Column(
+          // 顶部标题栏
+          SizedBox(
+            height: 40,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                // 深色外观：跟随系统 / 浅色 / 深色 三选一
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: isDark
-                            ? const Color(0x14FFFFFF)
-                            : const Color(0x0A000000),
-                      ),
+                Text(
+                  '设置',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    color: Manggo.textPrimaryOf(isDark),
+                  ),
+                ),
+                if (versionTag.isNotEmpty)
+                  Text(
+                    versionTag,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Manggo.textMutedOf(isDark),
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('深色外观', style: TextStyle(fontSize: 15.5)),
-                          Text(
-                            _themeLabel(widget.themeMode),
-                            style: const TextStyle(
-                                fontSize: 12.5, color: Color(0xFF8A9099)),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      _themeSelector(context),
-                    ],
-                  ),
-                ),
-                _row(
-                  title: '语音播报',
-                  subtitle: speechOn ? '点击原文或译文旁的喇叭即可朗读' : '已关闭，播报按钮不可用',
-                  trailing: Switch(
-                    value: speechOn,
-                    activeThumbColor: Manggo.primary,
-                    onChanged: _onToggleSpeech,
-                  ),
-                ),
-                _row(
-                  title: '默认翻译语言',
-                  subtitle: '${from.name} → ${to.name}',
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _pickDefaultLanguages,
-                ),
-                _row(
-                  title: 'Manggo 输入法',
-                  subtitle: imeSubtitle,
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _openImeSettings,
-                ),
-                _row(
-                  title: pipTitle,
-                  subtitle: pipSubtitle,
-                  trailing: _pipBusy
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Manggo.primary),
-                        )
-                      : Switch(
-                          value: pipOn,
-                          activeThumbColor: Manggo.primary,
-                          onChanged: _setFloatingPipEnabled,
-                        ),
-                  onTap: _pipBusy ? null : _toggleFloatingPip,
-                ),
-                _row(
-                  title: '剪贴板复制询问翻译',
-                  subtitle: clipboardOn
-                      ? '在任意 App 复制文本切回后，顶部询问是否立即翻译'
-                      : '已关闭，切回前台不再检测剪贴板',
-                  trailing: Switch(
-                    value: clipboardOn,
-                    activeThumbColor: Manggo.primary,
-                    onChanged: AppSettings.setClipboardTranslateEnabled,
-                  ),
-                ),
-                _row(
-                  title: '悬浮小窗自动翻译',
-                  subtitle: pipAutoOn
-                      ? '画中画检测到新复制时直接自动翻译'
-                      : '画中画检测到新复制时先提示，点 ▶ 才翻译',
-                  trailing: Switch(
-                    value: pipAutoOn,
-                    activeThumbColor: Manggo.primary,
-                    onChanged: (v) {
-                      AppSettings.setPipAutoTranslate(v);
-                      PlatformService.pipUpdateOptions(
-                        isDark: isDark,
-                        autoTranslate: v,
-                      );
-                    },
-                  ),
-                ),
-                _row(
-                  title: '检查更新',
-                  subtitle: _checkingUpdate
-                      ? '正在检查，国内网络会自动尝试加速镜像…'
-                      : (_verCode > 0
-                          ? '当前版本 $_verName ($_verCode)'
-                          : '在线获取最新版本'),
-                  trailing: _checkingUpdate
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Manggo.primary),
-                        )
-                      : const Icon(Icons.refresh_rounded),
-                  onTap: _checkingUpdate ? null : _checkUpdate,
-                ),
-                _row(
-                  title: '关于 Manggo Pro',
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _showAbout,
-                  showDivider: false,
-                ),
               ],
             ),
           ),
+
+          const SizedBox(height: 14),
+
+          // 分组 1：外观与语言
+          _groupTitle('外观与语言', isDark),
+          _groupCard(isDark, [
+            _row(
+              icon: Icons.wb_sunny_outlined,
+              title: '主题外观',
+              trailing: _themeSelector(context, isDark),
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.language_rounded,
+              title: '默认翻译语言',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${from.name} → ${to.name}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Manggo.textSecondaryOf(isDark),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded,
+                      size: 18, color: Manggo.textMutedOf(isDark)),
+                ],
+              ),
+              onTap: _pickDefaultLanguages,
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.content_paste_outlined,
+              title: '剪贴板检测',
+              subtitle: clipboardOn ? '外部复制后切回顶部轻提示' : '已关闭',
+              trailing: Switch(
+                value: clipboardOn,
+                onChanged: AppSettings.setClipboardTranslateEnabled,
+              ),
+              showDivider: false,
+              isDark: isDark,
+            ),
+          ]),
+
+          const SizedBox(height: 16),
+
+          // 分组 2：输入法与悬浮窗
+          _groupTitle('输入法与悬浮窗', isDark),
+          _groupCard(isDark, [
+            _row(
+              icon: Icons.keyboard_alt_outlined,
+              title: 'Manggo 输入法',
+              subtitle: imeSubtitle,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const KeycapBadge(label: 'Space ×3'),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded,
+                      size: 18, color: Manggo.textMutedOf(isDark)),
+                ],
+              ),
+              onTap: _openImeSettings,
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.picture_in_picture_alt_outlined,
+              title: pipTitle,
+              subtitle: pipSubtitle,
+              trailing: _pipBusy
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Manggo.accentOf(isDark),
+                      ),
+                    )
+                  : Switch(
+                      value: pipOn,
+                      onChanged: _setFloatingPipEnabled,
+                    ),
+              onTap: _pipBusy ? null : _toggleFloatingPip,
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.bolt_outlined,
+              title: '悬浮窗自动翻译',
+              subtitle: pipAutoOn ? '检测到新复制时自动翻译' : '检测到新复制时先提示',
+              trailing: Switch(
+                value: pipAutoOn,
+                onChanged: (v) {
+                  AppSettings.setPipAutoTranslate(v);
+                  PlatformService.pipUpdateOptions(
+                    isDark: isDark,
+                    autoTranslate: v,
+                  );
+                },
+              ),
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.volume_up_outlined,
+              title: '语音播报',
+              subtitle: speechOn ? '允许朗读原文与译文' : '已关闭',
+              trailing: Switch(
+                value: speechOn,
+                onChanged: _onToggleSpeech,
+              ),
+              showDivider: false,
+              isDark: isDark,
+            ),
+          ]),
+
+          const SizedBox(height: 16),
+
+          // 分组 3：关于与数据
+          _groupTitle('关于与数据', isDark),
+          _groupCard(isDark, [
+            _row(
+              icon: Icons.refresh_rounded,
+              title: '检查更新',
+              subtitle: _checkingUpdate ? '正在检查加速镜像…' : null,
+              trailing: _checkingUpdate
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Manggo.accentOf(isDark),
+                      ),
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_verCode > 0)
+                          Text(
+                            '$_verName ($_verCode)',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: Manggo.textSecondaryOf(isDark),
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          ),
+                        const SizedBox(width: 4),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 18, color: Manggo.textMutedOf(isDark)),
+                      ],
+                    ),
+              onTap: _checkingUpdate ? null : _checkUpdate,
+              isDark: isDark,
+            ),
+            _row(
+              icon: Icons.shield_outlined,
+              title: '关于 Manggo Pro',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '仅存本机',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Manggo.textSecondaryOf(isDark),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded,
+                      size: 18, color: Manggo.textMutedOf(isDark)),
+                ],
+              ),
+              onTap: _showAbout,
+              showDivider: false,
+              isDark: isDark,
+            ),
+          ]),
         ],
       ),
     );

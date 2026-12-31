@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import updater
-from ui import theme
+from ui import icons, theme
 
 
 # 稿面三条更新说明（fixture ``update.notes``）；真实 release body 为空时的回落。
@@ -50,32 +50,8 @@ _DEFAULT_NOTES_HTML = (
 
 
 def _make_app_mark(size: int = 40) -> QPixmap:
-    """QPainter 现画橙圆 M（+ 绿叶片），色取 ``theme.WARM_ACCENT``。
-
-    不用字体图标 / emoji：微软雅黑缺部分字形，实机会变方块。颜色来自
-    theme 常量而非 QSS，故公共样式表内不含橙色字面量。
-    """
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing, True)
-
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor(theme.WARM_ACCENT))
-    painter.drawEllipse(1, 2, size - 2, size - 4)
-
-    # 芒果嫩叶：右上角一小片绿，与 icons.create_mango_icon 同源语义。
-    leaf = max(6, int(size * 0.30))
-    painter.setBrush(QColor(theme.BRAND_GREEN))
-    painter.drawEllipse(size - leaf - 2, 0, leaf, int(leaf * 0.72))
-
-    font = QFont("Arial", max(11, int(size * 0.52)))
-    font.setBold(True)
-    painter.setFont(font)
-    painter.setPen(QColor("#FFFFFF"))
-    painter.drawText(pixmap.rect(), Qt.AlignCenter, "M")
-    painter.end()
-    return pixmap
+    """绘制新版品牌标志（方案 A · 几何 M 徽章 + 芒果叶角），与主窗及移动端同源。"""
+    return icons.create_brand_mark_pixmap(size, dark=(theme.current_mode() == "dark"))
 
 
 class UpdateDialog(QDialog):

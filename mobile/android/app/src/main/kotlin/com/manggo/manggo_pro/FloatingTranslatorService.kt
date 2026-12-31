@@ -236,12 +236,12 @@ class FloatingTranslatorService : Service() {
     }
 
     private fun buildOverlayContent(): View {
-        val bg = if (isDark) Color.parseColor("#EE15171B") else Color.parseColor("#F5F9FAFC")
-        val border = if (isDark) Color.parseColor("#33FFFFFF") else Color.parseColor("#22000000")
-        val accent = Color.parseColor("#2ECC71")
-        val subColor = if (isDark) Color.parseColor("#9BA3AF") else Color.parseColor("#616975")
-        val bodyColor = if (isDark) Color.parseColor("#F2F4F7") else Color.parseColor("#181B20")
-        val btnBg = if (isDark) Color.parseColor("#2A2E35") else Color.parseColor("#E6EAF0")
+        val bg = if (isDark) Color.parseColor("#F2141416") else Color.parseColor("#FAFFFFFF")
+        val border = if (isDark) Color.parseColor("#26EDEDEC") else Color.parseColor("#24171717")
+        val accent = if (isDark) Color.parseColor("#E86B25") else Color.parseColor("#C84B09")
+        val subColor = if (isDark) Color.parseColor("#A3A3A8") else Color.parseColor("#737373")
+        val bodyColor = if (isDark) Color.parseColor("#EDEDEC") else Color.parseColor("#171717")
+        val btnBg = if (isDark) Color.parseColor("#232327") else Color.parseColor("#F4F4F5")
 
         if (collapsed) {
             val bubble = TextView(this).apply {

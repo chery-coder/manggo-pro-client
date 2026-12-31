@@ -370,15 +370,18 @@ void main() {
 
     // 触发后系统代插的「。 」应被干净吃掉，且自动切换方向为 English -> 中文（简体）
     expect(controller.text, 'Good morning');
-    expect(find.text('源语言 · English'), findsOneWidget);
+    expect(find.text('原文 · English'), findsOneWidget);
     expect(find.text('译文 · 中文（简体）'), findsOneWidget);
   });
 
-  testWidgets('翻译主页默认空白，不预填示例文本', (WidgetTester tester) async {
+  testWidgets('翻译主页默认空白，不预填示例文本，展示品牌标与 Space ×3 键帽',
+      (WidgetTester tester) async {
     await tester.pumpWidget(const ManggoApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('翻译'), findsWidgets);
+    expect(find.text('Manggo Pro'), findsOneWidget);
+    expect(find.text('Space ×3'), findsWidgets);
+    expect(find.text('立即翻译'), findsOneWidget);
     expect(find.text('中文（简体）'), findsWidgets);
     expect(find.text('你好，世界'), findsNothing);
     expect(find.text('Hello, world'), findsNothing);
@@ -390,22 +393,22 @@ void main() {
     expect(platformCalls.where((c) => c.method == 'cameraStart'), isEmpty);
   });
 
-  testWidgets('中→英模式下粘贴英文点击翻译按钮自动切换为英→中',
+  testWidgets('中→英模式下粘贴英文点击立即翻译自动切换为英→中',
       (WidgetTester tester) async {
     await tester.pumpWidget(const ManggoApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('源语言 · 中文（简体）'), findsOneWidget);
+    expect(find.text('原文 · 中文（简体）'), findsOneWidget);
     expect(find.text('译文 · English'), findsOneWidget);
 
     await tester.enterText(
       find.byType(TextField),
       'Good morning, welcome to Manggo Pro',
     );
-    await tester.tap(find.byIcon(Icons.translate_rounded).first);
+    await tester.tap(find.text('立即翻译'));
     await tester.pump();
 
-    expect(find.text('源语言 · English'), findsOneWidget);
+    expect(find.text('原文 · English'), findsOneWidget);
     expect(find.text('译文 · 中文（简体）'), findsOneWidget);
   });
 
@@ -501,7 +504,7 @@ void main() {
     await tester.tap(find.text('Good morning'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('收藏'));
+    await tester.tap(find.byTooltip('收藏').first);
     await tester.pumpAndSettle();
     expect(VocabStore.contains('Good morning'), isTrue);
 
@@ -542,7 +545,7 @@ void main() {
     await tester.tap(find.text('Good morning'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('语音'));
+    await tester.tap(find.byTooltip('播报').last);
     await tester.pumpAndSettle();
     final speakCalls =
         platformCalls.where((c) => c.method == 'speak').toList();
@@ -551,14 +554,17 @@ void main() {
 
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(Switch).first);
+    // 语音播报位于分组 2 的第 4 个 Switch（0:剪贴板检测 1:画中画译窗 2:悬浮窗自动翻译 3:语音播报）
+    await tester.ensureVisible(find.text('语音播报'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch).last);
     await tester.pumpAndSettle();
     expect(AppSettings.speechEnabled.value, isFalse);
 
     platformCalls.clear();
     await tester.tap(find.text('翻译').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('语音'));
+    await tester.tap(find.byTooltip('播报').last);
     await tester.pumpAndSettle();
     expect(platformCalls.where((c) => c.method == 'speak'), isEmpty);
     expect(find.text('语音播报已在设置中关闭'), findsOneWidget);
@@ -576,7 +582,7 @@ void main() {
       platformCalls.where((c) => c.method == 'startSpeechRecognition').length,
       1,
     );
-    expect(find.text('正在聆听 · 中文（简体）… 点击停止并翻译'), findsOneWidget);
+    expect(find.text('正在聆听 · 中文（简体），点击停止并翻译'), findsOneWidget);
 
     final ByteData message =
         const StandardMethodCodec().encodeMethodCall(const MethodCall(
@@ -696,28 +702,53 @@ void main() {
     mockClipboardHasStrings = true;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsOneWidget);
+    expect(find.text('剪贴板有新内容'), findsOneWidget);
 
     // 点击「忽略」关闭询问条
-    await tester.tap(find.text('忽略'));
+    await tester.tap(find.byTooltip('忽略'));
     await tester.pumpAndSettle();
-    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsNothing);
+    expect(find.text('剪贴板有新内容'), findsNothing);
 
-    // 2. 再次复制新内容切回后点击「翻译」：自动填入并智能切换方向为英 -> 中
+    // 2. 再次复制新内容切回后点击「翻译剪贴板」：自动填入并智能切换方向为英 -> 中
     mockClipboardChangeCount = 3;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsOneWidget);
+    expect(find.text('剪贴板有新内容'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(FilledButton, '翻译'));
+    await tester.tap(find.text('翻译剪贴板'));
     await tester.pump();
-    expect(find.text('检测到剪贴板有新内容，是否翻译？'), findsNothing);
-    expect(find.text('源语言 · English'), findsOneWidget);
+    expect(find.text('剪贴板有新内容'), findsNothing);
+    expect(find.text('原文 · English'), findsOneWidget);
     expect(find.text('译文 · 中文（简体）'), findsOneWidget);
 
     // 3. 点击画中画悬浮窗按钮调起原生 pipStart
     await tester.tap(find.byTooltip('画中画悬浮翻译小窗'));
     await tester.pumpAndSettle();
     expect(platformCalls.where((c) => c.method == 'pipStart').length, 1);
+  });
+
+  testWidgets('底栏顺序为 翻译·拍照·历史·生词本·设置，设置页按三大语义分组展示',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const ManggoApp());
+    await tester.pumpAndSettle();
+
+    // 验证底栏 5 项水平顺序：翻译 < 拍照 < 历史 < 生词本 < 设置
+    final xTranslate = tester.getCenter(find.text('翻译').last).dx;
+    final xCamera = tester.getCenter(find.text('拍照')).dx;
+    final xHistory = tester.getCenter(find.text('历史')).dx;
+    final xVocab = tester.getCenter(find.text('生词本')).dx;
+    final xSettings = tester.getCenter(find.text('设置')).dx;
+    expect(xTranslate, lessThan(xCamera));
+    expect(xCamera, lessThan(xHistory));
+    expect(xHistory, lessThan(xVocab));
+    expect(xVocab, lessThan(xSettings));
+
+    // 切到设置页，验证三大语义分组与 Space ×3 实体键帽
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('外观与语言'), findsOneWidget);
+    expect(find.text('输入法与悬浮窗'), findsOneWidget);
+    expect(find.text('关于与数据'), findsOneWidget);
+    expect(find.text('Space ×3'), findsWidgets);
   });
 }

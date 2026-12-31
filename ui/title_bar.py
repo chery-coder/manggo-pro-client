@@ -171,31 +171,8 @@ class CustomTitleBar(QFrame):
 
     @staticmethod
     def _make_app_mark(dark: bool = False) -> QPixmap:
-        """QPainter 现画 20px 扁平单色芒果轮廓与叶片（零渐变、零发光）。"""
-        pixmap = QPixmap(20, 20)
-        pixmap.fill(Qt.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        accent = "#E86B25" if dark else theme.WARM_ACCENT
-        leaf_color = theme.PALETTES["dark" if dark else "light"]["title_text"]
-
-        painter.setBrush(QColor(accent))
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(QRectF(3.5, 4.5, 13.0, 13.5))
-
-        leaf = QPainterPath()
-        leaf.moveTo(QPointF(10.8, 4.0))
-        leaf.quadTo(QPointF(12.2, 1.8), QPointF(15.2, 2.0))
-        leaf.quadTo(QPointF(14.5, 4.2), QPointF(11.4, 4.5))
-        pen = QPen(QColor(leaf_color))
-        pen.setWidthF(1.3)
-        pen.setCapStyle(Qt.RoundCap)
-        pen.setJoinStyle(Qt.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(leaf)
-        painter.end()
-        return pixmap
+        """绘制 20px 新版品牌标志（方案 A · 几何 M 徽章 + 芒果叶角）。"""
+        return icons.create_brand_mark_pixmap(20, dark=dark)
 
     def _build_ui(self) -> None:
         """创建平台化窗口控制、可选 app 图标、居中标题与状态胶囊（绝对定位）。"""

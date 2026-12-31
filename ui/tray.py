@@ -89,28 +89,8 @@ _ICON_EXIT = theme.DANGER
 
 
 def _make_brand_mark(size: int = 28) -> QPixmap:
-    """QPainter 现画橙圆 M（+ 绿叶片），色取 ``theme.WARM_ACCENT``。
-
-    不用字体图标 / emoji：微软雅黑缺部分字形，实机会变方块。颜色来自
-    theme 常量而非 QSS，故公共样式表内不含橙色字面量。
-    """
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor(theme.WARM_ACCENT))
-    painter.drawEllipse(1, 2, size - 2, size - 4)
-    leaf = max(5, int(size * 0.28))
-    painter.setBrush(QColor(theme.BRAND_GREEN))
-    painter.drawEllipse(size - leaf - 1, 0, leaf, int(leaf * 0.72))
-    font = QFont("Arial", max(10, int(size * 0.50)))
-    font.setBold(True)
-    painter.setFont(font)
-    painter.setPen(QColor("#FFFFFF"))
-    painter.drawText(pixmap.rect(), Qt.AlignCenter, "M")
-    painter.end()
-    return pixmap
+    """绘制新版品牌标志（方案 A · 几何 M 徽章 + 芒果叶角），与主窗标题栏及移动端同源。"""
+    return icons.create_brand_mark_pixmap(size, dark=(theme.current_mode() == "dark"))
 
 
 class _TrayExitRow(QFrame):

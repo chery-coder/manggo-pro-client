@@ -661,15 +661,17 @@ final class FloatingPipTranslator: NSObject {
         defer { UIGraphicsPopContext() }
 
         let bgColor = isDark
-            ? UIColor(red: 0.082, green: 0.090, blue: 0.106, alpha: 1)
-            : UIColor(red: 0.975, green: 0.980, blue: 0.990, alpha: 1)
-        let titleColor = UIColor(red: 0.180, green: 0.800, blue: 0.443, alpha: 1)
+            ? UIColor(red: 0.078, green: 0.078, blue: 0.086, alpha: 1) // #141416
+            : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1) // #FFFFFF
+        let titleColor = isDark
+            ? UIColor(red: 0.910, green: 0.420, blue: 0.145, alpha: 1) // #E86B25
+            : UIColor(red: 0.784, green: 0.294, blue: 0.035, alpha: 1) // #C84B09
         let subColor = isDark
-            ? UIColor(red: 0.62, green: 0.66, blue: 0.72, alpha: 1)
-            : UIColor(red: 0.42, green: 0.45, blue: 0.50, alpha: 1)
+            ? UIColor(red: 0.639, green: 0.639, blue: 0.659, alpha: 1) // #A3A3A8
+            : UIColor(red: 0.451, green: 0.451, blue: 0.451, alpha: 1) // #737373
         let bodyColor = isDark
-            ? UIColor(red: 0.95, green: 0.96, blue: 0.98, alpha: 1)
-            : UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1)
+            ? UIColor(red: 0.929, green: 0.929, blue: 0.925, alpha: 1) // #EDEDEC
+            : UIColor(red: 0.090, green: 0.090, blue: 0.090, alpha: 1) // #171717
 
         bgColor.setFill()
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))

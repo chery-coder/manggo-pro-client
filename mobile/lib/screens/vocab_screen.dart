@@ -12,6 +12,16 @@ class VocabScreen extends StatefulWidget {
 }
 
 class _VocabScreenState extends State<VocabScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  bool _onlyStarred = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   void _toast(String message, {SnackBarAction? action}) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -77,63 +87,149 @@ class _VocabScreenState extends State<VocabScreen> {
     }
   }
 
+  List<VocabEntry> _applyFilters(List<VocabEntry> words) {
+    final q = _query.trim().toLowerCase();
+    return words.where((w) {
+      if (_onlyStarred && !w.starred) return false;
+      if (q.isNotEmpty) {
+        return w.word.toLowerCase().contains(q) ||
+            w.meaning.toLowerCase().contains(q);
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final topInset = MediaQuery.of(context).padding.top;
+    final muted = Manggo.textMutedOf(isDark);
+
     return ValueListenableBuilder<List<VocabEntry>>(
       valueListenable: VocabStore.entries,
       builder: (context, words, _) {
         final starredCount = words.where((w) => w.starred).length;
+        final filtered = _applyFilters(words);
+
         return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(16, 16 + topInset, 16, 16),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(16, 12 + topInset, 16, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  const Text('生词本',
-                      style:
-                          TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-                  const SizedBox(width: 8),
-                  if (words.isNotEmpty)
+              // 顶部标题栏
+              SizedBox(
+                height: 40,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
                     Text(
-                      '${words.length} 条 · $starredCount 条重点',
-                      style: const TextStyle(
-                          fontSize: 12, color: Color(0xFF8A9099)),
-                    ),
-                  const Spacer(),
-                  if (words.isNotEmpty)
-                    TextButton(
-                      onPressed: _confirmClear,
-                      style: TextButton.styleFrom(
-                        foregroundColor: const Color(0xFF8A9099),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      '生词本',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        color: Manggo.textPrimaryOf(isDark),
                       ),
-                      child: const Text('清空', style: TextStyle(fontSize: 13)),
                     ),
-                ],
+                    if (words.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        '${words.length} 词 · $starredCount 重点',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    if (words.isNotEmpty)
+                      TextButton(
+                        onPressed: _confirmClear,
+                        style: TextButton.styleFrom(
+                          foregroundColor: muted,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 6),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('清空', style: TextStyle(fontSize: 13)),
+                      ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 6),
-              const Text('本地持久化 · 点删除或左滑可移出 · 星标加入重点复习',
-                  style: TextStyle(color: Color(0xFF8A9099), fontSize: 12)),
-              const SizedBox(height: 14),
+
+              if (words.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Manggo.raisedBgOf(isDark),
+                    border: Border.all(color: Manggo.lineOf(isDark)),
+                    borderRadius: BorderRadius.circular(Manggo.radiusControl),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded, size: 17, color: muted),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _searchController,
+                          onChanged: (v) => setState(() => _query = v),
+                          keyboardAppearance:
+                              isDark ? Brightness.dark : Brightness.light,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: Manggo.textPrimaryOf(isDark),
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '搜索生词或中文释义',
+                            hintStyle: TextStyle(fontSize: 13.5, color: muted),
+                            border: InputBorder.none,
+                            isCollapsed: true,
+                          ),
+                        ),
+                      ),
+                      if (_query.isNotEmpty)
+                        GestureDetector(
+                          onTap: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
+                          child: Icon(Icons.close_rounded,
+                              size: 16, color: muted),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    _filterChip('全部 ${words.length}', !_onlyStarred, isDark,
+                        () => setState(() => _onlyStarred = false)),
+                    const SizedBox(width: 6),
+                    _filterChip('重点星标 $starredCount', _onlyStarred, isDark,
+                        () => setState(() => _onlyStarred = true)),
+                  ],
+                ),
+              ],
+
+              const SizedBox(height: 12),
+
               if (words.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 56),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 64),
                   child: Center(
                     child: Column(
                       children: [
-                        Icon(Icons.bookmark_border_rounded,
-                            size: 42, color: Color(0xFF8A9099)),
-                        SizedBox(height: 10),
+                        Icon(Icons.menu_book_outlined, size: 36, color: muted),
+                        const SizedBox(height: 12),
                         Text(
                           '生词本是空的\n在翻译页、历史页或拍照页点星标即可加入',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: Color(0xFF8A9099),
+                            color: muted,
                             fontSize: 13.5,
                             height: 1.6,
                           ),
@@ -142,8 +238,18 @@ class _VocabScreenState extends State<VocabScreen> {
                     ),
                   ),
                 )
+              else if (filtered.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 48),
+                  child: Center(
+                    child: Text(
+                      '没有匹配的生词',
+                      style: TextStyle(color: muted, fontSize: 13.5),
+                    ),
+                  ),
+                )
               else
-                ...words.map((w) => _item(context, w)),
+                ...filtered.map((w) => _item(context, w, isDark)),
             ],
           ),
         );
@@ -151,9 +257,46 @@ class _VocabScreenState extends State<VocabScreen> {
     );
   }
 
-  Widget _item(BuildContext context, VocabEntry w) {
+  Widget _filterChip(
+      String label, bool active, bool isDark, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active
+              ? Manggo.accentSoftOf(isDark)
+              : Manggo.raisedBgOf(isDark),
+          border: Border.all(
+            color: active
+                ? Manggo.accentBorderOf(isDark)
+                : Manggo.lineOf(isDark),
+          ),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: active
+                ? Manggo.accentInkOf(isDark)
+                : Manggo.textSecondaryOf(isDark),
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _item(BuildContext context, VocabEntry w, bool isDark) {
+    final muted = Manggo.textMutedOf(isDark);
+    final langTag = w.lang.split('-').first.toUpperCase();
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Dismissible(
         key: ValueKey('vocab-${w.word}'),
         direction: DismissDirection.endToStart,
@@ -162,60 +305,103 @@ class _VocabScreenState extends State<VocabScreen> {
           alignment: Alignment.centerRight,
           padding: const EdgeInsets.only(right: 20),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.error,
-            borderRadius: BorderRadius.circular(Manggo.radiusMd),
+            color: Manggo.dangerOf(isDark),
+            borderRadius: BorderRadius.circular(Manggo.radiusCard),
           ),
           child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
         ),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(15, 10, 6, 10),
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            border: Border.all(color: Theme.of(context).dividerColor),
-            borderRadius: BorderRadius.circular(Manggo.radiusMd),
+            color: Manggo.cardBgOf(isDark),
+            border: Border.all(color: Manggo.lineOf(isDark)),
+            borderRadius: BorderRadius.circular(Manggo.radiusCard),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      w.word,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Manggo.textPrimaryOf(isDark),
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                  _miniAction(
+                    icon: Icons.volume_up_outlined,
+                    tooltip: '播报',
+                    color: muted,
+                    onTap: () => _speak(w),
+                  ),
+                  _miniAction(
+                    icon: w.starred
+                        ? Icons.star_rounded
+                        : Icons.star_border_rounded,
+                    tooltip: w.starred ? '取消重点标记' : '标记重点复习',
+                    color: w.starred ? Manggo.accentOf(isDark) : muted,
+                    onTap: () => _toggleStar(w.word),
+                  ),
+                  _miniAction(
+                    icon: Icons.delete_outline_rounded,
+                    tooltip: '删除',
+                    color: muted,
+                    onTap: () => _remove(w.word),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              RichText(
+                text: TextSpan(
                   children: [
-                    Text(w.word,
-                        style: const TextStyle(
-                            fontSize: 15.5, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 4),
-                    Text(w.meaning,
-                        style: const TextStyle(
-                            fontSize: 13, color: Color(0xFF8A9099))),
+                    if (langTag.isNotEmpty)
+                      TextSpan(
+                        text: '$langTag  ',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Manggo.accentInkOf(isDark),
+                        ),
+                      ),
+                    TextSpan(
+                      text: w.meaning,
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.55,
+                        color: Manggo.textSecondaryOf(isDark),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: '播报',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.volume_up_outlined,
-                    size: 20, color: Color(0xFF8A9099)),
-                onPressed: () => _speak(w),
-              ),
-              IconButton(
-                tooltip: w.starred ? '取消重点标记' : '标记重点复习',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  w.starred ? Icons.star_rounded : Icons.star_border_rounded,
-                  size: 21,
-                  color: w.starred ? Manggo.accent : const Color(0xFF8A9099),
-                ),
-                onPressed: () => _toggleStar(w.word),
-              ),
-              IconButton(
-                tooltip: '删除',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.delete_outline_rounded,
-                    size: 20, color: Color(0xFF8A9099)),
-                onPressed: () => _remove(w.word),
-              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _miniAction({
+    required IconData icon,
+    required String tooltip,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 16,
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: Icon(icon, size: 16, color: color),
         ),
       ),
     );

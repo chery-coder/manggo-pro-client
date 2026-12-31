@@ -6,25 +6,32 @@ struct KeyboardTranslation {
     let online: Bool
 }
 
-/// 键盘扩展用的多通道翻译客户端：
-/// 1. 优先国内直连可用的有道移动版（短句 ~120ms）与 Bing Translator（中长句与特殊符号无损，自动缓存 token 并适配国内/海外域名）；
-/// 2. 依次回退 Google Translate 与 MyMemory；单通道失败进入 60s 冷却，避免每次翻译白等坏通道超时；
-/// 3. 所有网络通道都失败时才查本地词表兜底，绝不把原文冒充译文返回。
+/// 键盘扩展用的高速多通道翻译客户端：
+/// 1. 键盘弹出时预热国内直连通道连接并缓存 Bing token，消除首次 DNS/TLS 与 437KB 页面冷启动；
+/// 2. 采用 EWMA 延迟自适应排序 + 0.55s 宽限窗口并发竞速（有道移动版 / Bing / Google GTX / Google clients5 / MyMemory），
+///    快通道毫秒级单发直出，首通道卡顿时立即并发竞速，最快有效结果胜出并取消慢请求；
+/// 3. 单通道失败进入 60s 冷却，所有网络通道均不可用时回退本地离线词表，绝不把原文冒充译文返回。
 enum KeyboardTranslator {
 
     // MARK: - 常量
 
     private static let youdaoMobileEndpoint = URL(string: "https://m.youdao.com/translate")!
     private static let bingPageEndpoint = URL(string: "https://cn.bing.com/translator")!
-    private static let googleEndpoint = URL(string: "https://translate.googleapis.com/translate_a/single")!
+    private static let googleEndpoint = "https://translate.googleapis.com/translate_a/single"
+    private static let googleClients5Endpoint = "https://clients5.google.com/translate_a/t"
     private static let myMemoryEndpoint = "https://api.mymemory.translated.net/get"
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-    private static let timeout: TimeInterval = 6
-    private static let fallbackTimeout: TimeInterval = 5
+    private static let youdaoTimeout: TimeInterval = 2.8
+    private static let bingTimeout: TimeInterval = 3.5
+    private static let googleTimeout: TimeInterval = 3.5
+    private static let myMemoryTimeout: TimeInterval = 3.0
+    /// 主通道独占宽限窗口：正常热连接 120~400ms 返回，只发 1 个请求；超时未回立刻拉起备选并发竞速。
+    private static let primaryGraceWindow: TimeInterval = 0.55
     private static let cooldownDuration: TimeInterval = 60
-    private static let youdaoMaxChars = 120
+    private static let warmUpMinInterval: TimeInterval = 20
+    private static let youdaoMaxChars = 300
     private static let myMemoryMaxChars = 450
     /// 单次请求上限：兼容 Bing 1000 字限制与 Google 2000 字限制
     private static let chunkLimit = 900
@@ -40,10 +47,15 @@ enum KeyboardTranslator {
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = 10
+        config.timeoutIntervalForRequest = 4.0
+        config.timeoutIntervalForResource = 6.5
         config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpAdditionalHeaders = [
+            "Connection": "keep-alive",
+            "Accept-Encoding": "gzip, deflate",
+        ]
         return URLSession(configuration: config)
     }()
 
@@ -55,7 +67,35 @@ enum KeyboardTranslator {
     }()
     private static let stateLock = NSLock()
     private static var channelCooldown: [String: Date] = [:]
+    private static var channelLatency: [String: TimeInterval] = [:]
     private static var cachedBingCreds: BingCredentials?
+    private static var lastWarmUpAt: Date = .distantPast
+    private static var bingCredFetchInFlight = false
+    private static var bingCredWaiters: [(BingCredentials?) -> Void] = []
+
+    // MARK: - 预热与保活
+
+    /// 键盘显示时在后台预热有道连接与 Bing 凭据，大幅降低三连空格 / 剪贴板首句翻译延迟。
+    static func warmUp(force: Bool = false) {
+        let now = Date()
+        stateLock.lock()
+        let shouldRun = force || now.timeIntervalSince(lastWarmUpAt) >= warmUpMinInterval
+        if shouldRun {
+            lastWarmUpAt = now
+        }
+        stateLock.unlock()
+        guard shouldRun else { return }
+
+        // 1. 预热有道移动版 Keep-Alive TCP/TLS 连接（极小 HEAD/GET，不计入延迟统计）
+        var ydReq = URLRequest(url: youdaoMobileEndpoint)
+        ydReq.httpMethod = "HEAD"
+        ydReq.timeoutInterval = 2.5
+        ydReq.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        session.dataTask(with: ydReq) { _, _, _ in }.resume()
+
+        // 2. 预取 Bing token（避免长句或含特殊字符时临时下载 437KB 页面）
+        loadBingCredentials(forceRefresh: false) { _ in }
+    }
 
     // MARK: - 对外入口
 
@@ -93,7 +133,7 @@ enum KeyboardTranslator {
         }
     }
 
-    // MARK: - 通道调度与冷却
+    // MARK: - 通道调度、延迟学习与并发竞速
 
     private static func isCooled(_ channel: String) -> Bool {
         stateLock.lock()
@@ -102,19 +142,68 @@ enum KeyboardTranslator {
         return Date() < until
     }
 
-    private static func markChannel(_ channel: String, ok: Bool) {
+    private static func markChannel(_ channel: String, ok: Bool, elapsed: TimeInterval? = nil) {
         stateLock.lock()
         defer { stateLock.unlock() }
         if ok {
             channelCooldown.removeValue(forKey: channel)
+            if let elapsed = elapsed {
+                if let prev = channelLatency[channel] {
+                    channelLatency[channel] = prev * 0.65 + elapsed * 0.35
+                } else {
+                    channelLatency[channel] = elapsed
+                }
+            }
         } else {
             channelCooldown[channel] = Date().addingTimeInterval(cooldownDuration)
         }
     }
 
+    private static func orderedChannels(for text: String) -> [String] {
+        var base: [String] = []
+        if canUseYoudao(for: text) {
+            base.append("youdao")
+        }
+        base.append("bing")
+        base.append("google")
+        if text.count <= 600 {
+            base.append("clients5")
+        }
+        if text.count <= myMemoryMaxChars {
+            base.append("mymemory")
+        }
+
+        let now = Date()
+        stateLock.lock()
+        var healthy: [(hasSample: Bool, latency: TimeInterval, priority: Int, name: String)] = []
+        var cooled: [(until: Date, priority: Int, name: String)] = []
+        for (idx, name) in base.enumerated() {
+            if let until = channelCooldown[name], until > now {
+                cooled.append((until, idx, name))
+            } else {
+                let lat = channelLatency[name]
+                healthy.append((lat != nil, lat ?? 0, idx, name))
+            }
+        }
+        stateLock.unlock()
+
+        healthy.sort { lhs, rhs in
+            if lhs.hasSample != rhs.hasSample {
+                return lhs.hasSample && !rhs.hasSample
+            }
+            if lhs.hasSample && abs(lhs.latency - rhs.latency) > 0.08 {
+                return lhs.latency < rhs.latency
+            }
+            return lhs.priority < rhs.priority
+        }
+        cooled.sort { lhs, rhs in
+            lhs.until != rhs.until ? lhs.until < rhs.until : lhs.priority < rhs.priority
+        }
+        return healthy.map(\.name) + cooled.map(\.name)
+    }
+
     private static func canUseYoudao(for text: String) -> Bool {
         guard text.count <= youdaoMaxChars else { return false }
-        // 有道移动版服务端会先把 < > & " 转义成实体再参与翻译，含这些符号时交给 Bing/Google 处理
         for ch in text {
             if ch == "<" || ch == ">" || ch == "&" || ch == "\"" {
                 return false
@@ -129,7 +218,7 @@ enum KeyboardTranslator {
                                    target: String,
                                    completion: @escaping (String?) -> Void) {
         if chunks.count == 1 {
-            requestChunkWithFallback(chunks[0], source: source, target: target) { part in
+            requestChunkRaced(chunks[0], source: source, target: target) { part in
                 let trimmed = part?.trimmingCharacters(in: .whitespacesAndNewlines)
                 completion((trimmed?.isEmpty == false) ? trimmed : nil)
             }
@@ -153,7 +242,7 @@ enum KeyboardTranslator {
                     break
                 }
                 group.enter()
-                requestChunkWithFallback(chunk, source: source, target: target) { part in
+                requestChunkRaced(chunk, source: source, target: target) { part in
                     lock.lock()
                     if let part = part, !part.isEmpty {
                         results[idx] = part
@@ -181,64 +270,171 @@ enum KeyboardTranslator {
         }
     }
 
-    private static func requestChunkWithFallback(_ text: String,
-                                                 source: String,
-                                                 target: String,
-                                                 completion: @escaping (String?) -> Void) {
-        var ordered: [String] = []
-        if canUseYoudao(for: text) {
-            ordered.append("youdao")
-        }
-        ordered.append("bing")
-        ordered.append("google")
-        if text.count <= myMemoryMaxChars {
-            ordered.append("mymemory")
+    /// 智能并发竞速：先发首选最快通道；若在 0.55s 内未返回或提前失败，立即拉起后续通道并发竞速，最快有效结果胜出。
+    private static func requestChunkRaced(_ text: String,
+                                          source: String,
+                                          target: String,
+                                          completion: @escaping (String?) -> Void) {
+        let channels = orderedChannels(for: text)
+        guard !channels.isEmpty else {
+            completion(nil)
+            return
         }
 
-        // 未冷却通道按默认优先级排前面，冷却中通道放到末尾兜底
-        let healthy = ordered.filter { !isCooled($0) }
-        let cooled = ordered.filter { isCooled($0) }
-        let channels = healthy + cooled
+        let lock = NSLock()
+        var finished = false
+        var launchedCount = 0
+        var completedCount = 0
+        var activeTasks: [URLSessionTask] = []
+        var backupsLaunched = false
+        var graceWorkItem: DispatchWorkItem?
 
-        func tryAt(_ idx: Int) {
-            guard idx < channels.count else {
-                completion(nil)
+        func finish(with value: String?) {
+            lock.lock()
+            if finished {
+                lock.unlock()
                 return
             }
-            let ch = channels[idx]
-            let done: (String?) -> Void = { part in
+            finished = true
+            let tasksToCancel = activeTasks
+            activeTasks.removeAll()
+            let pendingGrace = graceWorkItem
+            graceWorkItem = nil
+            lock.unlock()
+
+            pendingGrace?.cancel()
+            for task in tasksToCancel {
+                task.cancel()
+            }
+            completion(value)
+        }
+
+        func launchChannel(_ ch: String) {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            launchedCount += 1
+            lock.unlock()
+
+            let startTime = Date()
+            let task = invokeChannel(ch, text: text, source: source, target: target) { part in
                 let trimmed = part?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let valid = trimmed, !valid.isEmpty, !isSourceEcho(source: text, result: valid, target: target) {
-                    markChannel(ch, ok: true)
-                    completion(valid)
-                } else {
-                    markChannel(ch, ok: false)
-                    tryAt(idx + 1)
+                let isValid = trimmed.map { !$0.isEmpty && !isSourceEcho(source: text, result: $0, target: target) } ?? false
+                if isValid, let valid = trimmed {
+                    markChannel(ch, ok: true, elapsed: Date().timeIntervalSince(startTime))
+                    finish(with: valid)
+                    return
+                }
+
+                markChannel(ch, ok: false)
+
+                lock.lock()
+                completedCount += 1
+                let alreadyFinished = finished
+                let shouldLaunchBackupsNow = !alreadyFinished && !backupsLaunched && channels.count > 1
+                let allDone = !alreadyFinished && backupsLaunched && completedCount >= launchedCount
+                lock.unlock()
+
+                if shouldLaunchBackupsNow {
+                    launchBackups()
+                } else if allDone {
+                    finish(with: nil)
                 }
             }
-            switch ch {
-            case "youdao":
-                requestYoudaoMobile(text, source: source, target: target, completion: done)
-            case "bing":
-                requestBing(text, source: source, target: target, allowRefresh: true, completion: done)
-            case "google":
-                requestGoogle(text, source: source, target: target, completion: done)
-            default:
-                requestMyMemory(text, source: source, target: target, completion: done)
+
+            if let task = task {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    task.cancel()
+                } else {
+                    activeTasks.append(task)
+                    lock.unlock()
+                }
             }
         }
-        tryAt(0)
+
+        func launchBackups() {
+            lock.lock()
+            if finished || backupsLaunched {
+                lock.unlock()
+                return
+            }
+            backupsLaunched = true
+            let pendingGrace = graceWorkItem
+            graceWorkItem = nil
+            lock.unlock()
+
+            pendingGrace?.cancel()
+            let backups = Array(channels.dropFirst().prefix(3))
+            if backups.isEmpty {
+                lock.lock()
+                let done = completedCount >= launchedCount
+                lock.unlock()
+                if done {
+                    finish(with: nil)
+                }
+                return
+            }
+            for ch in backups {
+                launchChannel(ch)
+            }
+        }
+
+        // 先发最优主通道
+        launchChannel(channels[0])
+
+        // 0.55s 内主通道未回包，立即拉起备选通道并发竞速
+        if channels.count > 1 {
+            let work = DispatchWorkItem {
+                launchBackups()
+            }
+            lock.lock()
+            if !finished {
+                graceWorkItem = work
+                lock.unlock()
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                    deadline: .now() + primaryGraceWindow,
+                    execute: work
+                )
+            } else {
+                lock.unlock()
+            }
+        }
     }
 
-    // MARK: - 通道 1：有道移动版（国内直连 ~120ms，免 token）
+    @discardableResult
+    private static func invokeChannel(_ channel: String,
+                                      text: String,
+                                      source: String,
+                                      target: String,
+                                      completion: @escaping (String?) -> Void) -> URLSessionTask? {
+        switch channel {
+        case "youdao":
+            return requestYoudaoMobile(text, source: source, target: target, completion: completion)
+        case "bing":
+            requestBing(text, source: source, target: target, allowRefresh: true, completion: completion)
+            return nil
+        case "google":
+            return requestGoogle(text, source: source, target: target, completion: completion)
+        case "clients5":
+            return requestGoogleClients5(text, source: source, target: target, completion: completion)
+        default:
+            return requestMyMemory(text, source: source, target: target, completion: completion)
+        }
+    }
+
+    // MARK: - 通道 1：有道移动版（国内直连 ~130ms，免 token）
 
     private static func requestYoudaoMobile(_ text: String,
                                             source: String,
                                             target: String,
-                                            completion: @escaping (String?) -> Void) {
+                                            completion: @escaping (String?) -> Void) -> URLSessionTask {
         var request = URLRequest(url: youdaoMobileEndpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = fallbackTimeout
+        request.timeoutInterval = youdaoTimeout
         request.setValue("application/x-www-form-urlencoded; charset=utf-8",
                          forHTTPHeaderField: "Content-Type")
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
@@ -254,7 +450,7 @@ enum KeyboardTranslator {
         }
         request.httpBody = "inputtext=\(percentEncode(text))&type=\(direction)".data(using: .utf8)
 
-        session.dataTask(with: request) { data, response, error in
+        let task = session.dataTask(with: request) { data, response, error in
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   http.statusCode == 200,
@@ -264,7 +460,9 @@ enum KeyboardTranslator {
                 return
             }
             completion(parseYoudaoMobile(html))
-        }.resume()
+        }
+        task.resume()
+        return task
     }
 
     private static func parseYoudaoMobile(_ html: String) -> String? {
@@ -305,23 +503,41 @@ enum KeyboardTranslator {
         return joined.isEmpty ? nil : joined
     }
 
-    // MARK: - 通道 2：Bing Translator（国内 cn.bing.com 与海外自动适配，token 缓存 50 分钟）
+    // MARK: - 通道 2：Bing Translator（国内 cn.bing.com 与海外自动适配，凭据去重并发拉取并缓存 50 分钟）
 
     private static func loadBingCredentials(forceRefresh: Bool,
                                             completion: @escaping (BingCredentials?) -> Void) {
-        if !forceRefresh {
-            stateLock.lock()
-            let existing = cachedBingCreds
+        stateLock.lock()
+        if !forceRefresh, let creds = cachedBingCreds, Date() < creds.expiresAt {
             stateLock.unlock()
-            if let creds = existing, Date() < creds.expiresAt {
-                completion(creds)
-                return
+            completion(creds)
+            return
+        }
+        bingCredWaiters.append(completion)
+        if bingCredFetchInFlight {
+            stateLock.unlock()
+            return
+        }
+        bingCredFetchInFlight = true
+        stateLock.unlock()
+
+        func resolveWaiters(_ creds: BingCredentials?) {
+            stateLock.lock()
+            if let creds = creds {
+                cachedBingCreds = creds
+            }
+            let waiters = bingCredWaiters
+            bingCredWaiters.removeAll()
+            bingCredFetchInFlight = false
+            stateLock.unlock()
+            for cb in waiters {
+                cb(creds)
             }
         }
 
         var request = URLRequest(url: bingPageEndpoint)
         request.httpMethod = "GET"
-        request.timeoutInterval = fallbackTimeout
+        request.timeoutInterval = bingTimeout
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: request) { data, response, error in
@@ -330,7 +546,7 @@ enum KeyboardTranslator {
                   http.statusCode == 200,
                   let data = data,
                   let html = String(data: data, encoding: .utf8) else {
-                completion(nil)
+                resolveWaiters(nil)
                 return
             }
 
@@ -340,7 +556,7 @@ enum KeyboardTranslator {
                     in: html
                   ),
                   abuse.count >= 3 else {
-                completion(nil)
+                resolveWaiters(nil)
                 return
             }
 
@@ -366,10 +582,7 @@ enum KeyboardTranslator {
                 cookieHeader: cookieHeader,
                 expiresAt: Date().addingTimeInterval(safeTtl)
             )
-            stateLock.lock()
-            cachedBingCreds = creds
-            stateLock.unlock()
-            completion(creds)
+            resolveWaiters(creds)
         }.resume()
     }
 
@@ -390,7 +603,7 @@ enum KeyboardTranslator {
 
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
-            request.timeoutInterval = timeout
+            request.timeoutInterval = bingTimeout
             request.setValue("application/x-www-form-urlencoded; charset=utf-8",
                              forHTTPHeaderField: "Content-Type")
             request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
@@ -422,7 +635,6 @@ enum KeyboardTranslator {
                     completion(parsed)
                     return
                 }
-                // 缓存的 token 过期或风控失效时刷新一次重试
                 if allowRefresh {
                     stateLock.lock()
                     cachedBingCreds = nil
@@ -446,19 +658,12 @@ enum KeyboardTranslator {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    // MARK: - 通道 3：Google Translate
+    // MARK: - 通道 3：Google Translate GTX（短句 GET 走热连接，长句 POST）
 
     private static func requestGoogle(_ text: String,
                                       source: String,
                                       target: String,
-                                      completion: @escaping (String?) -> Void) {
-        var request = URLRequest(url: googleEndpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.setValue("application/x-www-form-urlencoded; charset=utf-8",
-                         forHTTPHeaderField: "Content-Type")
-        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
-
+                                      completion: @escaping (String?) -> Void) -> URLSessionTask? {
         let fields: [(String, String)] = [
             ("client", "gtx"),
             ("sl", source),
@@ -466,12 +671,26 @@ enum KeyboardTranslator {
             ("dt", "t"),
             ("q", text),
         ]
-        request.httpBody = fields
-            .map { "\($0.0)=\(percentEncode($0.1))" }
-            .joined(separator: "&")
-            .data(using: .utf8)
+        let queryString = fields.map { "\($0.0)=\(percentEncode($0.1))" }.joined(separator: "&")
 
-        session.dataTask(with: request) { data, response, error in
+        var request: URLRequest
+        if text.count <= 500, let getURL = URL(string: "\(googleEndpoint)?\(queryString)") {
+            request = URLRequest(url: getURL)
+            request.httpMethod = "GET"
+        } else if let postURL = URL(string: googleEndpoint) {
+            request = URLRequest(url: postURL)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8",
+                             forHTTPHeaderField: "Content-Type")
+            request.httpBody = queryString.data(using: .utf8)
+        } else {
+            completion(nil)
+            return nil
+        }
+        request.timeoutInterval = googleTimeout
+        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+
+        let task = session.dataTask(with: request) { data, response, error in
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   http.statusCode == 200,
@@ -480,27 +699,78 @@ enum KeyboardTranslator {
                 return
             }
             completion(parseGoogle(data))
-        }.resume()
+        }
+        task.resume()
+        return task
     }
 
-    // MARK: - 通道 4：MyMemory 兜底
+    // MARK: - 通道 4：Google clients5 轻量接口（独立入口与更小响应包）
+
+    private static func requestGoogleClients5(_ text: String,
+                                              source: String,
+                                              target: String,
+                                              completion: @escaping (String?) -> Void) -> URLSessionTask? {
+        let q = percentEncode(text)
+        guard let url = URL(string: "\(googleClients5Endpoint)?client=dict-chrome-ex&sl=\(source)&tl=\(target)&q=\(q)") else {
+            completion(nil)
+            return nil
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = googleTimeout
+        request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+
+        let task = session.dataTask(with: request) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let data = data else {
+                completion(nil)
+                return
+            }
+            completion(parseGoogleClients5(data))
+        }
+        task.resume()
+        return task
+    }
+
+    private static func parseGoogleClients5(_ data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              !root.isEmpty else {
+            return nil
+        }
+        if let strings = root as? [String] {
+            let joined = strings.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return joined.isEmpty ? nil : joined
+        }
+        var pieces: [String] = []
+        for item in root {
+            if let pair = item as? [Any], let first = pair.first as? String, !first.isEmpty {
+                pieces.append(first)
+            }
+        }
+        let joined = pieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : joined
+    }
+
+    // MARK: - 通道 5：MyMemory 兜底
 
     private static func requestMyMemory(_ text: String,
                                         source: String,
                                         target: String,
-                                        completion: @escaping (String?) -> Void) {
+                                        completion: @escaping (String?) -> Void) -> URLSessionTask? {
         let q = percentEncode(text)
         let pair = percentEncode("\(source)|\(target)")
         guard let url = URL(string: "\(myMemoryEndpoint)?q=\(q)&langpair=\(pair)") else {
             completion(nil)
-            return
+            return nil
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = fallbackTimeout
+        request.timeoutInterval = myMemoryTimeout
         request.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
-        session.dataTask(with: request) { data, response, error in
+        let task = session.dataTask(with: request) { data, response, error in
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   http.statusCode == 200,
@@ -520,7 +790,9 @@ enum KeyboardTranslator {
                 return
             }
             completion(trimmed)
-        }.resume()
+        }
+        task.resume()
+        return task
     }
 
     // MARK: - 解析与工具函数
@@ -608,7 +880,6 @@ enum KeyboardTranslator {
         let rCompact = result.components(separatedBy: .whitespacesAndNewlines).joined()
         guard !sCompact.isEmpty, !rCompact.isEmpty else { return false }
         if sCompact.caseInsensitiveCompare(rCompact) == .orderedSame {
-            // 中文译英文却原样吐回中文，或英文译中文却原样吐回纯拉丁长词，均视为未翻译
             if target == "en" && hasCJK(rCompact) { return true }
             if target == "zh-CN" && !hasCJK(rCompact) && sCompact.count >= 2 { return true }
         }

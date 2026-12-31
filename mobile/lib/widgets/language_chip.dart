@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:manggo_pro/app_theme.dart';
 
-/// 翻译主页顶部的语言选择条（源/目标语言）。点击弹出语言选择屏。
+/// 翻译主页语言切换条内的单个语言槽（嵌套在 44px 抬起轨道内，8px 圆角）。
 class LanguageChip extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
@@ -12,31 +12,41 @@ class LanguageChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(Manggo.radiusMd),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1C1E22) : const Color(0xFFFFFFFF),
-            border: Border.all(
-              color: isDark ? const Color(0x1AFFFFFF) : const Color(0x14000000),
+      child: Material(
+        color: Manggo.cardBgOf(isDark),
+        borderRadius: BorderRadius.circular(Manggo.radiusChip),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(Manggo.radiusChip),
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              border: Border.all(color: Manggo.lineOf(isDark)),
+              borderRadius: BorderRadius.circular(Manggo.radiusChip),
             ),
-            borderRadius: BorderRadius.circular(Manggo.radiusMd),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w600),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: Manggo.textPrimaryOf(isDark),
+                    ),
+                  ),
                 ),
-              ),
-              const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-            ],
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: Manggo.textMutedOf(isDark),
+                ),
+              ],
+            ),
           ),
         ),
       ),

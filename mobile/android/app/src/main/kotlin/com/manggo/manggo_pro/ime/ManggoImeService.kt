@@ -146,28 +146,28 @@ class ManggoImeService : InputMethodService() {
 
     private fun palette(): Palette = if (isDark) {
         Palette(
-            bg = Color.parseColor("#1B1C1E"),
-            key = Color.parseColor("#3A3B3F"),
-            text = Color.parseColor("#F2F4F7"),
-            subText = Color.parseColor("#9AA0AA"),
-            barBg = Color.parseColor("#232529"),
-            sep = Color.parseColor("#2E3137"),
-            shiftActiveBg = Color.parseColor("#E5E7EB"),
-            shiftActiveText = Color.parseColor("#1B1C1E"),
-            accentText = Color.parseColor("#2ECC71"),
-            pillBg = Color.parseColor("#2E3035")
+            bg = Color.parseColor("#141416"),
+            key = Color.parseColor("#323238"),
+            text = Color.parseColor("#EDEDEC"),
+            subText = Color.parseColor("#A3A3A8"),
+            barBg = Color.parseColor("#1A1A1D"),
+            sep = Color.parseColor("#2A2A2F"),
+            shiftActiveBg = Color.parseColor("#EDEDEC"),
+            shiftActiveText = Color.parseColor("#141416"),
+            accentText = Color.parseColor("#E86B25"),
+            pillBg = Color.parseColor("#26262A")
         )
     } else {
         Palette(
-            bg = Color.parseColor("#D8DBE1"),
+            bg = Color.parseColor("#EAEAEF"),
             key = Color.parseColor("#FFFFFF"),
-            text = Color.parseColor("#1C1F24"),
-            subText = Color.parseColor("#5E6672"),
-            barBg = Color.parseColor("#E5E7EC"),
-            sep = Color.parseColor("#C8CDD6"),
-            shiftActiveBg = Color.parseColor("#1C1F24"),
+            text = Color.parseColor("#171717"),
+            subText = Color.parseColor("#525252"),
+            barBg = Color.parseColor("#F6F6F8"),
+            sep = Color.parseColor("#DCDCE0"),
+            shiftActiveBg = Color.parseColor("#171717"),
             shiftActiveText = Color.parseColor("#FFFFFF"),
-            accentText = Color.parseColor("#1E8449"),
+            accentText = Color.parseColor("#C84B09"),
             pillBg = Color.parseColor("#FFFFFF")
         )
     }
